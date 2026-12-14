@@ -12,7 +12,7 @@ SetCompressor /SOLID lzma
 Name "QuarkFold"
 OutFile "..\..\artifacts\QuarkFold-${VERSION}-Windows-x64-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\QuarkFold"
-BrandingText "QuarkFold ${VERSION}"
+BrandingText "QuarkFold ${VERSION} - Created by La2o"
 VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "QuarkFold"
 VIAddVersionKey "FileDescription" "QuarkFold Setup"
@@ -26,6 +26,7 @@ VIAddVersionKey "LegalCopyright" "QuarkFold contributors"
 !define MUI_COMPONENTSPAGE_TEXT_TOP "Install QuarkFold for your account. Choose whether to add right-click actions in File Explorer. Your default apps will stay the same."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP}"
 !define MUI_FINISHPAGE_RUN_TEXT "Open QuarkFold"
+!define MUI_FINISHPAGE_TEXT "QuarkFold is installed for your account.$\r$\n$\r$\nQuarkFold and the .qfold archive format were created by La2o."
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH

@@ -183,10 +183,49 @@ impl App {
                         self.parts_dialog = true;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.available_width() >= 210. {
-                            ui.add_space(12.);
-                            ui.label(RichText::new("QuarkFold").strong().size(17.).color(c.ink));
-                            ui.add(Image::new(&self.logo).fit_to_exact_size(Vec2::splat(38.)));
+                        if ui.available_width() >= 96. {
+                            let wide = ui.available_width() >= 215.;
+                            let (rect, response) = ui.allocate_exact_size(
+                                vec2(if wide { 150. } else { 42. }, 48.),
+                                Sense::click(),
+                            );
+                            response.widget_info(|| {
+                                WidgetInfo::labeled(WidgetType::Button, true, "About QuarkFold")
+                            });
+                            if response.hovered() || response.has_focus() {
+                                ui.painter().rect_filled(rect, 7., c.pale);
+                            }
+                            Image::new(&self.logo).paint_at(
+                                ui,
+                                Rect::from_center_size(
+                                    rect.left_center() + vec2(21., 0.),
+                                    Vec2::splat(38.),
+                                ),
+                            );
+                            if wide {
+                                let left = rect.left_center() + vec2(46., 0.);
+                                ui.painter().text(
+                                    left - vec2(0., 9.),
+                                    Align2::LEFT_CENTER,
+                                    "QuarkFold",
+                                    FontId::proportional(17.),
+                                    c.ink,
+                                );
+                                ui.painter().text(
+                                    left + vec2(0., 10.),
+                                    Align2::LEFT_CENTER,
+                                    "Created by La2o",
+                                    FontId::proportional(12.),
+                                    c.muted,
+                                );
+                            }
+                            if response
+                                .on_hover_text("About QuarkFold")
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                self.about = true;
+                            }
                         }
                         ui.add_space(12.);
                         let label = if self.dark { "Light mode" } else { "Dark mode" };
@@ -623,6 +662,32 @@ impl App {
             if response.should_close() {
                 self.error = None;
             }
+        } else if self.about {
+            let response = dialog(ctx, "about", c).show(ctx, |ui| {
+                ui.set_width(350.);
+                ui.horizontal(|ui| {
+                    ui.add(Image::new(&self.logo).fit_to_exact_size(Vec2::splat(52.)));
+                    ui.vertical(|ui| {
+                        ui.heading("QuarkFold");
+                        ui.colored_label(c.muted, concat!("Version ", env!("CARGO_PKG_VERSION")));
+                    });
+                });
+                ui.add_space(10.);
+                ui.label("QuarkFold and the .qfold archive format were created by La2o.");
+                ui.add_space(6.);
+                ui.hyperlink_to(
+                    "Project history and credits",
+                    "https://github.com/La2o/QuarkFold/blob/main/AUTHORS.md",
+                );
+                action_row(ui, |ui| {
+                    if primary(ui, "Close") {
+                        self.about = false;
+                    }
+                });
+            });
+            if response.should_close() {
+                self.about = false;
+            }
         } else if self.parts_dialog {
             self.show_parts(ctx, c);
         } else if !self.benchmark_inputs.is_empty() {
@@ -891,4 +956,55 @@ fn sidebar_drive_click_switches_folder_and_clears_archive_state() {
     assert!(app.archive.is_none());
     assert!(app.selected.is_empty());
     assert!(app.search.is_empty());
+}
+
+#[test]
+fn logo_opens_creator_credit_at_compact_and_normal_widths() {
+    for (width, dark) in [(830., true), (1050., false)] {
+        let ctx = Context::default();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let mut app = App::with_args(&ctx, std::iter::once(root));
+        app.dark = dark;
+        theme::apply(&ctx, dark);
+        let viewport = Rect::from_min_size(Pos2::ZERO, vec2(width, 480.));
+        let mut render = |events| {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(viewport),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    app.panels(ctx);
+                    app.dialogs(ctx);
+                },
+            )
+        };
+        let first = render(vec![]);
+        if width > 900. {
+            assert!(
+                first.shapes.iter().any(
+                    |s| matches!(&s.shape,Shape::Text(t) if t.galley.text()=="Created by La2o")
+                )
+            );
+        }
+        let pos = pos2(width - 29., 40.);
+        for pressed in [true, false] {
+            render(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        let _ = render(vec![]);
+        let output = render(vec![]);
+        for label in ["created by La2o", "Project history and credits", "Close"] {
+            assert!(output.shapes.iter().any(|s| matches!(&s.shape,Shape::Text(t) if t.galley.text().contains(label) && viewport.contains(t.pos+t.galley.size()))),"{label} should fit at {width}");
+        }
+        assert!(app.about);
+    }
 }
