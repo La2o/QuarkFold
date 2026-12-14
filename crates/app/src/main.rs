@@ -74,6 +74,7 @@ fn suggested_folder_handles_aliases_and_extension_only_files() {
 
 struct App {
     updates: updates::Updates,
+    about: bool,
     dark: bool,
     drives: Vec<PathBuf>,
     folder: PathBuf,
@@ -127,6 +128,7 @@ impl App {
         );
         let mut app = Self {
             updates: Default::default(),
+            about: false,
             winner: None,
             logo: ctx.load_texture("QuarkFold", image, TextureOptions::LINEAR),
             dark,
@@ -445,6 +447,7 @@ impl eframe::App for App {
             && self.extract_prompt.is_none()
             && self.benchmark_inputs.is_empty()
             && !self.parts_dialog
+            && !self.about
             && self.error.is_none()
             && self.results.is_empty()
         {
