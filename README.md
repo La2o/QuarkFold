@@ -37,7 +37,7 @@
 
 ## Downloads
 
-| Platform | [Release 0.3.0](https://github.com/La2o/QuarkFold/releases/tag/v0.3.0) | Getting started |
+| Platform | [Release 0.4.0](https://github.com/La2o/QuarkFold/releases/tag/v0.4.0) | Getting started |
 |---|---|---|
 | **Windows** · x64 | [Installer](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64.zip) | Install for your account or unpack the ZIP and run `quarkfold-desktop.exe`. |
 | **macOS** · Apple silicon | [Download for arm64](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-macOS-arm64.tar.gz) | Extract and run `./quarkfold-desktop`. This build ships as an executable. |
@@ -48,6 +48,8 @@ Every package includes the [CLI](#command-line). No external archiver is require
 [SHA-256 checksums](https://github.com/La2o/QuarkFold/releases/latest/download/SHA256SUMS.txt) · [Third-party notices](https://github.com/La2o/QuarkFold/releases/latest/download/THIRD-PARTY-NOTICES.txt) · [All releases](https://github.com/La2o/QuarkFold/releases)
 
 > [!NOTE]
+> **New in 0.4.0** - Track time remaining and compression ratio, choose [Max CPU](#desktop-changes-in-040), and try [format-specific presets](#recommended-creation-settings). QFold v5 adds [adaptive and thorough matching](#qfold-v5-options).
+
 > **New in 0.3.0** - Create LZMA and Lzip TAR archives, open Microsoft Cabinet files, and browse app packages and comics. See [supported formats](#formats), the separate [experimental Zarr plugin](zarr/README.md) and the [new license](#licensing).
 >
 > **New in 0.2.2** · Select files and folders together in Windows Explorer and open one Create archive dialog. An optional [Windows 11 menu preview](#install-on-windows) is available separately.
@@ -67,14 +69,14 @@ Every package includes the [CLI](#command-line). No external archiver is require
 
 The progress window shows the active file, stage, item count and bytes processed. After reading the last byte, QuarkFold still needs to finish writing and check the sources. Use **Drives** to browse disks and mounted folders.
 
-### Desktop changes on main
+### Desktop changes in 0.4.0
 
 - **Time left in phase** uses recent throughput. Scanning, matching, compression and verification can run at different speeds. The estimate resets when the phase changes and pauses if progress stalls. A second bar tracks the current file for serial transfers of 16 MiB or more. Streaming TAR readers count archive bytes read.
 - **Compression ratio** shows the archive bytes written as a percentage of input processed. A final ratio of 16% means 84% saved. Buffered output can make the live number temporarily lower. Very small archives can exceed 100%.
 - **Appearance** follows the system until you choose Light or Dark. Click the toolbar theme button to switch, or right-click it and choose **Follow system**. QuarkFold remembers existing preferences.
 - **Max CPU** in Add or Compare formats requests all available CPU threads, up to 64, for the current session. The default requests up to eight. Pair with **Fast** for less compression work. The CLI equivalent is `quarkfold create backup.qfold photos --max-threads --preset fast`. Extra threads can cost memory and power. QFold uses up to 16 encoding workers (four for Small) and respects its memory target. Zstandard parallelizes large inputs. ZIP parallelizes eligible files, with one stream per large entry. Other writers cannot use the extra threads.
 
-### Recommended creation settings on main
+### Recommended creation settings
 
 Choosing a format resets its preset and shows the encoder setting. Click **Reset** after an override to restore the recommendation. The CLI uses the same defaults for explicit outputs. Run `quarkfold formats` to inspect them or use `--preset fast|balanced|small` to override. **Compare formats** has its own preset and starts on Balanced for every tunable writer.
 
@@ -167,8 +169,8 @@ quarkfold create --auto backup photos notes.txt --preset balanced
 Small selections use ZIP, which can store individual files unchanged. Fast and Balanced also fall back to ZIP when Zstandard saves at most 1% on the sample.
 
 - **Fast** favors LZ4 when its sample is within five percentage points of Zstandard.
-- **Balanced** in the development build tries Gzip and Brotli, choosing the smaller of the two if it saves at least 12% over Zstandard on the sample.
-- **Small** in the development build compares Zstandard, Brotli, Gzip, Bzip2 and XZ and picks the smallest sample. It uses ZIP if none saves more than 1%.
+- **Balanced** tries Gzip and Brotli, choosing the smaller of the two if it saves at least 12% over Zstandard on the sample.
+- **Small** compares Zstandard, Brotli, Gzip, Bzip2 and XZ and picks the smallest sample. It uses ZIP if none saves more than 1%.
 
 Sampling skips archive headers and can miss unusual files. Choose an explicit extension if the recipient needs a particular format. Auto never selects experimental `.qfold`.
 
@@ -199,7 +201,7 @@ quarkfold extract private.7z restored-private --password
 
 ## Formats
 
-QuarkFold 0.3.0 writes 13 formats. CAB files, software packages and comic archives can be opened, tested and extracted.
+QuarkFold 0.4.0 writes 13 formats. CAB files, software packages and comic archives can be opened, tested and extracted.
 
 | Extension | Method | Operations |
 |---|---|---|
@@ -264,9 +266,9 @@ quarkfold bench projects --extended
 quarkfold create compatible.qfold projects --legacy
 ```
 
-### Development build options
+### QFold v5 options
 
-The next build keeps the indexed v5 format. **Adaptive** checks samples before scanning files for shared sections. This can miss isolated repeats. **Thorough** scans every eligible file for repeats. Both produce ordinary v5 archives. Use Thorough for edited backups when matching is more important than creation speed.
+QuarkFold 0.4.0 keeps the indexed v5 format. **Adaptive** checks samples before scanning files for shared sections. This can miss isolated repeats. **Thorough** scans every eligible file for repeats. Both produce ordinary v5 archives. Use Thorough for edited backups when matching is more important than creation speed.
 
 ```sh
 quarkfold create backup.qfold projects --thorough --memory-mib 128
