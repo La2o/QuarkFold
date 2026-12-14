@@ -7,7 +7,8 @@ use zeroize::Zeroizing;
 #[derive(Parser)]
 #[command(
     version,
-    about = "QuarkFold creates, inspects, verifies and extracts archives"
+    about = "QuarkFold creates, inspects, verifies and extracts archives",
+    after_help = "QuarkFold and QFold were created by La2o. https://github.com/La2o/QuarkFold"
 )]
 struct Args {
     #[command(subcommand)]
@@ -364,6 +365,22 @@ fn run(action: Action, job: &Job) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn top_level_help_credits_the_creator() {
+        for flag in ["-h", "--help"] {
+            let help = Args::try_parse_from(["quarkfold", flag]).err().unwrap();
+            assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+            assert!(
+                help.to_string()
+                    .contains("QuarkFold and QFold were created by La2o")
+            );
+            assert!(
+                help.to_string()
+                    .contains("https://github.com/La2o/QuarkFold")
+            );
+        }
+    }
 
     #[test]
     fn extended_is_opt_in_for_bench_only() -> anyhow::Result<()> {
