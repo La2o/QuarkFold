@@ -8,7 +8,7 @@ from math import ceil, floor, log10
 from archive_trials import CORE, XZ, ZSTD
 
 
-def chart(root):
+def chart(root, version="0.3.0"):
     with (root / "public.csv").open(encoding="utf-8") as f:
         rows = [r for r in csv.DictReader(f) if r["dataset"] == "silesia"]
     colors = ["#80baff", "#48d1b0", "#f7bd63", "#caabff"]
@@ -31,7 +31,7 @@ def chart(root):
 
     muted = 'fill="#adbfd5" font-size="14"'
     label(24, 39, "Silesia", 'font-size="26" font-weight="bold"')
-    label(126, 38, f'{int(rows[0]["input_bytes"])/1e6:,.2f} MB input   ·   QuarkFold 0.3.0   ·   Median of three runs', muted)
+    label(126, 38, f'{int(rows[0]["input_bytes"])/1e6:,.2f} MB input   ·   QuarkFold {version}   ·   Median of three runs', muted)
     label(24, 81, "Archive workflow")
     label(267, 81, "Size (MB)")
     label(534, 81, "Create (ms)")
@@ -66,4 +66,5 @@ def chart(root):
 
 if __name__ == "__main__":
     folder = Path(sys.argv[1])
-    (folder / "silesia.svg").write_text(chart(folder), encoding="utf-8", newline="\n")
+    version = sys.argv[2] if len(sys.argv) > 2 else "0.3.0"
+    (folder / "silesia.svg").write_text(chart(folder, version), encoding="utf-8", newline="\n")

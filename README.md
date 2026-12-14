@@ -31,6 +31,7 @@
 </p>
 <p align="center">
   <a href="#archive-benchmarks"><strong>Compare size, creation time and extraction time on five public datasets</strong></a><br>
+  <a href="benchmarks/3b886d9/RESULTS.md">Development results on Windows, Linux and macOS</a> &nbsp;·&nbsp; <a href="benchmarks/3b886d9/PAIRED.md">v5 and v6 trials</a><br>
   <sub>QuarkFold 0.3.0 · Windows x64 · <a href="benchmarks/v0.3.0/README.md">All settings and raw data</a></sub>
 </p>
 
@@ -71,6 +72,7 @@ The progress window shows the active file, stage, item count and bytes processed
 - **Time left in phase** uses recent throughput. Scanning, matching, compression and verification can run at different speeds. The estimate resets when the phase changes and pauses if progress stalls. A second bar tracks the current file for serial transfers of 16 MiB or more. Streaming TAR readers count archive bytes read.
 - **Compression ratio** shows the archive bytes written as a percentage of input processed. A final ratio of 16% means 84% saved. Buffered output can make the live number temporarily lower. Very small archives can exceed 100%.
 - **Appearance** follows the system until you choose Light or Dark. Click the toolbar theme button to switch, or right-click it and choose **Follow system**. QuarkFold remembers existing preferences.
+- **Max CPU** in Add or Compare formats requests all available CPU threads, up to 64, for the current session. The default requests up to eight. Pair with **Fast** for less compression work. The CLI equivalent is `quarkfold create backup.qfold photos --max-threads --preset fast`. Extra threads can cost memory and power. QFold uses up to 16 encoding workers (four for Small) and respects its memory target. Zstandard parallelizes large inputs. ZIP parallelizes eligible files, with one stream per large entry. Other writers cannot use the extra threads.
 
 ### Recommended creation settings on main
 
@@ -307,6 +309,18 @@ quarkfold extract revisions.qfold restored-revisions
 ```
 
 ## Archive benchmarks
+
+### Development builds
+
+[Full comparison](benchmarks/3b886d9/RESULTS.md) · [Paired measurements and v6 lab](benchmarks/3b886d9/PAIRED.md) · [All writers and raw CSVs](benchmarks/3b886d9/README.md)
+
+On Silesia, the new v5 matcher reduced median creation time from **307 to 130 ms** on Windows at the same archive size. The same test on enwik9 went from **420 to 432 ms**. The five-pass comparison used the release and development binaries on identical inputs. Small timing differences can be noise.
+
+[Program defaults and Max CPU](benchmarks/43321a8/README.md) · [All settings and measurements](benchmarks/43321a8/TABLES.md)
+
+On Calgary, QuarkFold created a ZIP in 19.98 ms versus 98.01 ms with 7-Zip defaults, using 1,076,450 versus 1,029,221 bytes. For 7Z, QuarkFold made a slightly smaller archive (852,877 versus 855,772 bytes) but took 616.22 ms versus 278.64 ms. Compare each format on its own.
+
+### Published 0.3.0
 
 [All configurations and raw CSVs](benchmarks/v0.3.0/README.md) · [How to reproduce](BENCHMARKS.md#reproduce) · [Individual files](benchmarks/v0.3.0/README.md#individual-files) · [Synthetic tests](BENCHMARKS.md#project-versions)
 
