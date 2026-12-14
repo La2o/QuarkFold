@@ -1,0 +1,25 @@
+[package]
+name = "quarkfold-engine"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tempfile.workspace = true
+rayon = "1.11"
+walkdir = "2"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs","deflate64","time","zstd","bzip2","lzma","xz"] }
+time = "0.3"
+tar = {version="0.4", default-features=false}
+zstd = { version = "0.14", features = ["zstdmt","vendored"] }
+unicode-normalization = "0.1"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+lzma-rust2 = "0.26"
+sevenz-rust2 = "0.28"
+rar-reader = "0.1"
+bzip2 = "0.6"
+lz4_flex = "0.12"
+snap = "1"
+brotli = "9"
+filetime = "0.2"

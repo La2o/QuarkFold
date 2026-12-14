@@ -1,0 +1,31 @@
+name: Desktop and CLI
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev libxcb1-dev pkg-config
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked --release
+      - run: cargo build --workspace --locked --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuarkFold-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            target/release/quarkfold
+            target/release/quarkfold.exe
+            target/release/quarkfold-desktop
+            target/release/quarkfold-desktop.exe

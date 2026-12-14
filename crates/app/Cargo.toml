@@ -1,0 +1,14 @@
+[package]
+name = "quarkfold-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+quarkfold-engine.workspace = true
+eframe = { version = "0.33.3", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+rfd = "0.16"
+anyhow.workspace = true
+
+[features]
+preview = ["eframe/__screenshot"]

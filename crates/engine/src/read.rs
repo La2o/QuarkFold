@@ -1,0 +1,264 @@
+use super::*;
+use filetime::FileTime;
+use io::{BufReader, BufWriter};
+
+pub fn list(path: &Path, job: &Job) -> Result<Vec<Entry>> {
+    let mut scan = Scan::new(job, None, true);
+    scan.run(path)?;
+    Ok(scan.entries)
+}
+
+pub fn test(path: &Path, job: &Job) -> Result<Summary> {
+    Scan::new(job, None, false).run(path)
+}
+
+pub fn extract(path: &Path, output: &Path, job: &Job) -> Result<Summary> {
+    let output = destination(output)?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let stage = builder
+        .prefix(".archive-")
+        .tempdir_in(output.parent().unwrap())?;
+    let summary = Scan::new(job, Some(stage.path()), false).run(path)?;
+    job.check()?;
+    destination(&output)?;
+    fs::rename(stage.path(), output)?;
+    let _ = stage.keep();
+    Ok(summary)
+}
+
+struct Target<'a> {
+    file: Option<BufWriter<File>>,
+    remaining: u64,
+    job: &'a Job,
+}
+impl Write for Target<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.job.check()?;
+        if data.len() as u64 > self.remaining {
+            return Err(io::Error::other("Entry is larger than declared"));
+        }
+        if let Some(f) = &mut self.file {
+            f.write_all(data)?;
+        }
+        self.remaining -= data.len() as u64;
+        self.job.done.fetch_add(data.len() as u64, Relaxed);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        if let Some(f) = &mut self.file {
+            f.flush()?;
+        }
+        Ok(())
+    }
+}
+
+struct Scan<'a> {
+    job: &'a Job,
+    stage: Option<&'a Path>,
+    listing: bool,
+    entries: Vec<Entry>,
+    index: Index,
+}
+impl<'a> Scan<'a> {
+    fn new(job: &'a Job, stage: Option<&'a Path>, listing: bool) -> Self {
+        Self {
+            job,
+            stage,
+            listing,
+            entries: vec![],
+            index: Index::default(),
+        }
+    }
+    fn visit(
+        &mut self,
+        name: &str,
+        size: u64,
+        dir: bool,
+        mtime: Option<FileTime>,
+        write: impl FnOnce(&mut Target) -> Result<()>,
+    ) -> Result<()> {
+        ensure!(!name.starts_with('/'), "Absolute path in archive");
+        let mut clean = name.trim_start_matches("./");
+        if dir {
+            clean = clean.trim_end_matches('/');
+            if (clean.is_empty() || clean == ".") && size == 0 {
+                return Ok(());
+            }
+        }
+        let entry = Entry {
+            name: clean.to_owned(),
+            size,
+            dir,
+        };
+        self.index.register(&entry, self.job)?;
+        if self.listing {
+            self.entries.push(entry);
+            return Ok(());
+        }
+        let path = self.stage.map(|base| base.join(clean));
+        if let Some(p) = &path {
+            fs::create_dir_all(if dir { p } else { p.parent().unwrap() })?;
+        }
+        if dir {
+            return Ok(());
+        }
+        let file = path
+            .as_ref()
+            .map(File::create_new)
+            .transpose()?
+            .map(|f| BufWriter::with_capacity(128 << 10, f));
+        let mut target = Target {
+            file,
+            remaining: size,
+            job: self.job,
+        };
+        write(&mut target).with_context(|| format!("Reading {clean}"))?;
+        ensure!(target.remaining == 0, "Incomplete entry: {clean}");
+        target.flush()?;
+
+        if let (Some(f), Some(time)) = (&target.file, mtime) {
+            f.get_ref().set_modified(time.into())?;
+        }
+        Ok(())
+    }
+    fn run(&mut self, path: &Path) -> Result<Summary> {
+        self.job.check()?;
+        self.job.done.store(0, Relaxed);
+        self.job.total.store(0, Relaxed);
+        let file = File::open(path)?;
+        let packed = file.metadata()?.len();
+        let input = BufReader::with_capacity(128 << 10, file);
+        match Format::detect(path)? {
+            Zip => {
+                let mut z = zip::ZipArchive::new(input)?;
+                ensure!(z.len() <= self.job.options.max_entries, "Too many entries");
+                for i in 0..z.len() {
+                    let mut item = z.by_index(i)?;
+                    ensure!(
+                        !item.is_symlink() && !item.encrypted(),
+                        "Unsupported ZIP link or encryption"
+                    );
+                    let name = item.name()?.into_owned();
+                    let date = item
+                        .last_modified()
+                        .and_then(|dt| time::PrimitiveDateTime::try_from(dt).ok())
+                        .map(|dt| FileTime::from_unix_time(dt.assume_utc().unix_timestamp(), 0));
+                    self.visit(&name, item.size(), item.is_dir(), date, |to| {
+                        io::copy(&mut item, to)?;
+                        Ok(())
+                    })?;
+                }
+            }
+            Seven => {
+                use sevenz_rust2::{ArchiveEntry, ArchiveReader, Password};
+                let mut z =
+                    ArchiveReader::new_with_memory_limit(input, Password::empty(), 512 * 1024)?;
+                let listing = self.listing;
+                let mut visit = |e: &ArchiveEntry, reader: &mut dyn Read| -> Result<()> {
+                    ensure!(
+                        !e.is_anti_item && e.windows_attributes & 0x400 == 0,
+                        "Unsupported 7Z link or anti-item"
+                    );
+                    let time = if e.has_last_modified_date {
+                        Some(FileTime::from_system_time(e.last_modified_date.into()))
+                    } else {
+                        None
+                    };
+                    self.visit(&e.name, e.size, e.is_directory, time, |to| {
+                        io::copy(reader, to)?;
+                        Ok(())
+                    })
+                };
+                if listing {
+                    for e in &z.archive().files {
+                        visit(e, &mut io::empty())?;
+                    }
+                } else {
+                    z.for_each_entries(|entry, reader| {
+                        visit(entry, reader).map_err(|err| io::Error::other(format!("{err:#}")))?;
+                        Ok(true)
+                    })?;
+                }
+            }
+            Rar => {
+                let mut rar = rar_reader::Archive::new(input)?;
+                for i in 0..rar.entries().len() {
+                    let item = &rar.entries()[i];
+                    ensure!(
+                        !item.is_link() && !item.encrypted,
+                        "Unsupported RAR link or encryption"
+                    );
+                    self.visit(&item.name.clone(), item.size, item.is_dir(), None, |to| {
+                        rar.extract(i, to)?;
+                        Ok(())
+                    })?;
+                }
+            }
+            f => {
+                let reader: Box<dyn Read> = match f {
+                    Tar => Box::new(input),
+                    Zstd => Box::new(zstd::Decoder::with_buffer(input)?),
+                    Lz4 => Box::new(lz4_flex::frame::FrameDecoder::new(input)),
+                    Gzip => Box::new(flate2::read::MultiGzDecoder::new(input)),
+                    Brotli => Box::new(brotli::Decompressor::new(input, 128 << 10)),
+                    Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(input)),
+                    Xz => Box::new(lzma_rust2::XzReader::new_mem_limit(input, true, 512 * 1024)),
+                    Snappy => Box::new(snap::read::FrameDecoder::new(input)),
+                    _ => unreachable!(),
+                };
+                self.tar(reader)?;
+            }
+        }
+        Ok(self.index.summary(packed))
+    }
+
+    fn tar(&mut self, reader: impl Read) -> Result<()> {
+        let mut tar =
+            tar::Archive::new(reader.take(self.job.options.max_bytes.saturating_add(1 << 30)));
+        for item in tar.entries()? {
+            let mut item = item?;
+            let kind = item.header().entry_type();
+            ensure!(
+                kind.is_file() || kind.is_dir(),
+                "Links and special TAR entries are unsupported"
+            );
+            let path = String::from_utf8(item.path_bytes().into_owned())?;
+            let date = item
+                .header()
+                .mtime()
+                .ok()
+                .and_then(|n| i64::try_from(n).ok())
+                .map(|n| FileTime::from_unix_time(n, 0));
+            self.visit(&path, item.size(), kind.is_dir(), date, |to| {
+                io::copy(&mut item, to)?;
+                Ok(())
+            })?;
+        }
+        // The TAR reader stops at the first zero block. Require the second and drain codec checksums.
+        let mut tail = tar.into_inner();
+        let mut buf = [0; 8192];
+        let mut bytes = 0;
+        loop {
+            self.job.check()?;
+            let n = tail.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            ensure!(
+                buf[..n].iter().all(|&b| b == 0),
+                "Unexpected data after TAR marker"
+            );
+            bytes += n;
+        }
+        ensure!(
+            tail.limit() > 0 && bytes >= 512 && bytes % 512 == 0,
+            "Missing TAR terminator or oversized stream"
+        );
+        Ok(())
+    }
+}

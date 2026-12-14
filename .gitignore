@@ -1,0 +1,9 @@
+bin/
+obj/
+.vs/
+.idea/
+artifacts/
+*.user
+.DS_Store
+.avalonia-build-tasks/
+target/

@@ -1,0 +1,343 @@
+use super::*;
+use io::{BufReader, BufWriter, Cursor, Seek, SeekFrom};
+use rayon::prelude::*;
+use std::time::SystemTime;
+use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+
+mod auto;
+pub use auto::{Recommendation, recommend};
+
+struct Source {
+    path: PathBuf,
+    entry: Entry,
+    modified: SystemTime,
+}
+
+fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<Source>, Index)> {
+    job.check()?;
+    let mut index = Index::default();
+    let mut sources = Vec::new();
+    for input in inputs {
+        ensure!(
+            !input.symlink_metadata()?.is_symlink(),
+            "Cannot archive symbolic links"
+        );
+        let root = input
+            .canonicalize()
+            .with_context(|| input.display().to_string())?;
+        ensure!(
+            !output.is_some_and(|path| path.starts_with(&root)),
+            "Choose an output outside the input folder"
+        );
+        let parent = root
+            .parent()
+            .context("Choose a file or folder below the drive root")?;
+        for item in walkdir::WalkDir::new(&root)
+            .follow_links(false)
+            .sort_by_file_name()
+        {
+            let item = item?;
+            let meta = item.metadata()?;
+            ensure!(
+                meta.is_file() || meta.is_dir(),
+                "Unsupported link or special file: {}",
+                item.path().display()
+            );
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                ensure!(
+                    meta.file_attributes() & 0x400 == 0,
+                    "Reparse points are unsupported"
+                );
+            }
+            let path = item.into_path();
+            let name = path
+                .strip_prefix(parent)?
+                .to_str()
+                .context("Filename is not UTF-8")?
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            let dir = meta.is_dir();
+            let entry = Entry {
+                name,
+                dir,
+                size: if dir { 0 } else { meta.len() },
+            };
+            index.register(&entry, job)?;
+            sources.push(Source {
+                path,
+                entry,
+                modified: meta.modified()?,
+            });
+        }
+    }
+    ensure!(!sources.is_empty(), "Choose at least one input");
+    Ok((sources, index))
+}
+
+pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
+    let format = Format::detect(output)?;
+    ensure!(format != Rar, "RAR is read-only");
+    ensure!(
+        (1..=64).contains(&job.options.threads),
+        "Threads must be between 1 and 64"
+    );
+    let output = destination(output)?;
+    let (sources, index) = collect(inputs, Some(&output), job)?;
+    job.total.store(index.bytes, Relaxed);
+    job.done.store(0, Relaxed);
+    let mut stage = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
+    let mut file = BufWriter::with_capacity(256 << 10, stage.as_file_mut());
+    match format {
+        Zip => write_zip(&mut file, &sources, job)?,
+        Seven => {
+            let mut archive = sevenz_rust2::ArchiveWriter::new(&mut file)?;
+            for s in &sources {
+                job.check()?;
+                let entry = sevenz_rust2::ArchiveEntry::from_path(&s.path, s.entry.name.clone());
+                let data = if s.entry.dir {
+                    None
+                } else {
+                    Some(Tracked(File::open(&s.path)?, job))
+                };
+                archive.push_archive_entry(entry, data)?;
+            }
+            archive.finish()?;
+        }
+        _ => write_tar(&mut file, &sources, format, job)?,
+    }
+    file.flush()?;
+    drop(file);
+    for s in &sources {
+        job.check()?;
+        if !s.entry.dir {
+            let meta = s.path.symlink_metadata()?;
+            ensure!(
+                meta.is_file() && meta.len() == s.entry.size && meta.modified()? == s.modified,
+                "Source changed during compression: {}",
+                s.entry.name
+            );
+        }
+    }
+    let summary = index.summary(stage.as_file().metadata()?.len());
+    stage.persist_noclobber(output)?;
+    Ok(summary)
+}
+
+fn zip_entry<W: Write + Seek>(zip: &mut ZipWriter<W>, s: &Source, job: &Job) -> Result<()> {
+    job.check()?;
+    let date = time::OffsetDateTime::from(s.modified);
+    let mut opts = SimpleFileOptions::default().large_file(s.entry.size >= 0xffff_0000);
+    if let Ok(date) = zip::DateTime::from_date_and_time(
+        date.year() as u16,
+        date.month() as u8,
+        date.day(),
+        date.hour(),
+        date.minute(),
+        date.second(),
+    ) {
+        opts = opts.last_modified_time(date);
+    }
+    if s.entry.dir {
+        zip.add_directory(&s.entry.name, opts)?;
+        return Ok(());
+    }
+    let mut input = File::open(&s.path)?;
+    // Trial-compress beginning, middle and end to avoid wasting CPU on media or random data.
+    let store = if s.entry.size >= 65536 {
+        let mut sample = [0u8; 24576];
+        for (part, pos) in sample
+            .chunks_mut(8192)
+            .zip([0, s.entry.size / 2, s.entry.size - 8192])
+        {
+            input.seek(SeekFrom::Start(pos))?;
+            input.read_exact(part)?;
+        }
+        input.rewind()?;
+        let mut trial = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+        trial.write_all(&sample)?;
+        trial.finish()?.len() >= sample.len()
+    } else {
+        false
+    };
+    if store {
+        opts = opts.compression_method(zip::CompressionMethod::Stored);
+    } else {
+        opts = opts
+            .compression_method(zip::CompressionMethod::Deflated)
+            .compression_level(Some(job.options.preset.level(1, 6, 9) as i64));
+    }
+    zip.start_file(&s.entry.name, opts)?;
+    let n = io::copy(
+        &mut BufReader::with_capacity(128 << 10, Tracked(input, job)),
+        zip,
+    )?;
+    ensure!(n == s.entry.size, "Source length changed");
+    Ok(())
+}
+
+fn write_zip(out: impl Write + Seek, sources: &[Source], job: &Job) -> Result<()> {
+    let mut zip = ZipWriter::new(out);
+    let threads = job.options.threads.min(sources.len());
+    // Merge independent ZIP streams in input order. Large entries stay on the streaming path.
+    let pool = if threads > 1 {
+        Some(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()?,
+        )
+    } else {
+        None
+    };
+    let mut at = 0;
+    while at < sources.len() {
+        let mut end = at;
+        let mut bytes = 0;
+        while end < sources.len()
+            && end - at < threads * 4
+            && sources[end].entry.size <= 16 << 20
+            && bytes + sources[end].entry.size <= 64 << 20
+        {
+            bytes += sources[end].entry.size;
+            end += 1;
+        }
+        if let Some(pool) = &pool
+            && end - at > 1
+            && bytes >= 128 << 10
+        {
+            let parts: Vec<_> = pool.install(|| {
+                sources[at..end]
+                    .par_iter()
+                    .map(|s| {
+                        let mut part = ZipWriter::new(Cursor::new(Vec::new()));
+                        zip_entry(&mut part, s, job)?;
+                        Ok(ZipArchive::new(part.finish()?)?)
+                    })
+                    .collect::<Result<_>>()
+            })?;
+            for part in parts {
+                zip.merge_archive(part)?;
+            }
+            at = end;
+        } else {
+            for s in &sources[at..end.max(at + 1)] {
+                zip_entry(&mut zip, s, job)?;
+            }
+            at = end.max(at + 1);
+        }
+    }
+    zip.finish()?;
+    Ok(())
+}
+
+fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job) -> Result<()> {
+    let fill = |writer: &mut dyn Write| -> Result<()> {
+        let mut buf = BufWriter::with_capacity(128 << 10, writer);
+        let mut tar = tar::Builder::new(&mut buf);
+        for s in sources {
+            job.check()?;
+            let mut h = tar::Header::new_gnu();
+            h.set_metadata(&s.path.metadata()?);
+            h.set_size(s.entry.size);
+            if s.entry.dir {
+                tar.append_data(&mut h, &s.entry.name, io::empty())?;
+            } else {
+                let f = Tracked(File::open(&s.path)?, job);
+                tar.append_data(
+                    &mut h,
+                    &s.entry.name,
+                    BufReader::with_capacity(128 << 10, f),
+                )?;
+            }
+        }
+        tar.into_inner()?.flush()?;
+        Ok(())
+    };
+    encode(out, format, job.options, job.total.load(Relaxed), fill)
+}
+
+// Trials and real archives use identical encoders and levels.
+fn encode(
+    out: &mut dyn Write,
+    format: Format,
+    options: Options,
+    bytes: u64,
+    fill: impl FnOnce(&mut dyn Write) -> Result<()>,
+) -> Result<()> {
+    let p = options.preset;
+    match format {
+        Tar => fill(out)?,
+        Zstd => {
+            let mut encoder = zstd::Encoder::new(out, p.level(1, 3, 12) as i32)?;
+            encoder.include_checksum(true)?;
+            if bytes >= 8 << 20 && options.threads > 1 {
+                encoder.multithread(options.threads as u32)?;
+            }
+            fill(&mut encoder)?;
+            encoder.finish()?;
+        }
+        Gzip => {
+            let mut e =
+                flate2::write::GzEncoder::new(out, flate2::Compression::new(p.level(1, 6, 9)));
+            fill(&mut e)?;
+            e.finish()?;
+        }
+        Bzip2 => {
+            let mut e =
+                bzip2::write::BzEncoder::new(out, bzip2::Compression::new(p.level(1, 6, 9)));
+            fill(&mut e)?;
+            e.finish()?;
+        }
+        Xz => {
+            let mut e = lzma_rust2::XzWriter::new(
+                out,
+                lzma_rust2::XzOptions::with_preset(p.level(1, 5, 7)),
+            )?;
+            fill(&mut e)?;
+            e.finish()?;
+        }
+        Lz4 => {
+            use lz4_flex::frame::*;
+            let mut e = FrameEncoder::with_frame_info(FrameInfo::new().content_checksum(true), out);
+            fill(&mut e)?;
+            e.finish()?;
+        }
+        Snappy => {
+            let mut e = snap::write::FrameEncoder::new(out);
+            fill(&mut e)?;
+            e.into_inner().map_err(|err| err.into_error())?;
+        }
+        Brotli => {
+            let checked = CheckedWriter {
+                writer: out,
+                failed: false,
+            };
+            let mut e = brotli::CompressorWriter::new(checked, 128 << 10, p.level(2, 5, 10), 22);
+            fill(&mut e)?;
+            let mut checked = e.into_inner();
+            ensure!(!checked.failed, "Error finishing Brotli stream");
+            checked.flush()?;
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+// CompressorWriter::into_inner discards finalization errors. Remember downstream
+// write failures so a truncated Brotli frame can never be published as success.
+struct CheckedWriter<W> {
+    writer: W,
+    failed: bool,
+}
+impl<W: Write> Write for CheckedWriter<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let result = self.writer.write(data);
+        self.failed |= result.is_err() || matches!(result,Ok(0) if !data.is_empty());
+        result
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        let result = self.writer.flush();
+        self.failed |= result.is_err();
+        result
+    }
+}

@@ -1,0 +1,271 @@
+//! Archive operations shared by the desktop and command-line clients.
+#![forbid(unsafe_code)]
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::HashSet,
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+    time::{Duration, Instant},
+};
+use unicode_normalization::UnicodeNormalization;
+
+mod pack;
+mod read;
+pub use pack::{Recommendation, create, recommend};
+pub use read::{extract, list, test};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Zip,
+    Zstd,
+    Seven,
+    Gzip,
+    Lz4,
+    Brotli,
+    Bzip2,
+    Xz,
+    Snappy,
+    Tar,
+    Rar,
+}
+use Format::*;
+
+impl Format {
+    pub const ALL: [Self; 11] = [
+        Zip, Zstd, Seven, Gzip, Lz4, Brotli, Bzip2, Xz, Snappy, Tar, Rar,
+    ];
+    pub const BENCH: [Self; 6] = [Zip, Zstd, Lz4, Gzip, Brotli, Snappy];
+    pub fn ext(self) -> &'static str {
+        match self {
+            Zip => "zip",
+            Zstd => "tar.zst",
+            Seven => "7z",
+            Gzip => "tar.gz",
+            Lz4 => "tar.lz4",
+            Brotli => "tar.br",
+            Bzip2 => "tar.bz2",
+            Xz => "tar.xz",
+            Snappy => "tar.sz",
+            Tar => "tar",
+            Rar => "rar",
+        }
+    }
+    pub fn method(self) -> &'static str {
+        match self {
+            Zip => "Deflate",
+            Zstd => "Zstandard",
+            Seven => "LZMA2",
+            Gzip => "Gzip",
+            Lz4 => "LZ4",
+            Brotli => "Brotli",
+            Bzip2 => "Bzip2",
+            Xz => "XZ",
+            Snappy => "Snappy",
+            Tar => "Store",
+            Rar => "RAR (read only)",
+        }
+    }
+    pub fn tunable(self) -> bool {
+        !matches!(self, Seven | Lz4 | Snappy | Tar | Rar)
+    }
+    pub fn detect(path: &Path) -> Result<Self> {
+        let name = path.to_string_lossy().to_ascii_lowercase();
+        for (suffix, f) in [(".tgz", Gzip), (".tbz2", Bzip2), (".txz", Xz)] {
+            if name.ends_with(suffix) {
+                return Ok(f);
+            }
+        }
+        Self::ALL
+            .into_iter()
+            .find(|f| name.ends_with(&format!(".{}", f.ext())))
+            .context("Unsupported file extension. See quarkfold formats.")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Preset {
+    Fast,
+    #[default]
+    Balanced,
+    Small,
+}
+impl Preset {
+    fn level(self, fast: u32, normal: u32, small: u32) -> u32 {
+        match self {
+            Self::Fast => fast,
+            Self::Balanced => normal,
+            Self::Small => small,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Options {
+    pub preset: Preset,
+    pub threads: usize,
+    pub max_bytes: u64,
+    pub max_entries: usize,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            preset: Preset::Balanced,
+            threads: std::thread::available_parallelism().map_or(1, |n| n.get().min(8)),
+            max_bytes: 256 << 30,
+            max_entries: 1_000_000,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Job {
+    pub options: Options,
+    pub done: AtomicU64,
+    pub total: AtomicU64,
+    pub cancelled: AtomicBool,
+}
+impl Job {
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Relaxed);
+    }
+    fn check(&self) -> io::Result<()> {
+        if self.cancelled.load(Relaxed) {
+            return Err(io::Error::other("Cancelled"));
+        }
+        Ok(())
+    }
+}
+struct Tracked<'a, R>(R, &'a Job);
+impl<R: Read> Read for Tracked<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.1.check()?;
+        let n = self.0.read(buf)?;
+        self.1.done.fetch_add(n as u64, Relaxed);
+        Ok(n)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub size: u64,
+    pub dir: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Summary {
+    pub count: usize,
+    pub bytes: u64,
+    pub packed: u64,
+}
+
+#[derive(Default)]
+struct Index {
+    names: HashSet<String>,
+    bytes: u64,
+}
+impl Index {
+    fn register(&mut self, entry: &Entry, job: &Job) -> Result<()> {
+        job.check()?;
+        let name = &entry.name;
+        ensure!(
+            !name.is_empty() && name.len() <= 4096 && name.split('/').count() <= 256,
+            "Invalid path length or depth"
+        );
+        for part in name.split('/') {
+            let stem = part
+                .split('.')
+                .next()
+                .unwrap()
+                .trim_end()
+                .to_ascii_uppercase();
+            let device = matches!(
+                stem.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+            ) || ["COM", "LPT"].iter().any(|s| {
+                stem.strip_prefix(s)
+                    .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
+            });
+            ensure!(
+                !device
+                    && !part.is_empty()
+                    && !part.ends_with([' ', '.'])
+                    && !part
+                        .chars()
+                        .any(|c| c.is_control() || r#"\:*?"<>|"#.contains(c)),
+                "Unsafe or nonportable path: {name:?}"
+            );
+        }
+        ensure!(
+            self.names
+                .insert(name.nfc().collect::<String>().to_lowercase()),
+            "Duplicate path: {name}"
+        );
+        self.bytes = self
+            .bytes
+            .checked_add(entry.size)
+            .context("Archive size overflow")?;
+        ensure!(
+            (!entry.dir || entry.size == 0)
+                && self.bytes <= job.options.max_bytes
+                && self.names.len() <= job.options.max_entries,
+            "Archive exceeds limits or has invalid directory size"
+        );
+        Ok(())
+    }
+    fn summary(&self, packed: u64) -> Summary {
+        Summary {
+            count: self.names.len(),
+            bytes: self.bytes,
+            packed,
+        }
+    }
+}
+
+fn destination(path: &Path) -> Result<PathBuf> {
+    ensure!(
+        fs::symlink_metadata(path).is_err(),
+        "Destination already exists: {}",
+        path.display()
+    );
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok(parent
+        .canonicalize()
+        .context("Destination folder must exist")?
+        .join(path.file_name().context("Missing destination name")?))
+}
+
+#[derive(Clone, Debug)]
+pub struct Measurement {
+    pub format: Format,
+    pub summary: Summary,
+    pub packing: Duration,
+    pub testing: Duration,
+}
+pub fn benchmark(paths: &[PathBuf], job: &Job, mut report: impl FnMut(Measurement)) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for format in Format::BENCH {
+        let output = dir.path().join(format!("sample.{}", format.ext()));
+        let start = Instant::now();
+        let summary = create(&output, paths, job)?;
+        let packing = start.elapsed();
+        let start = Instant::now();
+        ensure!(
+            test(&output, job)? == summary,
+            "Benchmark verification failed"
+        );
+        report(Measurement {
+            format,
+            summary,
+            packing,
+            testing: start.elapsed(),
+        });
+        fs::remove_file(output)?;
+    }
+    Ok(())
+}
