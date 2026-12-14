@@ -1,0 +1,51 @@
+use super::*;
+use ::cabinet::Cabinet;
+use io::{Seek, SeekFrom};
+
+// Solid folders can require decoding preceding blocks before a member
+// produces any output. Keep cancellation responsive during that work too.
+struct Input<'a>(BufReader<File>, &'a Job);
+
+impl Read for Input<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.1.check()?;
+        self.0.read(buf)
+    }
+}
+
+impl Seek for Input<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
+
+    fn stream_position(&mut self) -> io::Result<u64> {
+        self.0.stream_position()
+    }
+}
+
+impl Scan<'_> {
+    pub(super) fn cabinet(&mut self, file: File) -> Result<()> {
+        // Use the supplied stream only. Never follow neighbor names in a CAB set.
+        let mut cab = Cabinet::new(Input(BufReader::new(file), self.job))?;
+        let entries = cab.entries();
+        ensure!(
+            entries.len() <= self.job.options.max_entries
+                && entries.iter().map(|e| u64::from(e.size)).sum::<u64>()
+                    <= self.job.options.max_bytes,
+            "CAB archive exceeds limits"
+        );
+        for i in 0..entries.len() {
+            let entry = &cab.entries()[i];
+            let name = entry.name.replace('\\', "/");
+            let modified = zip::DateTime::try_from_msdos(entry.dos_date, entry.dos_time)
+                .ok()
+                .and_then(|dt| time::PrimitiveDateTime::try_from(dt).ok())
+                .map(|dt| FileTime::from_unix_time(dt.assume_utc().unix_timestamp(), 0));
+            self.visit(&name, u64::from(entry.size), false, modified, |to| {
+                io::copy(&mut cab.read_file(&name)?, to)?;
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}

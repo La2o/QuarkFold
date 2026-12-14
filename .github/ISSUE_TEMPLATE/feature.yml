@@ -1,0 +1,23 @@
+name: Feature request
+description: Propose a specific improvement or request another archive format.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: use_case
+    attributes:
+      label: What are you trying to do?
+      description: Describe the task, platform and any workaround you use today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would a successful result look like?
+      description: Give an example of the steps or command you would like to use.
+    validations:
+      required: true
+  - type: textarea
+    id: format
+    attributes:
+      label: Archive format details
+      description: For a new format, include the extension, producing tool and operations you need. Link a public specification or redistributable sample if available.

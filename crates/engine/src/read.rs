@@ -2,6 +2,7 @@ use super::*;
 use filetime::FileTime;
 use io::{BufReader, BufWriter};
 
+mod cabinet;
 mod recipe;
 mod v5;
 
@@ -304,6 +305,7 @@ impl<'a> Scan<'a> {
                     .map_err(seven_error)?;
                 }
             }
+            Cab => self.cabinet(input.into_inner())?,
             Rar => {
                 let mut rar = rar_reader::Archive::new(input)?;
                 for i in 0..rar.entries().len() {
@@ -342,6 +344,12 @@ impl<'a> Scan<'a> {
                     Gzip => Box::new(flate2::read::MultiGzDecoder::new(input)),
                     Brotli => Box::new(brotli::Decompressor::new(input, 128 << 10)),
                     Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(input)),
+                    Lzma => Box::new(lzma_rust2::LzmaReader::new_mem_limit(
+                        input,
+                        512 * 1024,
+                        None,
+                    )?),
+                    Lzip => Box::new(lzma_rust2::LzipReader::new(input)),
                     Xz => Box::new(lzma_rust2::XzReader::new_mem_limit(input, true, 512 * 1024)),
                     Snappy => Box::new(snap::read::FrameDecoder::new(input)),
                     _ => unreachable!(),

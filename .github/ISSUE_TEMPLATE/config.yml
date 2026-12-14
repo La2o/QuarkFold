@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Private security report
+    url: https://github.com/La2o/QuarkFold/security/advisories/new
+    about: Report suspected vulnerabilities privately to the maintainer.
+  - name: Questions and help
+    url: https://github.com/La2o/QuarkFold/discussions/categories/q-a
+    about: Ask how to use, build or test QuarkFold.
+  - name: Discuss an idea
+    url: https://github.com/La2o/QuarkFold/discussions/categories/ideas
+    about: Explore a proposal with the community before opening a feature request.

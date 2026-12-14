@@ -22,6 +22,9 @@
   <a href="#password-protection">Passwords</a> &nbsp;·&nbsp;
   <a href="#formats">Formats</a> &nbsp;·&nbsp;
   <a href="#archive-benchmarks">Benchmarks</a> &nbsp;·&nbsp;
+  <a href="QFOLD-PROOF.md">Proof</a> &nbsp;·&nbsp;
+  <a href="CONTRIBUTING.md">Contribute</a> &nbsp;·&nbsp;
+  <a href="https://github.com/La2o/QuarkFold/discussions">Discuss</a> &nbsp;·&nbsp;
   <a href="#development">Build</a>
 </p>
 <p align="center">
@@ -160,7 +163,7 @@ quarkfold extract private.7z restored-private --password
 
 ## Formats
 
-QuarkFold writes 11 formats and can also read a subset of RAR 4 and 5 archives.
+The current source writes 13 formats. Release 0.2.2 writes 11. The two additional TAR writers, CAB reader and package shortcuts below are available on `main` for testing.
 
 | Extension | Method | Operations |
 |---|---|---|
@@ -173,13 +176,22 @@ QuarkFold writes 11 formats and can also read a subset of RAR 4 and 5 archives.
 | .tar.br | Brotli | Create, list, test, extract |
 | .tar.bz2 | Bzip2 | Create, list, test, extract |
 | .tar.xz | XZ | Create, list, test, extract |
+| .tar.lzma | LZMA | Create, list, test, extract |
+| .tar.lz | Lzip | Create, list, test, extract |
 | .tar.sz | Framed Snappy | Create, list, test, extract |
 | .tar | Uncompressed | Create, list, test, extract |
 | .rar | A subset of RAR 4 and 5 via [rar-reader](https://crates.io/crates/rar-reader) | List, test, extract |
+| .cab | Single-volume Microsoft Cabinet with ASCII or UTF-8 names, via [ms-cabinet](https://crates.io/crates/ms-cabinet) | List, test, extract |
+| .jar, .war, .ear, .apk, .aab, .epub, .whl, .nupkg, .vsix, .xpi, .kmz, .cbz | ZIP contents | List, test, extract |
+| .cbr, .cb7, .cbt | RAR, 7Z and TAR comics respectively | List, test, extract |
 
-Detection uses the extension. TAR archives also accept `.tgz`, `.txz` and `.tbz2`. Fast, Balanced and Small apply to QFold, ZIP, Zstandard, Gzip, Brotli, Bzip2, XZ and 7Z.
+Detection uses the extension. TAR shortcuts include `.tgz`, `.txz`, `.tbz2`, `.tbz`, `.tzst`, `.tar.zstd`, `.tlz4` and `.tlz` (LZMA). Fast, Balanced and Small apply to QFold, ZIP, Zstandard, Gzip, Brotli, Bzip2, XZ, LZMA, Lzip and 7Z.
+
+Package support covers the files inside each container, subject to its reader's limits. QuarkFold does not install apps, validate package signatures or unlock protected books.
 
 ## Experimental QuarkFold archives
+
+[Why QFold v5 can recover the original bytes](QFOLD-PROOF.md) explains the matching assumption, proves the block transforms are reversible and derives the exact archive size formula.
 
 QFold v5 is the default for new QFold archives. The experimental label means the archive format may evolve. Keep a separate backup of important files. Choose **Add → .qfold** to use QFold. It compresses independent blocks in parallel. It can predict numbers in logs and CSV files, separate correlated binary fields before Zstandard compression or store bytes unchanged. Each block keeps the smallest representation tried.
 
@@ -301,6 +313,14 @@ Lower sizes and times are better. Space saved is the reduction from the input si
 - Use new destinations for creation and full extraction. QuarkFold stages output beside the destination. Links and device entries are unsupported. Names must be portable UTF-8.
 - Default limits are one million entries and 256 GiB of uncompressed data. Some parser allocations and CPU time remain unbounded. Use trusted input while these checks undergo testing.
 - The round-trip target is file bytes and empty directories. Ownership, permissions, alternate streams and timestamps can change. TAR and some codecs lack content checksums. Verify critical backups independently.
+
+## Help improve QuarkFold
+
+[Start with the contribution guide](CONTRIBUTING.md) for small tasks, build instructions and how to submit a pull request. You can also help without writing Rust.
+
+- [Report a bug](https://github.com/La2o/QuarkFold/issues/new?template=bug.yml) with a small example or [request a format](https://github.com/La2o/QuarkFold/issues/new?template=feature.yml).
+- [Share a benchmark](https://github.com/La2o/QuarkFold/issues/new?template=benchmark.yml) with your inputs, settings, timings and byte comparison.
+- [Ask a question or discuss an idea](https://github.com/La2o/QuarkFold/discussions). Please [report security issues privately](https://github.com/La2o/QuarkFold/security/advisories/new).
 
 ## Development
 

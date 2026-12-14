@@ -110,7 +110,7 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
         output,
         inputs,
         job,
-        Format::detect(output)?,
+        Format::for_creation(output)?,
         job.options.qfold_mode,
     )
 }
@@ -140,7 +140,7 @@ pub(super) fn create_mode(
         !indexed || (format == Qf && !legacy_matching),
         "Indexed mode requires .qfold without legacy deduplication flags"
     );
-    ensure!(format != Rar, "RAR is read-only");
+    ensure!(format.writable(), ".{} is read-only", format.ext());
     ensure!(
         (1..=64).contains(&job.options.threads),
         "Threads must be between 1 and 64"
@@ -492,6 +492,18 @@ fn encode(
         Bzip2 => {
             let mut e =
                 bzip2::write::BzEncoder::new(out, bzip2::Compression::new(p.level(1, 6, 9)));
+            fill(&mut e)?;
+            e.finish()?;
+        }
+        Lzma => {
+            let options = lzma_rust2::LzmaOptions::with_preset(p.level(1, 5, 7));
+            let mut e = lzma_rust2::LzmaWriter::new_use_header(out, &options, None)?;
+            fill(&mut e)?;
+            e.finish()?;
+        }
+        Lzip => {
+            let options = lzma_rust2::LzipOptions::with_preset(p.level(1, 5, 7));
+            let mut e = lzma_rust2::LzipWriter::new(out, options);
             fill(&mut e)?;
             e.finish()?;
         }

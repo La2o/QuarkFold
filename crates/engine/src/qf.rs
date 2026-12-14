@@ -144,17 +144,43 @@ mod tests {
     }
 
     #[test]
+    fn binary_filters_all_delta16_residues() {
+        // Accumulate differences so every residue occurs in a single block.
+        let mut samples = Vec::new();
+        let mut sample = 0u16;
+        for delta in i16::MIN..=i16::MAX {
+            sample = sample.wrapping_add_signed(delta);
+            samples.extend_from_slice(&sample.to_le_bytes());
+        }
+        samples.push(0xa5);
+        let encoded = delta::forward(&samples);
+        let (lo, hi) = encoded.split_at(samples.len() / 2);
+        for (i, delta) in (i16::MIN..=i16::MAX).enumerate() {
+            let d = i32::from(delta);
+            let expected = if d < 0 { -2 * d - 1 } else { 2 * d };
+            assert_eq!(u16::from_le_bytes([lo[i], hi[i]]), expected as u16);
+        }
+        assert_eq!(encoded.last(), Some(&0xa5));
+        assert_eq!(delta::inverse(&encoded), samples);
+    }
+
+    #[test]
     fn binary_filters_roundtrip() {
         let data = noise(1025);
         for end in 0..=data.len() {
             let part = &data[..end];
             assert_eq!(delta::inverse(&delta::forward(part)), part);
         }
+        // Distinct bytes expose any misplaced position in a partial last row.
+        let positions: Vec<u8> = (0..192).collect();
         for stride in 2..=64 {
-            assert_eq!(
-                shuffle::inverse(&shuffle::forward(&data, stride), stride),
-                data
-            );
+            for tail in 0..stride {
+                let part = &positions[..2 * stride + tail];
+                assert_eq!(
+                    shuffle::inverse(&shuffle::forward(part, stride), stride),
+                    part
+                );
+            }
         }
         let mut samples = vec![];
         let mut v = 0u16;

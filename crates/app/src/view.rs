@@ -742,7 +742,7 @@ impl App {
                                 .set_file_name(format!("{base}.{}", format.ext()))
                                 .save_file()
                             {
-                                if Format::detect(&out).ok() != Some(format) {
+                                if Format::for_creation(&out).ok() != Some(format) {
                                     out.as_mut_os_string().push(format!(".{}", format.ext()));
                                 }
                                 let files = std::mem::take(&mut self.pending);
@@ -854,7 +854,7 @@ impl App {
                             .set_file_name(format!("Archive.{}", chosen.ext()))
                             .save_file()
                     {
-                        if Format::detect(&out).ok() != Some(chosen) {
+                        if Format::for_creation(&out).ok() != Some(chosen) {
                             out.as_mut_os_string().push(format!(".{}", chosen.ext()));
                         }
                         self.start(ctx, Task::Save(winner, out));

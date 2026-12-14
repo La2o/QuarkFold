@@ -1,0 +1,35 @@
+name: Benchmark report
+description: Share a reproducible comparison or report a performance regression.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Try the [generated project versions dataset](https://github.com/La2o/QuarkFold/blob/main/CONTRIBUTING.md#share-a-benchmark) or describe your own. Keep private files and paths out of the report.
+  - type: textarea
+    id: environment
+    attributes:
+      label: Versions and hardware
+      description: Include the QuarkFold version or commit, other tool versions, OS, CPU, memory and storage type.
+    validations:
+      required: true
+  - type: textarea
+    id: dataset
+    attributes:
+      label: Input data
+      description: Describe file types, count and total size. Add a public link or generation steps if possible.
+    validations:
+      required: true
+  - type: textarea
+    id: method
+    attributes:
+      label: How did you run the comparison?
+      description: Include commands or app steps, presets, thread settings and run count.
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: Results and verification
+      description: Include archive sizes, measured times with units and whether each archive passed verification. Report any failures or skipped checks.
+    validations:
+      required: true

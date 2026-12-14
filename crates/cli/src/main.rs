@@ -134,7 +134,11 @@ fn prompt_password(
             anyhow::bail!("Use --password only with create, list, test or extract.")
         }
     };
-    let format = Format::detect(path)?;
+    let format = if creating {
+        Format::for_creation(path)?
+    } else {
+        Format::detect(path)?
+    };
     ensure!(
         format.supports_password(),
         "Password protection supports ZIP, 7Z and QFold archives."
@@ -324,6 +328,9 @@ fn run(action: Action, job: &Job) -> anyhow::Result<()> {
             for f in Format::ALL {
                 println!("{:<12} {}", f.ext(), f.method());
             }
+            for &(ext, format) in Format::PACKAGES {
+                println!("{ext:<12} {} container (read only)", format.ext());
+            }
             return Ok(());
         }
         Action::Bench { inputs, .. } => {
@@ -434,6 +441,7 @@ mod tests {
             ),
             (vec!["qf", "--password", "list", "a.7z"], 1),
             (vec!["qf", "test", "a.qfold", "--password"], 1),
+            (vec!["qf", "test", "demo.cb7", "--password"], 1),
             (vec!["qf", "extract", "--password", "a.zip", "out"], 1),
         ] {
             let args = Args::try_parse_from(argv)?;
@@ -454,6 +462,8 @@ mod tests {
     fn unsupported_actions_fail_before_requesting_input() -> anyhow::Result<()> {
         for argv in [
             vec!["qf", "create", "a.tar.gz", "file", "--password"],
+            vec!["qf", "create", "demo.jar", "file", "--password"],
+            vec!["qf", "create", "demo.cb7", "file", "--password"],
             vec!["qf", "test", "a.tar", "--password"],
             vec!["qf", "bench", "--password", "file"],
             vec!["qf", "formats", "--password"],

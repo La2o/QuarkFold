@@ -2476,6 +2476,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ms-cabinet"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0161501d1ba9955ad2f01c2cfc62fe06744b3a44eac29b0f48312941968f49d0"
+dependencies = [
+ "ms-compress",
+]
+
+[[package]]
+name = "ms-compress"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "319b99243f88f9fd7cc338135241d91b711be88fb2ce2a4a3ee0fb09ae283d05"
+
+[[package]]
 name = "naga"
 version = "27.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3255,6 +3270,7 @@ dependencies = [
  "flate2",
  "lz4_flex",
  "lzma-rust2 0.26.1",
+ "ms-cabinet",
  "rar-reader",
  "rayon",
  "sevenz-rust2",
