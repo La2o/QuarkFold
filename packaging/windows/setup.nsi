@@ -78,6 +78,8 @@ Section "QuarkFold desktop and command line" Program
   File "..\..\AUTHORS.md"
   File "..\..\COMMERCIAL.md"
   File "..\..\CLA.md"
+  File "..\..\CAB-NOTICES.txt"
+  File "..\..\RELINK.md"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\QuarkFold.lnk" "$INSTDIR\${APP}"
   WriteRegStr HKCU "${ARP}" "DisplayName" "QuarkFold"
@@ -145,6 +147,8 @@ Section "Uninstall"
   Delete "$INSTDIR\AUTHORS.md"
   Delete "$INSTDIR\COMMERCIAL.md"
   Delete "$INSTDIR\CLA.md"
+  Delete "$INSTDIR\CAB-NOTICES.txt"
+  Delete "$INSTDIR\RELINK.md"
   IfErrors locked removed
   locked:
   MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Close QuarkFold and any running command-line jobs, then retry." /SD IDCANCEL IDRETRY retry

@@ -29,6 +29,9 @@ try {
     New-Item -ItemType Directory -Path $stage | Out-Null
     try {
         Copy-Item -LiteralPath "$root\target\release\quarkfold-desktop.exe", "$root\assets\quarkfold.png", "$out\QuarkFoldExplorer.dll" -Destination $stage
+        foreach ($doc in 'LICENSE.md','AUTHORS.md','COMMERCIAL.md','CLA.md','CAB-NOTICES.txt','RELINK.md') {
+            Copy-Item -LiteralPath (Join-Path $root $doc) -Destination $stage
+        }
         (Get-Content "$PSScriptRoot\AppxManifest.xml" -Raw).Replace('@VERSION@', $Version) |
             Set-Content "$stage\AppxManifest.xml" -Encoding utf8
         & makeappx.exe pack /o /d $stage /p "$out\QuarkFold-Explorer-x64.msix"

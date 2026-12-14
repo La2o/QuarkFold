@@ -3229,7 +3229,7 @@ checksum = "5688da11ccf90d77535f99e6ea6db13c1c8930cfd0f48a28e00127750724006d"
 
 [[package]]
 name = "quarkfold"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3241,7 +3241,7 @@ dependencies = [
 
 [[package]]
 name = "quarkfold-desktop"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "eframe",
@@ -3258,7 +3258,7 @@ dependencies = [
 
 [[package]]
 name = "quarkfold-engine"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "age",
  "anyhow",

@@ -36,7 +36,7 @@
 
 ## Downloads
 
-| Platform | [Release 0.2.2](https://github.com/La2o/QuarkFold/releases/tag/v0.2.2) | Getting started |
+| Platform | [Release 0.3.0](https://github.com/La2o/QuarkFold/releases/tag/v0.3.0) | Getting started |
 |---|---|---|
 | **Windows** · x64 | [Installer](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64.zip) | Install for your account or unpack the ZIP and run `quarkfold-desktop.exe`. |
 | **macOS** · Apple silicon | [Download for arm64](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-macOS-arm64.tar.gz) | Extract and run `./quarkfold-desktop`. This build ships as an executable. |
@@ -47,6 +47,8 @@ Every package includes the [CLI](#command-line). No external archiver is require
 [SHA-256 checksums](https://github.com/La2o/QuarkFold/releases/latest/download/SHA256SUMS.txt) · [Third-party notices](https://github.com/La2o/QuarkFold/releases/latest/download/THIRD-PARTY-NOTICES.txt) · [All releases](https://github.com/La2o/QuarkFold/releases)
 
 > [!NOTE]
+> **New in 0.3.0** - Create LZMA and Lzip TAR archives, open Microsoft Cabinet files, and browse app packages and comics. See [supported formats](#formats), the separate [experimental Zarr plugin](zarr/README.md) and the [new license](#licensing).
+>
 > **New in 0.2.2** · Select files and folders together in Windows Explorer and open one Create archive dialog. An optional [Windows 11 menu preview](#install-on-windows) is available separately.
 >
 > **New in 0.2.1** · Create and Compare start with indexed QFold v5. Password protection now covers v5 filenames, contents and the index. Both sides need 0.2.1 or later for encrypted v5. The window title shows the installed version.
@@ -165,7 +167,7 @@ quarkfold extract private.7z restored-private --password
 
 ## Formats
 
-The current source writes 13 formats. Release 0.2.2 writes 11. The two additional TAR writers, CAB reader and package shortcuts below are available on `main` for testing.
+QuarkFold 0.3.0 writes 13 formats. CAB files, software packages and comic archives can be opened, tested and extracted.
 
 | Extension | Method | Operations |
 |---|---|---|
@@ -333,6 +335,8 @@ Lower sizes and times are better. Space saved is the reduction from the input si
 ## Licensing
 
 QuarkFold is source-available. [Community terms](LICENSE.md) allow personal use, noncommercial research, testing, contributions and free noncommercial forks with credit. Business use, commercial distribution and hosted business services require [written permission](COMMERCIAL.md). Earlier releases keep their original terms.
+
+The CAB reader uses ms-compress, including LGPL 2.1 components. See [CAB notices and licenses](CAB-NOTICES.txt) and [source and relinking instructions](RELINK.md).
 
 Contributors keep their rights and get credit. Under the [contributor agreement](CLA.md), La2o may sell licenses containing their work and keep all licensing revenue. Contributions are unpaid. [Read how to contribute](CONTRIBUTING.md#before-your-first-pull-request).
 
