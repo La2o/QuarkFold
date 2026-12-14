@@ -39,7 +39,8 @@ impl Read for Input<'_> {
         }
         if self.file.is_none() {
             self.job.check()?;
-            self.job.item(self.index, &self.source.entry.name);
+            self.job
+                .file_item(self.index, &self.source.entry.name, self.source.entry.size);
             if self.remaining == 0 {
                 return Ok(0);
             }
@@ -74,7 +75,7 @@ pub(super) fn write(out: impl Write + Seek, sources: &[Source], job: &Job) -> Re
         aes.num_cycles_power = 19;
         aes
     });
-    let level = job.options.preset.level(1, 6, 6);
+    let level = Seven.compression_level(job.options.preset).unwrap();
     if header.is_none() {
         archive.set_content_methods(vec![Lzma2Options::from_level(level).into()]);
     }

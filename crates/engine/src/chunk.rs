@@ -12,7 +12,7 @@ pub const MAX_BYTES: usize = 256 << 20;
 pub fn encode(data: &[u8], preset: Preset) -> Result<Vec<u8>> {
     ensure!(data.len() <= MAX_BYTES, "Chunk exceeds 256 MiB");
     let mut encoded = Vec::new();
-    let level = preset.level(1, 3, 12) as i32;
+    let level = crate::Format::Qf.compression_level(preset).unwrap() as i32;
     qf::encode(&mut encoded, level, 1, data.len() as u64, 2, |out| {
         out.write_all(data)?;
         Ok(())

@@ -259,14 +259,43 @@ impl App {
                         }
                         response
                             .widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+                        let current = ctx.options(|o| o.theme_preference);
+                        let mut choice = current;
+                        response.context_menu(|ui| {
+                            for (pref, title) in [
+                                (ThemePreference::System, "Follow system"),
+                                (ThemePreference::Light, "Light mode"),
+                                (ThemePreference::Dark, "Dark mode"),
+                            ] {
+                                if ui.selectable_value(&mut choice, pref, title).clicked() {
+                                    ui.close();
+                                }
+                            }
+                        });
+                        let note = if current == ThemePreference::System {
+                            "Following system. "
+                        } else {
+                            ""
+                        };
                         if response
-                            .on_hover_text(format!("Switch to {}", label.to_lowercase()))
+                            .on_hover_text(format!(
+                                "{note}Switch to {}. Right-click for theme options.",
+                                label.to_lowercase()
+                            ))
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .clicked()
                         {
-                            self.dark = !self.dark;
-                            theme::apply(ctx, self.dark);
-                            if let Err(e) = theme::save(self.dark) {
+                            choice = if self.dark {
+                                ThemePreference::Light
+                            } else {
+                                ThemePreference::Dark
+                            };
+                        }
+                        if choice != current {
+                            ctx.set_theme(choice);
+                            self.dark = ctx.theme() == Theme::Dark;
+                            ctx.request_repaint();
+                            if let Err(e) = theme::save(choice) {
                                 self.message = format!("Could not save theme · {e}");
                             }
                         }
@@ -644,7 +673,7 @@ impl App {
 
     pub fn dialogs(&mut self, ctx: &Context) {
         let c = Palette::new(self.dark);
-        if let Some(r) = &self.running {
+        if let Some(r) = &mut self.running {
             dialog(ctx, "progress", c).show(ctx, |ui| progress(ui, r, c));
         } else if self.password_prompt.is_some() {
             self.password_dialog(ctx, c);
@@ -781,7 +810,7 @@ impl App {
                 let original = self.results[0].summary.bytes;
                 let format = winner.smallest();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} original   ·   {:?} preset",size(original), self.preset)).color(c.muted));
+                    ui.label(RichText::new(format!("{} original   ·   {:?} preset",size(original), self.benchmark_preset)).color(c.muted));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.colored_label(c.green, "All archives verified");
                         let (icon,_) = ui.allocate_exact_size(vec2(17.,17.),Sense::hover());
@@ -796,7 +825,7 @@ impl App {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Copy results").on_hover_text("Copy numeric results for a spreadsheet, without filenames.").clicked() {
-                            ctx.copy_text(dialogs::comparison_tsv(&self.results, self.preset, self.benchmark_indexed, self.thorough, self.memory_mib));
+                            ctx.copy_text(dialogs::comparison_tsv(&self.results, self.benchmark_preset, self.benchmark_indexed, self.thorough, self.memory_mib));
                         }
                     });
                 });

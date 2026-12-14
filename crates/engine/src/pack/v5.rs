@@ -27,7 +27,7 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job) -> Resul
         })
         .transpose()?;
     let mut seen = HashMap::new();
-    let level = job.options.preset.level(1, 3, 12) as i32;
+    let level = Qf.compression_level(job.options.preset).unwrap() as i32;
     let frames = qf::encode(out, level, threads, total, 5, |stream| {
         let mut buf = BufWriter::with_capacity(256 << 10, stream);
         for (batch_id, batch) in sources.chunks(BATCH).enumerate() {
@@ -64,7 +64,7 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job) -> Resul
                 let data = small.next().flatten();
                 let i = start + j;
                 job.check()?;
-                job.item(i, &s.entry.name);
+                job.file_item(i, &s.entry.name, s.entry.size);
                 let size = s.entry.size;
                 let kind = if s.entry.dir {
                     Kind::Directory

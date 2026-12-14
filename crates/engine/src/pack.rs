@@ -105,6 +105,60 @@ fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<
     Ok((sources, index))
 }
 
+// Count the extent of the staged file below the write buffer. ZIP and
+// 7Z can seek backwards to patch headers. Rewrites must not inflate the ratio.
+struct Output<'a, W> {
+    inner: W,
+    job: &'a Job,
+    pos: u64,
+    extent: u64,
+}
+
+impl<W: Write> Write for Output<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.pos += n as u64;
+        if self.pos > self.extent {
+            self.extent = self.pos;
+            self.job.archive_bytes(self.extent);
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<W: Seek> Seek for Output<'_, W> {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        self.pos = self.inner.seek(from)?;
+        Ok(self.pos)
+    }
+}
+
+#[test]
+fn output_counts_extent_across_header_patches() -> Result<()> {
+    let mut job = Job::default();
+    job.track_items();
+    let mut out = Output {
+        inner: Cursor::new(Vec::new()),
+        job: &job,
+        pos: 0,
+        extent: 0,
+    };
+    out.write_all(&[1; 128])?;
+    out.rewind()?;
+    out.write_all(&[2; 10])?;
+    assert_eq!(job.progress().unwrap().archive_bytes, Some(128));
+    out.seek(SeekFrom::Start(120))?;
+    out.write_all(&[3; 16])?;
+    assert_eq!(job.progress().unwrap().archive_bytes, Some(136));
+    job.begin("Verifying", Zip);
+    assert_eq!(job.progress().unwrap().archive_bytes, None);
+    Ok(())
+}
+
 pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
     create_mode(
         output,
@@ -147,6 +201,7 @@ pub(super) fn create_mode(
     );
     let output = destination(output)?;
     job.begin("Scanning", format);
+    job.archive_bytes(0);
     let (sources, index) = collect(inputs, Some(&output), job)?;
     job.phase("Archiving", sources.len());
     job.total.store(index.bytes, Relaxed);
@@ -164,7 +219,13 @@ pub(super) fn create_mode(
         compact_archive(s, parent, job)?
     } else {
         let mut stage = tempfile::NamedTempFile::new_in(parent)?;
-        let mut file = BufWriter::with_capacity(256 << 10, stage.as_file_mut());
+        let target = Output {
+            inner: stage.as_file_mut(),
+            job,
+            pos: 0,
+            extent: 0,
+        };
+        let mut file = BufWriter::with_capacity(256 << 10, target);
         match format {
             Zip => write_zip(&mut file, &sources, job)?,
             Seven => seven::write(&mut file, &sources, job)?,
@@ -235,7 +296,7 @@ fn compact_archive(s: &Source, parent: &Path, job: &Job) -> Result<tempfile::Nam
         job.done.store(s.entry.size, Relaxed);
         raw.resize(length, 0);
         let mut encoded = Vec::with_capacity(length + 34);
-        let level = job.options.preset.level(1, 3, 12) as i32;
+        let level = Qf.compression_level(job.options.preset).unwrap() as i32;
         qf::single(&mut encoded, level, s.entry.size, raw)?;
         Ok(encoded)
     };
@@ -259,7 +320,87 @@ fn compact_archive(s: &Source, parent: &Path, job: &Job) -> Result<tempfile::Nam
     };
     job.check()?;
     output.write_all(&packed)?;
+    job.archive_bytes(packed.len() as u64);
     Ok(output)
+}
+
+// Keep a single interoperable Deflate stream per file. For large entries,
+// compare real sample sizes before spending extra CPU on a deeper search.
+fn zip_level(input: &mut (impl Read + Seek), size: u64, job: &Job) -> Result<Option<u32>> {
+    let base = Zip.compression_level(job.options.preset).unwrap();
+    if size < 64 << 10 {
+        return Ok(Some(base));
+    }
+    let tune = job.options.preset == Preset::Balanced && size >= 64 << 20;
+    let (parts, width) = if tune { (8, 64 << 10) } else { (3, 8192) };
+    let mut sample = vec![0; parts * width];
+    let last = size - width as u64;
+    for (i, part) in sample.chunks_mut(width).enumerate() {
+        job.check()?;
+        let pos = if !tune && i == 1 {
+            size / 2
+        } else {
+            last / (parts - 1) as u64 * i as u64
+        };
+        input.seek(SeekFrom::Start(pos))?;
+        input.read_exact(part)?;
+    }
+    input.rewind()?;
+    let trial = |level| -> io::Result<usize> {
+        job.check()?;
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(level));
+        encoder.write_all(&sample)?;
+        Ok(encoder.finish()?.len())
+    };
+    let fast = trial(1)?;
+    if !tune {
+        return Ok((fast < sample.len()).then_some(base));
+    }
+    let normal = trial(base)?;
+    if normal.min(fast) >= sample.len() {
+        return Ok(None);
+    }
+    // Allow at most 1% extra bytes on the sample, relative to level 6.
+    // This is a prediction only. A file can change character between probes.
+    let limit = (normal + normal / 100).min(sample.len() - 1);
+    if fast <= limit {
+        return Ok(Some(1));
+    }
+    if trial(4)? <= limit {
+        return Ok(Some(4));
+    }
+    Ok(Some(base))
+}
+
+#[test]
+fn large_zip_selects_on_content_and_rewinds() -> Result<()> {
+    let mut job = Job::default();
+    let size = 64 << 20;
+    let mut data = Cursor::new(vec![0; size as usize]);
+    assert!(matches!(zip_level(&mut data, size, &job)?, Some(1 | 4)));
+    assert_eq!(data.position(), 0);
+    job.options.preset = Preset::Small;
+    assert_eq!(zip_level(&mut data, size, &job)?, Some(9));
+    job.options.preset = Preset::Fast;
+    assert_eq!(zip_level(&mut data, size, &job)?, Some(1));
+    job.options.preset = Preset::Balanced;
+    let mut seed = 42u32;
+    let mut noise = [0u8; 65536];
+    for b in &mut noise {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        *b = seed as u8;
+    }
+    for chunk in data.get_mut().chunks_exact_mut(noise.len()) {
+        chunk.copy_from_slice(&noise);
+    }
+    assert_eq!(zip_level(&mut data, size, &job)?, None);
+    assert_eq!(data.position(), 0);
+    job.cancel();
+    assert!(zip_level(&mut data, size, &job).is_err());
+    Ok(())
 }
 
 fn zip_entry<W: Write + Seek>(zip: &mut ZipWriter<W>, s: &Source, job: &Job) -> Result<()> {
@@ -281,29 +422,12 @@ fn zip_entry<W: Write + Seek>(zip: &mut ZipWriter<W>, s: &Source, job: &Job) -> 
         return Ok(());
     }
     let mut input = File::open(&s.path)?;
-    // Trial-compress beginning, middle and end to avoid wasting CPU on media or random data.
-    let store = if s.entry.size >= 65536 {
-        let mut sample = [0u8; 24576];
-        for (part, pos) in sample
-            .chunks_mut(8192)
-            .zip([0, s.entry.size / 2, s.entry.size - 8192])
-        {
-            input.seek(SeekFrom::Start(pos))?;
-            input.read_exact(part)?;
-        }
-        input.rewind()?;
-        let mut trial = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
-        trial.write_all(&sample)?;
-        trial.finish()?.len() >= sample.len()
-    } else {
-        false
-    };
-    if store {
-        opts = opts.compression_method(zip::CompressionMethod::Stored);
-    } else {
+    if let Some(level) = zip_level(&mut input, s.entry.size, job)? {
         opts = opts
             .compression_method(zip::CompressionMethod::Deflated)
-            .compression_level(Some(job.options.preset.level(1, 6, 9) as i64));
+            .compression_level(Some(i64::from(level)));
+    } else {
+        opts = opts.compression_method(zip::CompressionMethod::Stored);
     }
     if let Some(password) = job.password() {
         opts = opts.with_aes_encryption(zip::AesMode::Aes256, password);
@@ -375,7 +499,7 @@ fn write_zip(out: impl Write + Seek, sources: &[Source], job: &Job) -> Result<()
         } else {
             job.phase("Archiving", sources.len());
             for (i, s) in sources[at..end.max(at + 1)].iter().enumerate() {
-                job.item(at + i, &s.entry.name);
+                job.file_item(at + i, &s.entry.name, s.entry.size);
                 zip_entry(&mut zip, s, job)?;
             }
             at = end.max(at + 1);
@@ -415,7 +539,7 @@ fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job)
         let mut tar = tar::Builder::new(&mut buf);
         for (i, s) in sources.iter().enumerate() {
             job.check()?;
-            job.item(i, &s.entry.name);
+            job.file_item(i, &s.entry.name, s.entry.size);
             let mut h = tar::Header::new_gnu();
             h.set_metadata(&s.metadata);
             h.set_size(s.entry.size);
@@ -455,13 +579,13 @@ fn encode(
     bytes: u64,
     fill: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<()> {
-    let p = options.preset;
+    let level = format.compression_level(options.preset).unwrap_or_default();
     match format {
         Tar => fill(out)?,
         Qf => {
             qf::encode(
                 out,
-                p.level(1, 3, 12) as i32,
+                level as i32,
                 options.qfold_workers(false),
                 bytes,
                 if options.deep_deduplicate {
@@ -475,7 +599,7 @@ fn encode(
             )?;
         }
         Zstd => {
-            let mut encoder = zstd::Encoder::new(out, p.level(1, 3, 12) as i32)?;
+            let mut encoder = zstd::Encoder::new(out, level as i32)?;
             encoder.include_checksum(true)?;
             if bytes >= 8 << 20 && options.threads > 1 {
                 encoder.multithread(options.threads as u32)?;
@@ -484,34 +608,29 @@ fn encode(
             encoder.finish()?;
         }
         Gzip => {
-            let mut e =
-                flate2::write::GzEncoder::new(out, flate2::Compression::new(p.level(1, 6, 9)));
+            let mut e = flate2::write::GzEncoder::new(out, flate2::Compression::new(level));
             fill(&mut e)?;
             e.finish()?;
         }
         Bzip2 => {
-            let mut e =
-                bzip2::write::BzEncoder::new(out, bzip2::Compression::new(p.level(1, 6, 9)));
+            let mut e = bzip2::write::BzEncoder::new(out, bzip2::Compression::new(level));
             fill(&mut e)?;
             e.finish()?;
         }
         Lzma => {
-            let options = lzma_rust2::LzmaOptions::with_preset(p.level(1, 5, 7));
+            let options = lzma_rust2::LzmaOptions::with_preset(level);
             let mut e = lzma_rust2::LzmaWriter::new_use_header(out, &options, None)?;
             fill(&mut e)?;
             e.finish()?;
         }
         Lzip => {
-            let options = lzma_rust2::LzipOptions::with_preset(p.level(1, 5, 7));
+            let options = lzma_rust2::LzipOptions::with_preset(level);
             let mut e = lzma_rust2::LzipWriter::new(out, options);
             fill(&mut e)?;
             e.finish()?;
         }
         Xz => {
-            let mut e = lzma_rust2::XzWriter::new(
-                out,
-                lzma_rust2::XzOptions::with_preset(p.level(1, 5, 7)),
-            )?;
+            let mut e = lzma_rust2::XzWriter::new(out, lzma_rust2::XzOptions::with_preset(level))?;
             fill(&mut e)?;
             e.finish()?;
         }
@@ -531,7 +650,7 @@ fn encode(
                 writer: out,
                 failed: false,
             };
-            let mut e = brotli::CompressorWriter::new(checked, 128 << 10, p.level(2, 5, 10), 22);
+            let mut e = brotli::CompressorWriter::new(checked, 128 << 10, level, 22);
             fill(&mut e)?;
             let mut checked = e.into_inner();
             ensure!(!checked.failed, "Error finishing Brotli stream");

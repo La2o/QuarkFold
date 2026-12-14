@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod drives;
+mod estimate;
 mod icons;
 #[cfg(test)]
 mod indexed_tests;
@@ -36,6 +37,26 @@ fn size(n: u64) -> String {
     }
     format!("{x:.1} PiB")
 }
+fn ratio(packed: u64, original: u64) -> String {
+    if original == 0 {
+        return "—".into();
+    }
+    let percent = packed as f64 / original as f64 * 100.;
+    if packed > 0 && percent < 0.1 {
+        "<0.1%".into()
+    } else {
+        format!("{percent:.1}%")
+    }
+}
+
+#[test]
+fn ratio_means_archive_bytes_per_input_byte() {
+    assert_eq!(ratio(16, 100), "16.0%");
+    assert_eq!(ratio(2, 1), "200.0%");
+    assert_eq!(ratio(12, 0), "—");
+    assert_eq!(ratio(12, 1000000), "<0.1%");
+}
+
 fn filename(p: &Path) -> String {
     p.file_name()
         .unwrap_or(p.as_os_str())
@@ -110,6 +131,7 @@ struct App {
     password_prompt: Option<view::PasswordPrompt>,
     recommendation: Option<Recommendation>,
     preset: Preset,
+    benchmark_preset: Preset,
     benchmark_inputs: Vec<PathBuf>,
     extended: bool,
     benchmark_indexed: bool,
@@ -131,8 +153,8 @@ impl App {
         app
     }
     fn with_args(ctx: &Context, args: impl Iterator<Item = PathBuf>) -> Self {
-        let dark = theme::load();
-        theme::apply(ctx, dark);
+        theme::initialize(ctx);
+        let dark = ctx.theme() == Theme::Dark;
         let icon = app_icon();
         let image = ColorImage::from_rgba_unmultiplied(
             [icon.width as usize, icon.height as usize],
@@ -168,7 +190,8 @@ impl App {
             protect: false,
             password_prompt: None,
             recommendation: None,
-            preset: Preset::Balanced,
+            preset: Format::Qf.default_preset(),
+            benchmark_preset: Preset::Balanced,
             benchmark_inputs: vec![],
             extended: false,
             benchmark_indexed: true,
@@ -230,7 +253,11 @@ impl App {
     fn job_for(&self, task: &Task) -> Job {
         let mut job = Job::default();
         job.track_items();
-        job.options.preset = self.preset;
+        job.options.preset = if matches!(task, Task::Bench(_)) {
+            self.benchmark_preset
+        } else {
+            self.preset
+        };
         job.options.extended_benchmark = self.extended && matches!(task, Task::Bench(_));
         let creating_qfold = self.format == Some(Format::Qf)
             && matches!(task, Task::Create(_, path) if Format::detect(path).ok() == Some(Format::Qf));
@@ -315,10 +342,11 @@ impl App {
                 self.remember(&p);
                 self.reveal(&p);
                 self.message = format!(
-                    "Created {}   ·   {} to {} in {duration}",
+                    "Created {}   ·   {} to {}   ·   Ratio {}   ·   {duration}",
                     filename(&p),
                     size(s.bytes),
-                    size(s.packed)
+                    size(s.packed),
+                    ratio(s.packed, s.bytes)
                 );
             }
             Ok(Done::Extracted(p, s)) => {
@@ -449,6 +477,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.dark = ctx.theme() == Theme::Dark;
         self.poll(ctx);
         if ctx.input(|i| {
             i.viewport().focused == Some(true)

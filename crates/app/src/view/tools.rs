@@ -60,7 +60,7 @@ impl App {
             ui.set_width(458.);
             dialog_title(ui, Icon::Bench, "Compare formats", c);
             selection(ui, &self.benchmark_inputs, c);
-            dialogs::preset_selector(ui, &mut self.preset, c);
+            dialogs::preset_selector(ui, &mut self.benchmark_preset, c);
             ui.add_space(10.);
             let version = if self.benchmark_indexed { 5 } else { 2 };
             ui.label(format!("ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and QFold v{version}"));
@@ -74,7 +74,7 @@ impl App {
             });
             ui.checkbox(&mut self.extended, "Include 7Z, XZ and Bzip2");
             if self.extended {
-                let mode = if self.preset == Preset::Small { "solid 7Z" } else { "non-solid 7Z" };
+                let mode = if self.benchmark_preset == Preset::Small { "solid 7Z" } else { "non-solid 7Z" };
                 ui.colored_label(c.amber, format!("With {mode}. These extra trials can take much longer."));
             }
             ui.add_space(8.);

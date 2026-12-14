@@ -19,6 +19,7 @@ impl Scan<'_> {
             });
         }
         self.job.total.store(total, Relaxed);
+        self.read_totals(dir.records.len(), || Some(total));
         let mut data = qf::Decoder::open(
             BufReader::with_capacity(256 << 10, file.take(dir.end)),
             self.job.options.qfold_workers(true),

@@ -7,7 +7,22 @@ pub struct Progress {
     pub phase: &'static str,
     pub format: Option<Format>,
     pub items: usize,
+    // Logical offset and size of a serial operation. Concurrent batches
+    // share one total and cannot report file progress by subtraction.
+    file_range: Option<(u64, u64)>,
+    /// High-water mark of the staged archive. None outside archive creation.
+    pub archive_bytes: Option<u64>,
+    /// Compressed input bytes read and file size for sequential TAR streams.
+    /// The ordinary counters continue to track decompressed bytes.
+    pub stream: Option<(u64, u64)>,
     pub active: Vec<(usize, String)>,
+}
+
+impl Progress {
+    pub fn file_progress(&self, processed: u64) -> Option<(u64, u64)> {
+        let (start, size) = self.file_range?;
+        Some((processed.saturating_sub(start).min(size), size))
+    }
 }
 
 impl Job {
@@ -44,11 +59,25 @@ impl Job {
             p.phase = phase;
             p.items = items;
             p.active.clear();
+            p.file_range = None;
         });
     }
 
+    pub(super) fn archive_bytes(&self, size: u64) {
+        self.update(|p| p.archive_bytes = Some(size));
+    }
+
+    pub(super) fn stream_progress(&self, read: u64, size: u64) {
+        self.update(|p| p.stream = Some((read, size)));
+    }
+
     pub(super) fn item(&self, index: usize, name: &str) {
+        self.file_item(index, name, 0);
+    }
+
+    pub(super) fn file_item(&self, index: usize, name: &str, size: u64) {
         self.update(|p| {
+            p.file_range = (size > 0).then(|| (self.done.load(Relaxed), size));
             p.active.truncate(1);
             if let Some((i, s)) = p.active.first_mut() {
                 *i = index + 1;
@@ -60,12 +89,32 @@ impl Job {
     }
 
     pub(super) fn parallel_item(&self, index: usize, name: &str) {
-        self.update(|p| p.active.push((index + 1, name.to_owned())));
+        self.update(|p| {
+            p.file_range = None;
+            p.active.push((index + 1, name.to_owned()));
+        });
     }
 
     pub(super) fn finished_item(&self, index: usize) {
         self.update(|p| p.active.retain(|(i, _)| *i != index + 1));
     }
+}
+
+#[test]
+fn serial_file_progress_is_local_to_each_entry() {
+    let mut job = Job::default();
+    job.track_items();
+    job.begin("Archiving", Zip);
+    job.done.store(41 << 30, Relaxed);
+    job.file_item(71, "large", 64 << 30);
+    let p = job.progress().unwrap();
+    assert_eq!(p.file_progress(47 << 30), Some((6 << 30, 64 << 30)));
+    assert_eq!(p.file_progress(107 << 30), Some((64 << 30, 64 << 30)));
+    job.parallel_item(72, "other");
+    assert_eq!(job.progress().unwrap().file_progress(47 << 30), None);
+    job.file_item(73, "next", 100);
+    job.phase("Saving archive", 74);
+    assert_eq!(job.progress().unwrap().file_progress(47 << 30), None);
 }
 
 #[test]

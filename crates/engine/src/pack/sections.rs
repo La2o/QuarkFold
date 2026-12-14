@@ -267,7 +267,7 @@ fn plan_sections(sources: &[Source], job: &Job, sample: bool) -> Result<Plan> {
                 scan.parts.into_iter().for_each(accept);
                 scan.file
             } else {
-                job.item(batch_id * 32 + k, &s.entry.name);
+                job.file_item(batch_id * 32 + k, &s.entry.name, s.entry.size);
                 scan_large(s, repeated.contains(&s.entry.size), job, accept)?
             };
             if let Some(hash) = digest {

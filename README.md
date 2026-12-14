@@ -64,7 +64,28 @@ Every package includes the [CLI](#command-line). No external archiver is require
 | **Get a quick recommendation** | Choose **Add → QuarkFold Auto → Analyze files**. Review the suggested format before saving. |
 | **Inspect and restore** | Double-click an archive or drop it into the window. **Test** checks contents and available checksums. **Extract all** writes to a new folder. |
 
-The progress window shows the active file, stage, item count and bytes processed. After reading the last byte, QuarkFold still needs to finish writing and check the sources. Use **Drives** to browse disks and mounted folders. **Dark mode** and **Light mode** switch themes and save your preference.
+The progress window shows the active file, stage, item count and bytes processed. After reading the last byte, QuarkFold still needs to finish writing and check the sources. Use **Drives** to browse disks and mounted folders.
+
+### Desktop changes on main
+
+- **Time left in phase** uses recent throughput. Scanning, matching, compression and verification can run at different speeds. The estimate resets when the phase changes and pauses if progress stalls. A second bar tracks the current file for serial transfers of 16 MiB or more. Streaming TAR readers count archive bytes read.
+- **Compression ratio** shows the archive bytes written as a percentage of input processed. A final ratio of 16% means 84% saved. Buffered output can make the live number temporarily lower. Very small archives can exceed 100%.
+- **Appearance** follows the system until you choose Light or Dark. Click the toolbar theme button to switch, or right-click it and choose **Follow system**. QuarkFold remembers existing preferences.
+
+### Recommended creation settings on main
+
+Choosing a format resets its preset and shows the encoder setting. Click **Reset** after an override to restore the recommendation. The CLI uses the same defaults for explicit outputs. Run `quarkfold formats` to inspect them or use `--preset fast|balanced|small` to override. **Compare formats** has its own preset and starts on Balanced for every tunable writer.
+
+| Format | Initial setting | Tradeoff |
+|---|---|---|
+| QFold v5 | Balanced, adaptive matching | Samples shared content before scanning. Thorough can find additional matches. |
+| ZIP | Balanced, Deflate 6 | Samples files from 64 KiB and stores them if the sample does not shrink. From 64 MiB, can use level 1 or 4 if eight probes together are within 1% of level 6. Final sizes can differ by more. |
+| 7Z | Small size, solid LZMA2 6 | Files can share compression history. Choose Balanced for independent access. |
+| TAR + Zstandard | Balanced, level 3 | Can use several threads for large inputs. |
+| TAR + Gzip or Brotli | Balanced, Deflate 6 or Brotli quality 5 | Avoids the much slower high settings. |
+| TAR + Bzip2 | Balanced, 600 kB blocks | Uses less block memory than the 900 kB setting. |
+| TAR + XZ, LZMA or Lzip | Balanced, preset 5 | Smaller dictionary than preset 7. |
+| TAR, TAR + LZ4 or Snappy | Fixed | Plain TAR groups files. LZ4 and Snappy favor speed. |
 
 ### Compare once, save your choice
 

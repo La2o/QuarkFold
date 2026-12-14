@@ -34,6 +34,9 @@ impl Scan<'_> {
                     <= self.job.options.max_bytes,
             "CAB archive exceeds limits"
         );
+        self.read_totals(entries.len(), || {
+            Some(entries.iter().map(|e| u64::from(e.size)).sum())
+        });
         for i in 0..entries.len() {
             let entry = &cab.entries()[i];
             let name = entry.name.replace('\\', "/");
