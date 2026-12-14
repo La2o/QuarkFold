@@ -387,11 +387,10 @@ fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job)
     let logical = job.total.load(Relaxed);
     let mut options = job.options;
     let (refs, recipes) = if format == Qf && (options.deduplicate || options.deep_deduplicate) {
-        let refs = dedup::references(sources, job)?;
-        let recipes = if options.deep_deduplicate {
-            sections::plan(sources, &refs, job)?
+        let (refs, recipes) = if options.deep_deduplicate {
+            sections::plan(sources, job)?
         } else {
-            Default::default()
+            (dedup::references(sources, job)?, Default::default())
         };
         job.done.store(0, Relaxed);
         job.total.store(logical, Relaxed);

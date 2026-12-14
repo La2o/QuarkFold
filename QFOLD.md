@@ -66,7 +66,11 @@ Version 4 permits the same records as v3 plus a custom TAR entry of type `R` (he
 
 The same indexing and target rules apply as for v3. Neither kind of reference can target a reference. Require at least one copy operation, at most one million operations, no out-of-bounds ranges and no trailing payload bytes. Listing and testing validate these constraints without expanding referenced files. Extraction streams from the earlier staged files. Logical sizes count in full against limits.
 
-The development writer uses the 2020 FastCDC algorithm with a 16 KiB minimum, 64 KiB target and 256 KiB maximum. It skips whole-file copies and files under 64 KiB. A SHA-256 digest and length identify each section. Only ordinary entries populate the index, including files already needed as whole-file sources. Adjacent literals and contiguous copies from one origin are coalesced. The index is capped at 1,048,576 distinct sections and the writer budgets one million operations per archive. The writer requires an estimated saving of over 8 KiB before block compression. Changed compression boundaries can still outweigh that saving.
+The development writer uses the 2020 FastCDC algorithm with a 16 KiB minimum, 64 KiB target and 256 KiB maximum. Files under 64 KiB are skipped.
+
+The writer checks for whole copies and matching sections in a single planning pass. For repeated file sizes it computes the whole-file SHA-256 while reading the sections. Up to four workers scan inputs of at most 8 MiB in batches of 32, retaining only section fingerprints between scanning and planning. Larger inputs stream directly. The plan is committed in archive order. If a later whole-file copy needs an earlier provisional recipe as its source, that earlier entry is stored as a regular file instead. Files represented entirely by copies do not need a second content read during output.
+
+A SHA-256 digest and length identify each section. Only ordinary entries populate the index, including files already needed as whole-file sources. Adjacent literals and contiguous copies from one origin are coalesced. The index is capped at 1,048,576 distinct sections and the writer budgets one million operations per archive. The writer requires an estimated saving of over 8 KiB before block compression. Changed compression boundaries can still outweigh that saving.
 
 ## Zstandard frames
 

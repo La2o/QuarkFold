@@ -1,7 +1,7 @@
 //! Optional v4. Match content-defined sections of earlier, ordinary files.
 //! A referenced file is never itself an index source, bounding dependency depth.
 use super::*;
-use fastcdc::v2020::StreamCDC;
+use fastcdc::v2020::{FastCDC, StreamCDC};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
@@ -56,7 +56,11 @@ impl Recipe {
 
     pub(super) fn reader<'a>(&'a self, s: &Source, job: &'a Job) -> io::Result<impl Read + 'a> {
         Ok(RecipeReader {
-            source: File::open(&s.path)?,
+            source: if self.operations.iter().any(|op| op.origin.is_none()) {
+                Some(File::open(&s.path)?)
+            } else {
+                None
+            },
             ops: self.operations.iter(),
             job,
             header: Cursor::new(s.entry.size.to_le_bytes().to_vec()),
@@ -65,81 +69,202 @@ impl Recipe {
     }
 }
 
-pub(super) fn plan(
-    sources: &[Source],
-    duplicates: &HashMap<usize, usize>,
+// At most four readers retain one small input each. Only the section
+// fingerprints survive the worker, in batches of at most 32 files.
+const BUFFER_LIMIT: u64 = 8 << 20;
+type Digest32 = [u8; 32];
+
+struct Part {
+    hash: Option<Digest32>,
+    offset: u64,
+    len: usize,
+}
+
+impl Part {
+    fn new(offset: u64, data: &[u8]) -> Self {
+        Self {
+            hash: (data.len() >= MIN).then(|| Sha256::digest(data).into()),
+            offset,
+            len: data.len(),
+        }
+    }
+}
+
+struct Fingerprint {
+    file: Option<Digest32>,
+    parts: Vec<Part>,
+}
+
+fn scan_small(s: &Source, hash: bool, job: &Job) -> Result<Fingerprint> {
+    let mut data = vec![0; s.entry.size as usize];
+    let mut input = Tracked(File::open(&s.path)?, job);
+    input.read_exact(&mut data)?;
+    ensure!(
+        input.read(&mut [0])? == 0,
+        "Source length changed: {}",
+        s.entry.name
+    );
+    let file = hash.then(|| Sha256::digest(&data).into());
+    let mut parts = Vec::new();
+    for part in FastCDC::new(&data, MIN, TARGET, MAX) {
+        job.check()?;
+        parts.push(Part::new(
+            part.offset as u64,
+            &data[part.offset..part.offset + part.length],
+        ));
+    }
+    Ok(Fingerprint { file, parts })
+}
+
+// Large files keep the streaming path, with no unbounded fingerprint list.
+fn scan_large(
+    s: &Source,
+    hash: bool,
     job: &Job,
-) -> Result<HashMap<usize, Recipe>> {
-    let mut result = HashMap::new();
-    let targets: HashSet<_> = duplicates.values().copied().collect();
+    mut accept: impl FnMut(Part),
+) -> Result<Option<Digest32>> {
+    let mut digest = hash.then(Sha256::new);
+    let mut seen = 0;
+    let file = Tracked(File::open(&s.path)?, job).take(s.entry.size + 1);
+    for part in StreamCDC::new(file, MIN, TARGET, MAX) {
+        job.check()?;
+        let part = part?;
+        seen += part.length as u64;
+        if let Some(hash) = digest.as_mut() {
+            hash.update(&part.data);
+        }
+        accept(Part::new(part.offset, &part.data));
+    }
+    ensure!(
+        seen == s.entry.size,
+        "Source length changed: {}",
+        s.entry.name
+    );
+    Ok(digest.map(|hash| hash.finalize().into()))
+}
+
+type Plan = (HashMap<usize, usize>, HashMap<usize, Recipe>);
+
+pub(super) fn plan(sources: &[Source], job: &Job) -> Result<Plan> {
+    let mut result = HashMap::<usize, Recipe>::new();
+    let mut duplicates = HashMap::new();
+    let mut first = HashMap::<(u64, [u8; 32]), usize>::new();
     let mut index = HashMap::<([u8; 32], usize), Origin>::new();
     let mut budget = OPS_LIMIT;
     let candidates: Vec<_> = sources
         .iter()
         .enumerate()
-        .filter(|(i, s)| s.entry.size >= TARGET as u64 && !duplicates.contains_key(i))
+        .filter(|(_, s)| s.entry.size >= TARGET as u64)
         .collect();
     if candidates.len() < 2 {
-        return Ok(result);
+        return Ok((duplicates, result));
     }
-    job.phase("Finding matching sections", candidates.len());
+    // Hash equal-size files while we are already reading their sections.
+    // Unique lengths need only the per-section digests.
+    let mut lengths = HashSet::new();
+    let mut repeated = HashSet::new();
+    for (_, s) in &candidates {
+        if !lengths.insert(s.entry.size) {
+            repeated.insert(s.entry.size);
+        }
+    }
+    drop(lengths);
+    job.phase("Matching files and sections", candidates.len());
     job.done.store(0, Relaxed);
     job.total
         .store(candidates.iter().map(|(_, s)| s.entry.size).sum(), Relaxed);
-    for (j, (i, s)) in candidates.into_iter().enumerate() {
-        job.check()?;
-        job.item(j, &s.entry.name);
-        let mut pending = Vec::new();
-        let mut recipe = Recipe {
-            length: 8,
-            ..Default::default()
-        };
-        let mut eligible = !targets.contains(&i) && budget > 0;
-        let mut seen = 0;
-        let file = Tracked(File::open(&s.path)?, job).take(s.entry.size + 1);
-        for part in StreamCDC::new(file, MIN, TARGET, MAX) {
+    let readers = job.options.threads.min(4).min(candidates.len());
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(readers)
+        .build()?;
+    for (batch_id, batch) in candidates.chunks(32).enumerate() {
+        let scans = pool.install(|| {
+            batch
+                .par_iter()
+                .enumerate()
+                .map(|(k, (_, s))| -> Result<_> {
+                    job.check()?;
+                    if s.entry.size > BUFFER_LIMIT {
+                        return Ok(None);
+                    }
+                    let j = batch_id * 32 + k;
+                    job.parallel_item(j, &s.entry.name);
+                    let scan = scan_small(s, repeated.contains(&s.entry.size), job)?;
+                    job.finished_item(j);
+                    Ok(Some(scan))
+                })
+                .collect::<Result<Vec<_>>>()
+        })?;
+        // Only this ordered pass can publish origins or choose references.
+        for (k, (&(i, s), scan)) in batch.iter().zip(scans).enumerate() {
             job.check()?;
-            let part = part?;
-            seen += part.length as u64;
-            let mut origin = None;
-            if part.length >= MIN {
-                let key = (Sha256::digest(&part.data).into(), part.length);
-                origin = index.get(&key).copied();
-                if origin.is_none() && index.len() + pending.len() < INDEX_LIMIT {
-                    pending.push((
-                        key,
-                        Origin {
-                            entry: i as u64,
-                            offset: part.offset,
-                        },
-                    ));
+            let mut pending = Vec::new();
+            let mut recipe = Recipe {
+                length: 8,
+                ..Default::default()
+            };
+            let mut eligible = budget > 0;
+            let accept = |part: Part| {
+                let mut origin = None;
+                if let Some(hash) = part.hash {
+                    let key = (hash, part.len);
+                    origin = index.get(&key).copied();
+                    if origin.is_none() && index.len() + pending.len() < INDEX_LIMIT {
+                        pending.push((
+                            key,
+                            Origin {
+                                entry: i as u64,
+                                offset: part.offset,
+                            },
+                        ));
+                    }
+                }
+                if eligible {
+                    recipe.push(origin, part.len as u32);
+                    eligible = recipe.operations.len() <= budget;
+                }
+            };
+            let digest = if let Some(scan) = scan {
+                scan.parts.into_iter().for_each(accept);
+                scan.file
+            } else {
+                job.item(batch_id * 32 + k, &s.entry.name);
+                scan_large(s, repeated.contains(&s.entry.size), job, accept)?
+            };
+            if let Some(hash) = digest {
+                let original = *first.entry((s.entry.size, hash)).or_insert(i);
+                if original != i {
+                    // A whole-file reference must point to an ordinary entry. If
+                    // its first copy was provisionally a recipe, promote it before
+                    // emission. Recipes never populated the index, so no existing
+                    // operation can depend on the removed recipe.
+                    if let Some(previous) = result.remove(&original) {
+                        budget += previous.operations.len();
+                        for (key, mut at) in pending {
+                            at.entry = original as u64;
+                            index.entry(key).or_insert(at);
+                        }
+                    }
+                    duplicates.insert(i, original);
+                    continue;
                 }
             }
-            if eligible {
-                recipe.push(origin, part.length as u32);
-                eligible = recipe.operations.len() <= budget;
-            }
-        }
-        ensure!(
-            seen == s.entry.size,
-            "Source length changed: {}",
-            s.entry.name
-        );
-        if eligible && recipe.length + 8192 < s.entry.size {
-            budget -= recipe.operations.len();
-            result.insert(i, recipe);
-        } else {
-            for (key, at) in pending {
-                index.entry(key).or_insert(at);
+            if eligible && recipe.length + 8192 < s.entry.size {
+                budget -= recipe.operations.len();
+                result.insert(i, recipe);
+            } else {
+                for (key, at) in pending {
+                    index.entry(key).or_insert(at);
+                }
             }
         }
     }
-    Ok(result)
+    Ok((duplicates, result))
 }
 
 // Stream literals directly from disk. Only the current operation header is buffered.
 struct RecipeReader<'a> {
-    source: File,
+    source: Option<File>,
     ops: std::slice::Iter<'a, Op>,
     job: &'a Job,
     header: Cursor<Vec<u8>>,
@@ -157,7 +282,11 @@ impl Read for RecipeReader<'_> {
         }
         if self.literal > 0 {
             let limit = out.len().min(self.literal as usize);
-            let n = self.source.read(&mut out[..limit])?;
+            let source = self
+                .source
+                .as_mut()
+                .ok_or_else(|| io::Error::other("Missing literal source"))?;
+            let n = source.read(&mut out[..limit])?;
             if n == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -179,7 +308,9 @@ impl Read for RecipeReader<'_> {
         if let Some(at) = op.origin {
             bytes.extend(at.entry.to_le_bytes());
             bytes.extend(at.offset.to_le_bytes());
-            self.source.seek(SeekFrom::Current(i64::from(op.len)))?;
+            if let Some(source) = &mut self.source {
+                source.seek(SeekFrom::Current(i64::from(op.len)))?;
+            }
             self.job.done.fetch_add(u64::from(op.len), Relaxed);
         } else {
             self.literal = u64::from(op.len);

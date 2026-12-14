@@ -400,3 +400,76 @@ fn rejects_more_than_one_million_recipe_operations() -> Result<()> {
     assert!(list(&archive, &Job::default()).is_err());
     Ok(())
 }
+
+#[test]
+fn deep_scan_promotes_first_recipe_when_exact_copies_appear() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("revisions");
+    fs::create_dir(&dir)?;
+    let base = noise(2 << 20);
+    let shifted = [b"edit".as_slice(), &base].concat();
+    let mut changed = shifted.clone();
+    changed[MIN] ^= 1;
+    for (name, bytes) in [
+        ("a", &base),
+        ("b", &shifted),
+        ("c", &shifted),
+        ("d", &shifted),
+        ("e", &changed),
+    ] {
+        fs::write(dir.join(name), bytes)?;
+    }
+    let mut job = Job::default();
+    job.options.deep_deduplicate = true;
+    let archive = tmp.path().join("bundle.qfold");
+    let saved = create(&archive, std::slice::from_ref(&dir), &job)?;
+    assert_eq!(&fs::read(&archive)?[..8], V4);
+    assert!(saved.packed < 5 << 20);
+    assert_eq!(test(&archive, &job)?, saved);
+    let out = tmp.path().join("restored");
+    extract(&archive, &out, &job)?;
+    for file in ["a", "b", "c", "d", "e"] {
+        assert_eq!(
+            fs::read(dir.join(file))?,
+            fs::read(out.join("revisions").join(file))?
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn streaming_and_buffered_sections_cross_batch_boundaries() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("revisions");
+    fs::create_dir(&dir)?;
+    let original = noise(8 << 20);
+    let larger = [original.as_slice(), b"added tail"].concat();
+    fs::write(dir.join("00-base"), &original)?;
+    // Force the duplicate and the partial match into the next batch.
+    for i in 1..32 {
+        fs::write(dir.join(format!("{i:02}")), vec![i as u8; MIN])?;
+    }
+    fs::write(dir.join("32-copy"), &original)?;
+    fs::write(dir.join("33-larger"), &larger)?;
+    fs::write(dir.join("34-larger-copy"), &larger)?;
+    fs::write(
+        dir.join("35-shifted"),
+        [b"prefix".as_slice(), &larger].concat(),
+    )?;
+    let mut job = Job::default();
+    job.options.deep_deduplicate = true;
+    let archive = tmp.path().join("out.qfold");
+    let summary = create(&archive, &[dir], &job)?;
+    assert!(summary.packed < 18 << 20);
+    assert_eq!(&fs::read(&archive)?[..8], V4);
+    assert_eq!(test(&archive, &job)?, summary);
+    let out = tmp.path().join("out");
+    extract(&archive, &out, &job)?;
+    assert_eq!(fs::read(out.join("revisions/32-copy"))?, original);
+    assert_eq!(fs::read(out.join("revisions/34-larger-copy"))?, larger);
+    assert_eq!(
+        fs::read(out.join("revisions/35-shifted"))?,
+        [b"prefix".as_slice(), &larger].concat()
+    );
+    Ok(())
+}

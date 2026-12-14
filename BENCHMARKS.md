@@ -23,6 +23,21 @@ The improvements to default compression were small. On Silesia the new writer sa
 
 These measurements predate password support and the later reuse of filesystem metadata. All timings on this page are for unencrypted archives.
 
+## Read operations in deep mode
+
+This follow-up compares the [previous preview](https://github.com/La2o/QuarkFold/tree/cb11d25) with the combined matching pass. Both use `--deep-deduplicate` and eight workers. Each row gives medians from nine alternating Windows x64 runs. The first, untimed run tested both outputs, extracted them, compared every restored file with its source and confirmed identical archive bytes between builds. [Raw measurements](benchmarks/v0.1.1/read-operations.csv)
+
+| Input | Previous read calls | New read calls | Previous creation (ms) | New creation (ms) |
+|---|---:|---:|---:|---:|
+| 320 equal-size files | 1,664 | 1,152 | 74.90 | ![Best](assets/best.svg) 54.04 |
+| Shifted snapshots | 248 | 152 | 17.81 | ![Best](assets/best.svg) 13.19 |
+| Duplicate ZIPs | 90 | 34 | ![Best](assets/best.svg) 12.65 | 15.11 |
+| Random noise | 65 | 65 | 13.20 | 13.15 |
+
+The Windows process counters include all reads by the creation process. They cannot measure physical disk reads or antivirus activity. The merged pass reads each candidate once during planning. It still computes section hashes for exact duplicates, so whole-file matching alone can be faster on repeated ZIPs.
+
+Three workloads use the [extended generator](scripts/extended_benchmark.py). For the equal-size case, generate 320 files named `part0000.bin` through `part0319.bin` with `hashlib.shake_256(str(i % 256).encode()).digest(128 << 10)` in Python. The new writer read 72 MiB compared with 104 MiB. Small timestamp differences in the test directory can change archive sizes by a few bytes.
+
 ## Extended benchmark
 
 [Ten runs per setting and input](benchmarks/v0.1.1/extended.csv) · [Benchmark script](scripts/extended_benchmark.py)
