@@ -4,7 +4,7 @@ QuarkFold is a desktop archiver and command-line tool for Windows, macOS and Lin
 
 [Windows installer](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64-Setup.exe) · [Portable Windows ZIP](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64.zip) · [Linux x64](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Linux-x64.tar.gz) · [macOS Apple silicon](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-macOS-arm64.tar.gz) · [Release notes and checksums](https://github.com/La2o/QuarkFold/releases/latest)
 
-**Release 0.1.0** supports archive versions through v3. The [0.1.1 development build](https://github.com/La2o/QuarkFold/actions/workflows/ci.yml) adds [matching sections](#find-matching-sections), an updated layout and a manual update checker.
+**Release 0.1.0** supports archive versions through v3. The [0.1.1 development build](https://github.com/La2o/QuarkFold/actions/workflows/ci.yml) adds [matching sections](#find-matching-sections), an updated layout and a background update checker.
 
 ## Install on Windows
 
@@ -21,7 +21,9 @@ Run setup again to change the menu option. Uninstall from Windows Settings → A
 
 ### Check for updates
 
-In development builds, click **Check for updates** in the status bar. QuarkFold queries GitHub for the latest published release only when you ask. It compares version numbers locally, sends no filenames or archive data and opens the release page on request. It never installs updates automatically.
+The desktop preview checks GitHub for the latest stable release once at startup. If a newer version is available, **Check for updates** in the bottom-right corner changes to **Update to v…** with the version number. Click it to open the official release page. There are no popups or automatic downloads.
+
+You can also click **Check for updates** to check again. Results and retries stay in the status bar. The request sends the app version and no filenames or archive data. The CLI runs offline.
 
 ## Compare once, save your choice
 

@@ -99,7 +99,9 @@ struct App {
 
 impl App {
     fn new(ctx: &Context) -> Self {
-        Self::with_args(ctx, std::env::args_os().skip(1).map(PathBuf::from))
+        let mut app = Self::with_args(ctx, std::env::args_os().skip(1).map(PathBuf::from));
+        app.updates.start(ctx, false);
+        app
     }
     fn with_args(ctx: &Context, args: impl Iterator<Item = PathBuf>) -> Self {
         let dark = theme::load();

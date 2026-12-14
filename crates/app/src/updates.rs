@@ -1,6 +1,6 @@
-//! Manual, read-only GitHub release check. No startup traffic or unattended installs.
+//! Check once at startup and on demand. Only the status bar changes.
 use anyhow::{Context as _, Result, ensure};
-use eframe::egui::{self, Align2, Ui};
+use eframe::egui::{self, Ui};
 use semver::Version;
 use std::{
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -46,97 +46,121 @@ fn check() -> Result<Version> {
 }
 
 #[derive(Default)]
-pub(super) struct Updates {
-    open: bool,
-    pending: Option<Receiver<Result<Version>>>,
-    result: Option<Result<Version>>,
+pub(super) enum Updates {
+    #[default]
+    Idle,
+    Checking {
+        rx: Receiver<Result<Version>>,
+        manual: bool,
+    },
+    Current,
+    Retry,
+    Available(Version),
 }
 
 impl Updates {
-    fn start(&mut self, ctx: &egui::Context) {
-        self.open = true;
-        if self.pending.is_some() {
+    pub(super) fn start(&mut self, ctx: &egui::Context, manual: bool) {
+        if matches!(self, Self::Checking { .. }) {
             return;
         }
         let (tx, rx) = mpsc::channel();
         let wake = ctx.clone();
-        self.pending = Some(rx);
-        self.result = None;
-        std::thread::spawn(move || {
-            let _ = tx.send(check());
-            wake.request_repaint();
-        });
+        *self = Self::Checking { rx, manual };
+        let worker = std::thread::Builder::new()
+            .name("update-check".into())
+            .spawn(move || {
+                let _ = tx.send(check());
+                wake.request_repaint();
+            });
+        if worker.is_err() {
+            *self = if manual { Self::Retry } else { Self::Idle };
+        }
+    }
+
+    fn poll(&mut self) {
+        let Self::Checking { rx, manual } = self else {
+            return;
+        };
+        let result = match rx.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("Update worker stopped")),
+            Err(TryRecvError::Empty) => return,
+        };
+        let installed = Version::parse(INSTALLED).expect("Cargo uses semantic versions");
+        *self = match result {
+            Ok(v) if v.cmp_precedence(&installed).is_gt() => Self::Available(v),
+            _ if !*manual => Self::Idle,
+            Ok(_) => Self::Current,
+            Err(_) => Self::Retry,
+        };
     }
 
     pub(super) fn button(&mut self, ui: &mut Ui) {
-        if ui
-            .link("Check for updates")
-            .on_hover_text("Check GitHub for the latest QuarkFold release")
-            .clicked()
-        {
-            self.start(ui.ctx());
-        }
-        if let Some(rx) = &self.pending {
-            let result = match rx.try_recv() {
-                Ok(result) => Some(result),
-                Err(TryRecvError::Disconnected) => {
-                    Some(Err(anyhow::anyhow!("Update worker stopped")))
-                }
-                Err(TryRecvError::Empty) => None,
-            };
-            if let Some(result) = result {
-                self.result = Some(result);
-                self.pending = None;
+        self.poll();
+        let label = match self {
+            Self::Available(version) => {
+                let label = format!("Update to v{version}");
+                let label = if label.len() <= 22 {
+                    &label
+                } else {
+                    "Update available"
+                };
+                let color = super::Palette::new(ui.visuals().dark_mode).green;
+                ui.hyperlink_to(egui::RichText::new(label).strong().color(color), DOWNLOAD);
+                return;
+            }
+            Self::Checking { manual: true, .. } => {
+                ui.label("Checking…");
+                return;
+            }
+            Self::Current => "Up to date",
+            Self::Retry => "Check failed · Retry",
+            Self::Idle | Self::Checking { .. } => "Check for updates",
+        };
+        if ui.link(label).clicked() {
+            if let Self::Checking { manual, .. } = self {
+                // A user click during startup reuses the request already in flight.
+                *manual = true;
+            } else {
+                self.start(ui.ctx(), true);
             }
         }
-        if !self.open {
-            return;
-        }
-        let mut retry = false;
-        egui::Window::new("QuarkFold updates")
-            .open(&mut self.open)
-            .resizable(false)
-            .collapsible(false)
-            .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ui.ctx(), |ui| {
-                ui.set_width(354.);
-                ui.label(format!("Installed version   {INSTALLED}"));
-                ui.add_space(10.);
-                match &self.result {
-                    None => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("Checking GitHub for releases…");
-                        });
-                    }
-                    Some(Ok(latest)) => {
-                        let installed =
-                            Version::parse(INSTALLED).expect("Cargo uses semantic versions");
-                        let message = match latest.cmp_precedence(&installed) {
-                            std::cmp::Ordering::Greater => {
-                                format!("QuarkFold {latest} is available")
-                            }
-                            std::cmp::Ordering::Equal => "You’re up to date".to_owned(),
-                            std::cmp::Ordering::Less => {
-                                format!("You’re ahead of the latest release ({latest})")
-                            }
-                        };
-                        ui.strong(message);
-                        ui.small("Downloads and installation are manual.");
-                    }
-                    Some(Err(_)) => {
-                        ui.strong("Couldn’t check for updates");
-                        ui.label("Check your connection or try again later.");
-                        retry = ui.button("Retry").clicked();
-                    }
-                }
-                ui.add_space(8.);
-                ui.hyperlink_to("Open latest release on GitHub", DOWNLOAD);
-            });
-        if retry {
-            self.start(ui.ctx());
-        }
     }
+}
+
+#[test]
+fn startup_is_silent_unless_a_newer_version_exists() {
+    fn finish(result: Result<Version>, manual: bool) -> Updates {
+        let (tx, rx) = mpsc::channel();
+        let mut status = Updates::Checking { rx, manual };
+        status.poll();
+        assert!(matches!(status, Updates::Checking { .. }));
+        tx.send(result).unwrap();
+        status.poll();
+        status
+    }
+    let installed = Version::parse(INSTALLED).unwrap();
+    let next = Version::new(installed.major, installed.minor, installed.patch + 1);
+    for manual in [true, false] {
+        assert!(matches!(finish(Ok(next.clone()), manual), Updates::Available(v) if v == next));
+    }
+    assert!(matches!(
+        finish(Ok(installed.clone()), false),
+        Updates::Idle
+    ));
+    assert!(matches!(
+        finish(Ok(Version::new(0, 0, 0)), false),
+        Updates::Idle
+    ));
+    assert!(matches!(
+        finish(Err(anyhow::anyhow!("offline")), false),
+        Updates::Idle
+    ));
+    assert!(matches!(finish(Ok(installed), true), Updates::Current));
+    assert!(matches!(
+        finish(Err(anyhow::anyhow!("offline")), true),
+        Updates::Retry
+    ));
 }
 
 #[test]

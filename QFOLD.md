@@ -1,12 +1,27 @@
-# QuarkFold v2 through v4 experimental file format
+# QuarkFold v1 through v4 experimental file format
 
 The `.qfold` extension identifies a QuarkFold archive. The uncompressed payload is one TAR stream. All fixed-width integers are little-endian and unsigned. The decoder rejects unknown versions. This is an experimental format and future revisions may differ.
+
+## Format history and compatibility
+
+The version inside a `.qfold` file is separate from the app version. QuarkFold 0.1.0 reads v1 through v3. The 0.1.1 preview reads all four. Opening an existing archive leaves it unchanged.
+
+| Format | What changed | When the current app writes it |
+|---|---|---|
+| [v1](https://github.com/La2o/QuarkFold/tree/6bd4e9d) | Up to 256 KiB per block. Numeric prediction for structured rows, Zstandard or raw bytes, with checksums. | Read only |
+| [v2](https://github.com/La2o/QuarkFold/tree/f6b5d24) | Up to 2 MiB per block, parallel compression and reversible binary filters. | Default |
+| [v3](#optional-v3-duplicate-records) | Store identical whole files once and restore each copy independently. | Whole-file matches used, no partial matches |
+| [v4](#optional-v4-partial-references) | Reuse unchanged sections even when edits move them within a file. | At least one partial match used |
+
+For example, a synthetic 27,208,616-byte folder produced archives of 21,778,809 bytes (v1), 17,706,228 (v2), 9,213,364 (v3) and 5,130,163 (v4). The preview extracted all four and matched the file paths and SHA-256 hashes. This input deliberately combines repeated ZIPs, partially edited files and structured rows. Unrelated files may see no improvement.
+
+For this illustration, the `revisions` folder contained the `duplicate_zips`, `shifted` and `telemetry` directories from the [extended script](scripts/extended_benchmark.py), with timestamps fixed at Unix time 1577836800. The four Windows writers were `6bd4e9d`, `3f21ef4`, `4dd8c20` with `--deduplicate` and `333f67f` with `--deep-deduplicate`, respectively. Each used Balanced with an eight-worker limit. The [broader measurements](BENCHMARKS.md) separate these workloads.
 
 ## Framing
 
 | Part | Layout |
 |---|---|
-| Signature | Eight bytes, hex `51 46 41 52 0d 0a 1a 02`. The last byte is the version, `02` for v2, `03` for v3 or `04` for v4. |
+| Signature | Eight bytes, hex `51 46 41 52 0d 0a 1a 02`. The last byte is the version, `01` for v1, `02` for v2, `03` for v3 or `04` for v4. |
 | Block | Kind (u8), original size (u32), encoded size (u32), CRC-32 (u32), encoded payload |
 | End | `ff`, total original byte count (u64), CRC-32 (u32), end of file |
 
