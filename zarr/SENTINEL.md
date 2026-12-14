@@ -27,6 +27,43 @@ Windows x64, AMD Ryzen 7 9800X3D, Python 3.12.10, NumPy 2.5.5, Zarr-Python 3.4.2
 
 QFold Fast saved 22.8% relative to Zstd 3 and 13.0% relative to Blosc Zstd 3 with shuffle. Zstd 1 had the shortest write and read times. All 56 round trips matched the original pixels byte for byte. The same crop informed development of the predictor, so these measurements describe one development sample. Other bands, data types, chunk sizes and access patterns may give different results.
 
+## Peak memory
+
+We grew a disk-backed array by repeating the same crop. Every write and streamed read used an 8 MiB window. Each window has sixteen 512 × 512 chunks of 512 KiB each. Zarr's async concurrency setting was 8. The last column reads only the final chunk of the array. Every window read matched the source SHA-256 and each individual tile matched the corresponding pixels.
+
+| Logical array size | QFold Fast write | Streamed read | Single tile read |
+|---|---:|---:|---:|
+| 8 MiB | 76.6 MiB | 63.3 MiB | 51.9 MiB |
+| 32 MiB | 81.2 MiB | 64.7 MiB | 52.0 MiB |
+| 128 MiB | 82.0 MiB | 68.6 MiB | 52.0 MiB |
+| 512 MiB | 82.9 MiB | 69.0 MiB | 52.0 MiB |
+
+These are median peak process working sets across three fresh Windows processes for each operation. The totals include Python, NumPy, Zarr, the plugin and I/O buffers. The median peak after imports was about 49 MiB. The table describes these workloads, without specifying a minimum RAM requirement. Memory stayed near a plateau as the store grew because the program released each window before requesting the next. Larger chunks, extra concurrent work and larger requested regions can raise the peak. Reading `array[:]` requires memory for the entire returned array.
+
+For a direct comparison, we also wrote the original 8 MiB array in one call, reopened it in a fresh process for a full read and read one tile in another process. The same plugins were imported in each process.
+
+| Codec | Write | Full read | Single tile read |
+|---|---:|---:|---:|
+| QFold Fast | 75.3 MiB | 63.2 MiB | 51.9 MiB |
+| Zstd 3 | 69.5 MiB | 61.9 MiB | 50.8 MiB |
+| Blosc Zstd 3 + shuffle | 72.1 MiB | 62.4 MiB | 51.0 MiB |
+
+## BitRound on float32
+
+Numcodecs 0.17.1 BitRound accepts floating-point arrays. We converted all 4,194,304 integer pixel values exactly to float32 before giving **every** compressor the same 16,777,216-byte input. The original uint16 comparison above uses a different representation and the QFold 16-bit predictor. This experiment measures rounding on integer-valued floats. A scientific array with fractional measurements may behave differently.
+
+Each row applies the same BitRound setting before QFold Fast, Blosc Zstd level 3 with shuffle and Blosc Zstd level 3 with bitshuffle. We used four-byte elements for Blosc. Output columns give total compressed chunk bytes. We reopened each store and checked that all three compressors decoded to the exact same filtered bytes. Error is measured against the original digital numbers.
+
+| Mantissa bits kept | QFold Fast | Blosc shuffle | Blosc bitshuffle | Changed pixels | Max absolute error | RMSE |
+|---|---:|---:|---:|---:|---:|---:|
+| Off | 5,658,414 | 5,988,902 | 5,623,624 | 0 | 0 | 0 |
+| 23, 12 or 11 | 5,658,414 | 5,988,902 | 5,623,624 | 0 | 0 | 0 |
+| 10 | 5,655,272 | 5,988,792 | 5,623,712 | 34 | 8 | 0.022777 |
+| 9 | 5,368,184 | 5,377,230 | 5,139,584 | 1,189,578 | 8 | 1.796737 |
+| 8 | 6,297,224 | 4,850,338 | 4,577,581 | 2,685,294 | 24 | 3.562506 |
+
+Blosc with bitshuffle produced the smallest exact float32 output by 34,790 bytes. BitRound gave no further size reduction without changing values on this sample. At eight bits it changed about 64% of the pixels. QFold compressed that particular rounded input less efficiently than the original floats. BitRound is optional and has no role in the default lossless codec.
+
 ## Reproduce the comparison
 
 From the repository root, use a Python environment with the release build of
@@ -49,3 +86,12 @@ The table reports the sum of stored chunk bytes excluding metadata, raw bytes
 divided by stored bytes, and median whole-array write and read times in ms.
 Array creation and byte-for-byte verification are outside the timed sections.
 Timings include Zarr scheduling and memory transfers and depend on the host.
+
+After preparing the crop, run the [memory](memory_benchmark.py) and [precision](bitround_benchmark.py) comparisons separately. The Windows memory sampler needs psutil. The BitRound test used Zarr-Python 3.4.2 and Numcodecs 0.17.1.
+
+```sh
+python -m pip install psutil
+python zarr/memory_benchmark.py --scale --concurrency 8
+python zarr/memory_benchmark.py --concurrency 8
+python zarr/bitround_benchmark.py
+```
