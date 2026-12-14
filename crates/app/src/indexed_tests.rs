@@ -57,6 +57,27 @@ fn adaptive_settings_stay_in_their_scope() {
 }
 
 #[test]
+fn max_cpu_respects_memory_and_only_affects_creation_and_comparison() {
+    let mut app = App::with_args(&Context::default(), std::iter::empty());
+    let create = Task::Create(vec![], "sample.qfold".into());
+    assert!(!app.max_cpu);
+    assert!(app.job_for(&create).options.threads <= 8);
+    app.available_threads = 24;
+    app.max_cpu = true;
+    app.memory_mib = 64;
+    let job = app.job_for(&create);
+    assert_eq!(job.options.threads, 24);
+    assert_eq!(job.options.memory_mib, 64);
+    assert_eq!(app.job_for(&Task::Bench(vec![])).options.threads, 24);
+    assert!(
+        app.job_for(&Task::Test("sample.qfold".into()))
+            .options
+            .threads
+            <= 8
+    );
+}
+
+#[test]
 fn benchmark_and_creation_presets_are_independent() {
     let ctx = Context::default();
     let mut app = App::with_args(&ctx, std::iter::empty());

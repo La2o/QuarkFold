@@ -132,6 +132,8 @@ struct App {
     recommendation: Option<Recommendation>,
     preset: Preset,
     benchmark_preset: Preset,
+    max_cpu: bool,
+    available_threads: usize,
     benchmark_inputs: Vec<PathBuf>,
     extended: bool,
     benchmark_indexed: bool,
@@ -192,6 +194,8 @@ impl App {
             recommendation: None,
             preset: Format::Qf.default_preset(),
             benchmark_preset: Preset::Balanced,
+            max_cpu: false,
+            available_threads: quarkfold_engine::Options::max_threads(),
             benchmark_inputs: vec![],
             extended: false,
             benchmark_indexed: true,
@@ -253,6 +257,9 @@ impl App {
     fn job_for(&self, task: &Task) -> Job {
         let mut job = Job::default();
         job.track_items();
+        if self.max_cpu && matches!(task, Task::Create(..) | Task::Bench(_)) {
+            job.options.threads = self.available_threads;
+        }
         job.options.preset = if matches!(task, Task::Bench(_)) {
             self.benchmark_preset
         } else {
