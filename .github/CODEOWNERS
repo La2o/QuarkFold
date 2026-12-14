@@ -1,0 +1,8 @@
+# Keep the licensing and consent process under owner review.
+/.github/ @La2o
+/LICENSE.md @La2o
+/CLA.md @La2o
+/COMMERCIAL.md @La2o
+/CONTRIBUTING.md @La2o
+/AUTHORS.md @La2o
+/zarr/LICENSE.md @La2o

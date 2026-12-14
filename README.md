@@ -24,6 +24,7 @@
   <a href="zarr/README.md">Zarr</a> &nbsp;·&nbsp;
   <a href="#archive-benchmarks">Benchmarks</a> &nbsp;·&nbsp;
   <a href="QFOLD-PROOF.md">Proof</a> &nbsp;·&nbsp;
+  <a href="#licensing">Licensing</a> &nbsp;&middot;&nbsp;
   <a href="CONTRIBUTING.md">Contribute</a> &nbsp;·&nbsp;
   <a href="https://github.com/La2o/QuarkFold/discussions">Discuss</a> &nbsp;·&nbsp;
   <a href="#development">Build</a>
@@ -328,6 +329,12 @@ Lower sizes and times are better. Space saved is the reduction from the input si
 - [Report a bug](https://github.com/La2o/QuarkFold/issues/new?template=bug.yml) with a small example or [request a format](https://github.com/La2o/QuarkFold/issues/new?template=feature.yml).
 - [Share a benchmark](https://github.com/La2o/QuarkFold/issues/new?template=benchmark.yml) with your inputs, settings, timings and byte comparison.
 - [Ask a question or discuss an idea](https://github.com/La2o/QuarkFold/discussions). Please [report security issues privately](https://github.com/La2o/QuarkFold/security/advisories/new).
+
+## Licensing
+
+QuarkFold is source-available. [Community terms](LICENSE.md) allow personal use, noncommercial research, testing, contributions and free noncommercial forks with credit. Business use, commercial distribution and hosted business services require [written permission](COMMERCIAL.md). Earlier releases keep their original terms.
+
+Contributors keep their rights and get credit. Under the [contributor agreement](CLA.md), La2o may sell licenses containing their work and keep all licensing revenue. Contributions are unpaid. [Read how to contribute](CONTRIBUTING.md#before-your-first-pull-request).
 
 ## Development
 

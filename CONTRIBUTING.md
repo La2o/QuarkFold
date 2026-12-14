@@ -4,6 +4,14 @@
 
 **Found a security issue?** [Report it privately](https://github.com/La2o/QuarkFold/security/advisories/new). Keep sensitive files, passwords and personal paths out of public reports.
 
+## Before your first pull request
+
+**You keep your rights and receive credit. La2o can sell licenses containing your changes and keep all fees and royalties. Contributions are unpaid.** Read the [community license](LICENSE.md) and [contributor agreement](CLA.md) first. Bug reports, suggestions, questions and benchmark results alone do not require signing.
+
+1. Open the [signing issue](https://github.com/La2o/QuarkFold/issues?q=is%3Aissue+in%3Atitle+%22QuarkFold+CLA+1.0%22+author%3ALa2o) created by La2o and read the linked version. Only sign if you agree and have authority. Contact the owner privately first if your employer or anyone else owns the work.
+2. Post the exact acceptance line from that issue as a new public comment from your account. Leave the comment unedited. Never post legal documents or personal data. The check uses your GitHub account ID. Each contributor signs once per version.
+3. Use a GitHub-linked commit email. Each author should submit their own commits. Disclose other contributors, third-party code and restrictions in the pull request. The check flags unlinked authors, co-author trailers and large submissions for review. If you sign after opening the pull request, ask the maintainer to rerun the check.
+
 ## Pick a starting point
 
 | If you want to… | Try this |
@@ -56,4 +64,10 @@ Use `python3` if needed. Repeat the comparison on the same machine with the same
 
 Commit one focused change, push your branch to your fork and open a pull request against `La2o/QuarkFold` on `main`. Link the issue if there is one. Describe how you tested the change and any checks you could not run. For archive changes, include a regression test and describe compatibility with existing archives.
 
-QuarkFold has no general project license. This guide does not grant additional rights. Preserve [existing credits](AUTHORS.md) and identify the source and license of any third-party material you propose to add.
+Preserve [existing credits](AUTHORS.md) and identify the source and license of any third-party material you propose to add.
+
+## Maintainer checklist
+
+Before merging, check the actual authors, the source of the code and any employer or third-party permissions. The Contributor consent check matches public accounts and agreement text. It cannot verify who owns a change. Obtain separate signed authorization before merging where authority is uncertain. Keep sensitive evidence private.
+
+After a successful check, save the consent artifact with the exact agreement and review record before GitHub artifacts expire. Confirm the recorded head matches the revision being merged. Recheck after changes, retain author credits when squashing and respect requests for anonymous project credit.

@@ -13,6 +13,10 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
+      - name: Test contributor check and confirm license copy
+        run: |
+          python -B .github/test_consent.py
+          cmp LICENSE.md zarr/LICENSE.md
       - run: cargo fmt --manifest-path zarr/Cargo.toml --check
       - run: cargo clippy --manifest-path zarr/Cargo.toml --locked --all-targets -- -D warnings
       - run: python -m pip install ./zarr pytest
@@ -55,11 +59,18 @@ jobs:
           name: QuarkFold-Explorer-x64
           if-no-files-found: error
           path: artifacts/explorer/QuarkFold-Explorer-x64.msix
+      - name: Include licensing and credits beside portable executables
+        shell: bash
+        run: cp LICENSE.md AUTHORS.md COMMERCIAL.md CLA.md target/release/
       - uses: actions/upload-artifact@v7
         with:
           name: QuarkFold-${{ matrix.os }}
           if-no-files-found: error
           path: |
+            target/release/LICENSE.md
+            target/release/AUTHORS.md
+            target/release/COMMERCIAL.md
+            target/release/CLA.md
             target/release/quarkfold
             target/release/quarkfold.exe
             target/release/quarkfold-desktop
