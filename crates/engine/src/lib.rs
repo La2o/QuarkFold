@@ -11,6 +11,8 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 
+mod protection;
+pub use protection::{PasswordRejected, PasswordRequired};
 mod pack;
 mod progress;
 pub use progress::Progress;
@@ -72,6 +74,9 @@ impl Format {
             Qf => "QuarkFold v2 (experimental)",
             Rar => "RAR (read only)",
         }
+    }
+    pub fn supports_password(self) -> bool {
+        matches!(self, Zip | Seven | Qf)
     }
     pub fn tunable(self) -> bool {
         !matches!(self, Seven | Lz4 | Snappy | Tar | Rar)
@@ -136,6 +141,7 @@ impl Default for Options {
 
 #[derive(Default)]
 pub struct Job {
+    password: Option<age::secrecy::SecretString>,
     progress: Option<std::sync::Mutex<Progress>>,
     pub options: Options,
     pub done: AtomicU64,
@@ -286,6 +292,10 @@ impl VerifiedArchives {
 
     /// Copy the snapshot matching the selected extension without re-reading the inputs.
     pub fn save(&self, output: &Path, job: &Job) -> Result<Summary> {
+        ensure!(
+            !job.has_password(),
+            "Create a new archive to add password protection"
+        );
         let format = Format::detect(output)?;
         let summary = match format {
             Zip => self.zip,
@@ -323,6 +333,10 @@ fn run_trials(
     retain: bool,
     report: &mut impl FnMut(Measurement),
 ) -> Result<Option<VerifiedArchives>> {
+    ensure!(
+        !job.has_password(),
+        "Password protection is unavailable during comparison"
+    );
     let dir = tempfile::tempdir()?;
     let mut best: Option<(PathBuf, Format, Summary)> = None;
     // Try ZIP last to keep temporary storage bounded to two archives.

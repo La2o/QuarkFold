@@ -2,7 +2,9 @@ use super::*;
 use icons::{Icon, draw};
 
 mod dialogs;
+mod password;
 use dialogs::{action_row, dialog, dialog_title, progress, result_table, selection};
+pub(super) use password::PasswordPrompt;
 
 fn toolbar(ui: &mut Ui, icon: Icon, label: &str, color: Color32, enabled: bool) -> bool {
     let c = Palette::new(ui.visuals().dark_mode);
@@ -572,6 +574,8 @@ impl App {
         let c = Palette::new(self.dark);
         if let Some(r) = &self.running {
             dialog(ctx, "progress", c).show(ctx, |ui| progress(ui, r, c));
+        } else if self.password_prompt.is_some() {
+            self.password_dialog(ctx, c);
         } else if let Some(message) = self.error.clone() {
             let response = dialog(ctx, "error", c).show(ctx, |ui| {
                 ui.set_width(390.);
@@ -622,8 +626,9 @@ impl App {
                     .auto_shrink([false, true])
                     .show(ui, |ui| self.creation_options(ui, c));
                 action_row(ui, |ui| {
+                    let allowed = !self.protect || self.format.is_some_and(Format::supports_password);
                     if let Some(format) = self.format.or(self.recommendation.map(|r| r.format)) {
-                        if primary(ui, "Choose destination…") {
+                        if ui.add_enabled_ui(allowed, |ui| primary(ui, "Choose destination…")).inner {
                             let first = &self.pending[0];
                             let base = if self.pending.len() == 1 {
                                 filename(first)
@@ -642,10 +647,11 @@ impl App {
                                 self.start(ctx, Task::Create(files, out));
                             }
                         }
-                    } else if primary(ui, "Analyze files") {
+                    } else if ui.add_enabled_ui(allowed, |ui| primary(ui, "Analyze files")).inner {
                         self.start(ctx, Task::Analyze(self.pending.clone()));
                     }
-                    if ui.button("Compare formats")
+                    if ui.add_enabled(!self.protect, Button::new("Compare formats"))
+                        .on_disabled_hover_text("Comparison creates unencrypted temporary archives. Turn off password protection to compare.")
                         .on_hover_text("Test seven formats and keep the smallest plus ZIP. Needs space for two temporary archives.")
                         .clicked() {
                         let files = std::mem::take(&mut self.pending);
@@ -662,6 +668,7 @@ impl App {
             if self.pending.is_empty() {
                 self.deduplicate = false;
                 self.deep_deduplicate = false;
+                self.protect = false;
             }
         } else if let Some(winner) = self.winner.clone() {
             let response = dialog(ctx, "bench", c).show(ctx, |ui| {

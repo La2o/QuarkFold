@@ -17,6 +17,14 @@ For example, a synthetic 27,208,616-byte folder produced archives of 21,778,809 
 
 For this illustration, the `revisions` folder contained the `duplicate_zips`, `shifted` and `telemetry` directories from the [extended script](scripts/extended_benchmark.py), with timestamps fixed at Unix time 1577836800. The four Windows writers were `6bd4e9d`, `3f21ef4`, `4dd8c20` with `--deduplicate` and `333f67f` with `--deep-deduplicate`, respectively. Each used Balanced with an eight-worker limit. The [broader measurements](BENCHMARKS.md) separate these workloads.
 
+## Password protection in the 0.1.1 preview
+
+A protected `.qfold` file is a binary [age v1](https://age-encryption.org/v1) envelope. Its plaintext is a complete, ordinary QFold stream. The envelope begins with `age-encryption.org/v1` followed by a newline. The QFold signature described below appears inside the encrypted data. This keeps the archive version, names, metadata, duplicate records and file contents together under authenticated encryption. The outer filename and approximate archive size remain visible.
+
+The writer uses one scrypt recipient with a work factor of 17 (N = 131,072, r = 8, p = 1). It streams compressed blocks directly to the [age encoder](https://docs.rs/age/0.13.0/age/struct.Encryptor.html). The reader accepts a binary scrypt envelope with at most a 4 KiB header including the nonce and caps the work factor at 17. It checks the authenticated stream through the final chunk before committing an extraction. A missing or incorrect password, damaged stream or failed checksum leaves the requested destination unpublished.
+
+The 0.1.0 reader cannot open encrypted files directly, even when their inner format is v2 or v3. Unencrypted files are unchanged. Keep the password separately. There is no recovery key.
+
 ## Framing
 
 | Part | Layout |

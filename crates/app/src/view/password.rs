@@ -1,0 +1,284 @@
+use super::*;
+use zeroize::Zeroizing;
+
+const SECRET: &str = "archive-password";
+const CONFIRM: &str = "archive-confirm-password";
+
+pub(crate) struct PasswordPrompt {
+    task: Task,
+    job: Job,
+    value: Zeroizing<String>,
+    confirmation: Zeroizing<String>,
+    error: Option<&'static str>,
+    focus: bool,
+}
+
+impl PasswordPrompt {
+    pub(crate) fn new(task: Task, job: Job, retry: bool) -> Self {
+        Self {
+            task,
+            job,
+            value: Zeroizing::default(),
+            confirmation: Zeroizing::default(),
+            error: retry.then_some("Incorrect password or damaged archive. Try again."),
+            focus: true,
+        }
+    }
+
+    fn apply(&mut self) -> Result<(), &'static str> {
+        if self.value.is_empty() {
+            return Err("Enter a password.");
+        }
+        if matches!(self.task, Task::Create(..)) && self.value != self.confirmation {
+            return Err("The passwords do not match.");
+        }
+        self.job
+            .set_password(std::mem::take(&mut *self.value))
+            .map_err(|_| "Could not set the password. Try again.")?;
+        Ok(())
+    }
+
+    fn show(&mut self, ctx: &Context, c: Palette) -> Decision {
+        let (path, action) = match &self.task {
+            Task::Create(_, path) => (path, "Create encrypted archive"),
+            Task::Extract(path, _) => (path, "Extract archive"),
+            Task::Open(path) => (path, "Open archive"),
+            Task::Test(path) => (path, "Test archive"),
+            _ => return Decision::Cancel,
+        };
+        let creating = matches!(self.task, Task::Create(..));
+        let mut submit = false;
+        let mut cancel = false;
+        let response = dialog(ctx, "archive-password-prompt", c).show(ctx, |ui| {
+            ui.set_width(454.);
+            dialog_title(ui, Icon::Lock, if creating {"Set a password"} else {"Password required"}, c);
+            selection(ui, std::slice::from_ref(path), c);
+            if creating {
+                match Format::detect(path) {
+                    Ok(Format::Zip) => {
+                        ui.colored_label(c.amber, "ZIP encrypts file contents. File names remain visible.");
+                    }
+                    Ok(Format::Seven) => {
+                        ui.label("7Z encrypts file names and contents.");
+                    }
+                    Ok(Format::Qf) => {
+                        ui.label("File names and contents are encrypted. Requires QuarkFold 0.1.1 or later.");
+                    }
+                    _ => {
+                        cancel = true;
+                        return;
+                    }
+                }
+                ui.add_space(6.);
+            }
+            ui.label("Password");
+            let first = password_field(ui, SECRET, &mut self.value);
+            if std::mem::take(&mut self.focus) {
+                first.request_focus();
+            }
+            let enter = ui.input(|i| i.key_pressed(Key::Enter));
+            let mut changed = first.changed();
+            if creating {
+                ui.label("Confirm password");
+                let second = password_field(ui, CONFIRM, &mut self.confirmation);
+                changed |= second.changed();
+                if enter && first.lost_focus() {
+                    second.request_focus();
+                } else {
+                    submit = enter && second.lost_focus();
+                }
+            } else {
+                submit = enter && first.lost_focus();
+            }
+            if changed {
+                self.error = None;
+            }
+            ui.add_space(6.);
+            if let Some(message) = self.error {
+                ui.colored_label(c.amber, message);
+            } else {
+                let note = if creating {
+                    "Keep your password safe. QuarkFold cannot recover it."
+                } else {
+                    "QuarkFold uses this password only for this operation."
+                };
+                ui.label(RichText::new(note).size(13.).color(c.muted));
+            }
+            action_row(ui, |ui| {
+                submit |= primary(ui, action);
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if cancel || response.should_close() {
+            Decision::Cancel
+        } else if submit {
+            match self.apply() {
+                Ok(()) => Decision::Start,
+                Err(reason) => {
+                    self.error = Some(reason);
+                    self.focus = true;
+                    Decision::Wait
+                }
+            }
+        } else {
+            Decision::Wait
+        }
+    }
+}
+
+enum Decision {
+    Wait,
+    Cancel,
+    Start,
+}
+
+fn password_field(ui: &mut Ui, salt: &'static str, text: &mut String) -> Response {
+    let mut output = TextEdit::singleline(text)
+        .id(Id::new(salt))
+        .password(true)
+        .desired_width(f32::INFINITY)
+        .show(ui);
+    // Masking prevents copy and rendering of the secret, but egui also keeps
+    // a separate undo history in its widget state. Don't retain those copies.
+    output.state.clear_undoer();
+    output.response
+}
+
+impl App {
+    pub(super) fn password_dialog(&mut self, ctx: &Context, c: Palette) {
+        let Some(mut prompt) = self.password_prompt.take() else {
+            return;
+        };
+        match prompt.show(ctx, c) {
+            Decision::Wait => {
+                self.password_prompt = Some(prompt);
+                return;
+            }
+            Decision::Cancel => self.message = "Cancelled".into(),
+            Decision::Start => {
+                self.running = Some(Running::start(ctx, prompt.task, prompt.job));
+            }
+        }
+        for salt in [SECRET, CONFIRM] {
+            let id = Id::new(salt);
+            ctx.memory_mut(|m| m.surrender_focus(id));
+            TextEdit::store_state(ctx, id, Default::default());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(ctx: &Context) -> App {
+        App::with_args(
+            ctx,
+            std::iter::once(PathBuf::from(env!("CARGO_MANIFEST_DIR"))),
+        )
+    }
+
+    #[test]
+    fn protected_create_waits_for_confirmation_and_disallows_fallback() {
+        let ctx = Context::default();
+        let mut app = app(&ctx);
+        app.format = Some(Format::Qf);
+        app.protect = true;
+        app.deduplicate = true;
+        app.deep_deduplicate = true;
+        app.start(&ctx, Task::Create(vec![], "backup.qfold".into()));
+        assert!(app.running.is_none());
+        let mut prompt = app.password_prompt.take().unwrap();
+        assert!(prompt.job.options.deep_deduplicate);
+        assert!(prompt.apply().is_err());
+        prompt.value.push_str("sample password");
+        prompt.confirmation.push_str("different password");
+        assert!(prompt.apply().is_err());
+        assert!(!prompt.job.has_password());
+        prompt.confirmation.clone_from(&prompt.value);
+        prompt.apply().unwrap();
+        assert!(prompt.job.has_password());
+        assert!(prompt.value.is_empty());
+        app.format = Some(Format::Tar);
+        app.start(&ctx, Task::Create(vec![], "backup.tar".into()));
+        assert!(app.error.is_some() && app.running.is_none());
+        app.start(&ctx, Task::Bench(vec![]));
+        assert!(app.running.is_none());
+    }
+
+    #[test]
+    fn encrypted_zip_extraction_retries_the_selected_destination() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let input = temp.path().join("sample.txt");
+        let output = temp.path().join("new output");
+        let archive = temp.path().join("protected.zip");
+        fs::write(&input, b"sample")?;
+        let mut create = Job::default();
+        create.set_password("sample password".to_owned())?;
+        quarkfold_engine::create(&archive, &[input], &create)?;
+        let ctx = Context::default();
+        let task = Task::Extract(archive, output.clone());
+        let first = Running::start(&ctx, task, Job::default());
+        let Done::PasswordNeeded(task, false) =
+            first.rx.recv_timeout(Duration::from_secs(20))??
+        else {
+            panic!("Expected password prompt before extraction");
+        };
+        assert!(!output.exists());
+        let mut wrong = Job::default();
+        wrong.set_password("wrong password".to_owned())?;
+        let attempt = Running::start(&ctx, task, wrong);
+        let Done::PasswordNeeded(task, true) =
+            attempt.rx.recv_timeout(Duration::from_secs(20))??
+        else {
+            panic!("Expected a retry after an incorrect password");
+        };
+        assert!(!output.exists());
+        let mut prompt = PasswordPrompt::new(task, Job::default(), true);
+        assert!(prompt.value.is_empty() && !prompt.job.has_password());
+        prompt.value.push_str("sample password");
+        prompt.apply().unwrap();
+        let retry = Running::start(&ctx, prompt.task, prompt.job);
+        let Done::Extracted(dest, _) = retry.rx.recv_timeout(Duration::from_secs(20))?? else {
+            panic!("Expected extraction to finish");
+        };
+        assert_eq!(dest, output);
+        assert_eq!(fs::read(output.join("sample.txt"))?, b"sample");
+        Ok(())
+    }
+
+    #[test]
+    fn password_prompt_masks_values_and_fits_the_minimum_window() {
+        let ctx = Context::default();
+        let mut app = app(&ctx);
+        app.protect = true;
+        app.start(&ctx, Task::Create(vec![], "example.zip".into()));
+        let prompt = app.password_prompt.as_mut().unwrap();
+        prompt.value.push_str("sample password");
+        prompt.confirmation.push_str("sample password");
+        let viewport = Rect::from_min_size(Pos2::ZERO, vec2(830., 480.));
+        let mut render = || {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(viewport),
+                    ..Default::default()
+                },
+                |ctx| app.dialogs(ctx),
+            )
+        };
+        let _ = render();
+        let _ = render();
+        let output = render();
+        let mut can_create = false;
+        for shape in output.shapes {
+            if let Shape::Text(text) = shape.shape {
+                assert!(!text.galley.text().contains("sample password"));
+                if text.galley.text() == "Create encrypted archive" {
+                    can_create = viewport.contains(text.pos)
+                        && viewport.contains(text.pos + text.galley.size());
+                }
+            }
+        }
+        assert!(can_create);
+    }
+}

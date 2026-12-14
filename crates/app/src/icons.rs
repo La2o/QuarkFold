@@ -20,6 +20,7 @@ pub enum Icon {
     Drive,
     Sun,
     Moon,
+    Lock,
 }
 
 pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
@@ -43,6 +44,21 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
     };
     use Icon::*;
     match icon {
+        Lock => {
+            rect(4., 10., 20., 21.);
+            path(&[
+                (7., 10.),
+                (7., 6.),
+                (8., 4.),
+                (10., 3.),
+                (14., 3.),
+                (16., 4.),
+                (17., 6.),
+                (17., 10.),
+            ]);
+            p.circle_filled(pt(12., 14.), size / 14., color);
+            line(12., 14., 12., 17.);
+        }
         Folder | Open => {
             let points = [
                 (2., 19.),

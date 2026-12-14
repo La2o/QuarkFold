@@ -1,8 +1,7 @@
 use super::*;
 use io::{BufReader, BufWriter, Cursor, Seek, SeekFrom};
 use rayon::prelude::*;
-use std::time::SystemTime;
-use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{ZipArchive, ZipWriter, write::FileOptions};
 
 mod auto;
 mod dedup;
@@ -12,7 +11,9 @@ pub use auto::{Recommendation, recommend};
 struct Source {
     path: PathBuf,
     entry: Entry,
-    modified: SystemTime,
+    // Reuse the scan's metadata for TAR headers, avoiding a second filesystem
+    // query for every item. We still recheck every source file before commit.
+    metadata: fs::Metadata,
 }
 
 fn validate_type(meta: &fs::Metadata) -> Result<()> {
@@ -66,7 +67,7 @@ fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<
             sources.push(Source {
                 path: root,
                 entry,
-                modified: initial.modified()?,
+                metadata: initial,
             });
             continue;
         }
@@ -94,7 +95,7 @@ fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<
             sources.push(Source {
                 path,
                 entry,
-                modified: meta.modified()?,
+                metadata: meta,
             });
         }
     }
@@ -107,6 +108,10 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
     ensure!(
         !(job.options.deduplicate || job.options.deep_deduplicate) || format == Qf,
         "Deduplication requires a .qfold archive"
+    );
+    ensure!(
+        !job.has_password() || format.supports_password(),
+        "Password protection requires ZIP, 7Z or QFold"
     );
     ensure!(format != Rar, "RAR is read-only");
     ensure!(
@@ -121,6 +126,7 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
     job.done.store(0, Relaxed);
     let parent = output.parent().unwrap();
     let stage = if format == Qf
+        && !job.has_password()
         && let [s] = sources.as_slice()
         && !s.entry.dir
         && s.entry.size <= qf::COMPACT_LIMIT
@@ -134,7 +140,16 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
         match format {
             Zip => write_zip(&mut file, &sources, job)?,
             Seven => {
+                use sevenz_rust2::{EncoderMethod, encoder_options::AesEncoderOptions};
+
                 let mut archive = sevenz_rust2::ArchiveWriter::new(&mut file)?;
+                // Use 7-Zip's work factor and one random salt per archive. Give
+                // each encrypted stream a fresh IV, including the header.
+                let header = job.password().map(|password| {
+                    let mut aes = AesEncoderOptions::new(password.into());
+                    aes.num_cycles_power = 19;
+                    aes
+                });
                 for (i, s) in sources.iter().enumerate() {
                     job.check()?;
                     job.item(i, &s.entry.name);
@@ -143,12 +158,28 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
                     let data = if s.entry.dir {
                         None
                     } else {
+                        if let Some(header) = &header {
+                            let mut aes = AesEncoderOptions::new(header.password.clone());
+                            aes.salt = header.salt;
+                            aes.num_cycles_power = header.num_cycles_power;
+                            archive
+                                .set_content_methods(vec![aes.into(), EncoderMethod::LZMA2.into()]);
+                        }
                         Some(Tracked(File::open(&s.path)?, job))
                     };
                     archive.push_archive_entry(entry, data)?;
                 }
                 job.phase("Writing archive", sources.len());
+                if let Some(header) = header {
+                    archive.set_content_methods(vec![header.into(), EncoderMethod::LZMA2.into()]);
+                    archive.set_encrypt_header(true);
+                }
                 archive.finish()?;
+            }
+            Qf if job.has_password() => {
+                let mut encrypted = protection::writer(&mut file, job)?;
+                write_tar(&mut encrypted, &sources, format, job)?;
+                encrypted.finish()?;
             }
             _ => write_tar(&mut file, &sources, format, job)?,
         }
@@ -163,7 +194,9 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
         if !s.entry.dir {
             let meta = s.path.symlink_metadata()?;
             ensure!(
-                meta.is_file() && meta.len() == s.entry.size && meta.modified()? == s.modified,
+                meta.is_file()
+                    && meta.len() == s.entry.size
+                    && meta.modified()? == s.metadata.modified()?,
                 "Source changed during compression: {}",
                 s.entry.name
             );
@@ -183,7 +216,7 @@ fn compact_archive(s: &Source, parent: &Path, job: &Job) -> Result<tempfile::Nam
     let pack = || -> Result<Vec<u8>> {
         let mut file = File::open(&s.path)?;
         let mut header = tar::Header::new_gnu();
-        header.set_metadata(&file.metadata()?);
+        header.set_metadata(&s.metadata);
         header.set_size(s.entry.size);
         header.set_path(&s.entry.name)?;
         header.set_cksum();
@@ -228,8 +261,8 @@ fn compact_archive(s: &Source, parent: &Path, job: &Job) -> Result<tempfile::Nam
 
 fn zip_entry<W: Write + Seek>(zip: &mut ZipWriter<W>, s: &Source, job: &Job) -> Result<()> {
     job.check()?;
-    let date = time::OffsetDateTime::from(s.modified);
-    let mut opts = SimpleFileOptions::default().large_file(s.entry.size >= 0xffff_0000);
+    let date = time::OffsetDateTime::from(s.metadata.modified()?);
+    let mut opts = FileOptions::<()>::default().large_file(s.entry.size >= 0xffff_0000);
     if let Ok(date) = zip::DateTime::from_date_and_time(
         date.year() as u16,
         date.month() as u8,
@@ -269,6 +302,9 @@ fn zip_entry<W: Write + Seek>(zip: &mut ZipWriter<W>, s: &Source, job: &Job) -> 
             .compression_method(zip::CompressionMethod::Deflated)
             .compression_level(Some(job.options.preset.level(1, 6, 9) as i64));
     }
+    if let Some(password) = job.password() {
+        opts = opts.with_aes_encryption(zip::AesMode::Aes256, password);
+    }
     zip.start_file(&s.entry.name, opts)?;
     let n = io::copy(
         &mut BufReader::with_capacity(128 << 10, Tracked(input, job)),
@@ -279,6 +315,10 @@ fn zip_entry<W: Write + Seek>(zip: &mut ZipWriter<W>, s: &Source, job: &Job) -> 
 }
 
 fn write_zip(out: impl Write + Seek, sources: &[Source], job: &Job) -> Result<()> {
+    ensure!(
+        job.password().is_none() || sources.iter().any(|s| !s.entry.dir),
+        "ZIP cannot encrypt folder names. Add a file or use 7Z."
+    );
     let mut zip = ZipWriter::new(out);
     let threads = job.options.threads.min(sources.len());
     // Merge independent ZIP streams in input order. Large entries stay on the streaming path.
@@ -375,7 +415,7 @@ fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job)
             job.check()?;
             job.item(i, &s.entry.name);
             let mut h = tar::Header::new_gnu();
-            h.set_metadata(&s.path.metadata()?);
+            h.set_metadata(&s.metadata);
             h.set_size(s.entry.size);
             if let Some(&original) = refs.get(&i) {
                 h.set_entry_type(tar::EntryType::new(b'Q'));
@@ -394,7 +434,7 @@ fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job)
                 tar.append_data(
                     &mut h,
                     &s.entry.name,
-                    BufReader::with_capacity(128 << 10, f),
+                    BufReader::with_capacity(s.entry.size.clamp(1, 128 << 10) as usize, f),
                 )?;
             }
         }

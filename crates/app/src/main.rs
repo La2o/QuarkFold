@@ -88,6 +88,8 @@ struct App {
     format: Option<Format>,
     deduplicate: bool,
     deep_deduplicate: bool,
+    protect: bool,
+    password_prompt: Option<view::PasswordPrompt>,
     recommendation: Option<Recommendation>,
     preset: Preset,
     results: Vec<Measurement>,
@@ -131,6 +133,8 @@ impl App {
             format: Some(Format::Zip),
             deduplicate: false,
             deep_deduplicate: false,
+            protect: false,
+            password_prompt: None,
             recommendation: None,
             preset: Preset::Balanced,
             results: vec![],
@@ -181,18 +185,32 @@ impl App {
         self.recent.insert(0, path.to_owned());
         self.recent.truncate(6);
     }
-    fn start(&mut self, ctx: &Context, task: Task) {
-        if self.running.is_some() {
-            return;
-        }
+    fn job_for(&self, task: &Task) -> Job {
         let mut job = Job::default();
         job.track_items();
         job.options.preset = self.preset;
         job.options.deduplicate = self.deduplicate
             && self.format == Some(Format::Qf)
-            && matches!(&task, Task::Create(_, path) if Format::detect(path).ok() == Some(Format::Qf));
+            && matches!(task, Task::Create(_, path) if Format::detect(path).ok() == Some(Format::Qf));
         job.options.deep_deduplicate = job.options.deduplicate && self.deep_deduplicate;
+        job
+    }
+    fn start(&mut self, ctx: &Context, task: Task) {
+        if self.running.is_some() || self.password_prompt.is_some() {
+            return;
+        }
+        let job = self.job_for(&task);
         self.destination = None;
+        if self.protect {
+            if !matches!(&task, Task::Create(_, path)
+                if self.format.is_some_and(|f| f.supports_password() && Format::detect(path).ok() == Some(f)))
+            {
+                self.error = Some("Choose a format that supports password protection.".into());
+                return;
+            }
+            self.password_prompt = Some(view::PasswordPrompt::new(task, job, false));
+            return;
+        }
         self.running = Some(Running::start(ctx, task, job));
     }
     fn poll(&mut self, ctx: &Context) {
@@ -206,8 +224,17 @@ impl App {
             Ok(result) => result,
         };
         let duration = format!("{:.2} s", r.started.elapsed().as_secs_f32());
+        let cancelled = r.job.cancelled.load(std::sync::atomic::Ordering::Relaxed);
         self.running = None;
         match result {
+            Ok(Done::PasswordNeeded(task, retry)) => {
+                if cancelled {
+                    self.message = "Cancelled".into();
+                } else {
+                    let job = self.job_for(&task);
+                    self.password_prompt = Some(view::PasswordPrompt::new(task, job, retry));
+                }
+            }
             Ok(Done::Analyzed(choice)) => self.recommendation = Some(choice),
             Err(e) => {
                 self.message = "Stopped".into();
@@ -320,6 +347,7 @@ impl eframe::App for App {
             self.drives = drives::roots();
         }
         if self.running.is_none()
+            && self.password_prompt.is_none()
             && self.pending.is_empty()
             && self.extract_prompt.is_none()
             && self.error.is_none()

@@ -1,6 +1,8 @@
+use anyhow::{Context, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
 use quarkfold_engine::{self as engine, Format, Job, Preset};
 use std::{path::PathBuf, sync::Arc, time::Instant};
+use zeroize::Zeroizing;
 
 #[derive(Parser)]
 #[command(
@@ -15,6 +17,10 @@ struct Args {
     /// Maximum worker count for QuarkFold, ZIP and Zstandard creation
     #[arg(long,global=true,value_parser=clap::value_parser!(u32).range(1..=64))]
     threads: Option<u32>,
+    /// Prompt privately for a ZIP, 7Z or QFold password on create, list, test or extract.
+    /// ZIP filenames remain visible. Never put the password on the command line.
+    #[arg(long, global = true)]
+    password: bool,
 }
 #[derive(Clone, Copy, ValueEnum)]
 enum Level {
@@ -28,7 +34,7 @@ enum Action {
     /// Create by output extension, or use --auto with an output base name
     Create {
         /// Sample the inputs and append the chosen format's extension to OUTPUT
-        #[arg(long)]
+        #[arg(long, conflicts_with = "password")]
         auto: bool,
         /// Store duplicate files once in .qfold. Checking identical files of 64 KiB or larger
         /// takes extra time. Requires the latest QuarkFold v3 reader.
@@ -61,7 +67,60 @@ enum Action {
     Formats,
 }
 
+fn prompt_password(
+    action: &Action,
+    job: &mut Job,
+    mut read: impl FnMut(&'static str) -> std::io::Result<String>,
+) -> anyhow::Result<()> {
+    let (path, creating) = match action {
+        Action::Create { auto, output, .. } => {
+            ensure!(
+                !auto,
+                "Choose an explicit .zip, .7z or .qfold output with --password."
+            );
+            (output, true)
+        }
+        Action::List { archive } | Action::Test { archive } | Action::Extract { archive, .. } => {
+            (archive, false)
+        }
+        Action::Formats | Action::Bench { .. } => {
+            anyhow::bail!("Use --password only with create, list, test or extract.")
+        }
+    };
+    let format = Format::detect(path)?;
+    ensure!(
+        format.supports_password(),
+        "Password protection supports ZIP, 7Z and QFold archives."
+    );
+    if creating && format == Format::Zip {
+        eprintln!("ZIP encrypts file contents. Filenames remain visible.");
+    }
+    let mut prompt = |label: &'static str| {
+        read(label)
+            .map(Zeroizing::new)
+            .context("Could not read the password. Use an interactive terminal.")
+    };
+    let mut password = prompt("Password (hidden): ")?;
+    ensure!(!password.is_empty(), "Enter a nonempty password.");
+    if creating {
+        let confirmation = prompt("Confirm password (hidden): ")?;
+        ensure!(
+            password == confirmation,
+            "Passwords do not match. No archive was created."
+        );
+    }
+    job.set_password(std::mem::take(&mut *password))
+}
+
 fn main() -> anyhow::Result<()> {
+    // Reject attached values before clap can repeat a secret in its error text.
+    if std::env::args_os()
+        .skip(1)
+        .take_while(|arg| arg != "--")
+        .any(|arg| arg.as_encoded_bytes().starts_with(b"--password="))
+    {
+        anyhow::bail!("Use --password alone and enter the password at the hidden prompt.");
+    }
     let args = Args::parse();
     let mut job = Job::default();
     job.options.preset = match args.preset {
@@ -89,11 +148,29 @@ fn main() -> anyhow::Result<()> {
         job.options.deduplicate = true;
         job.options.deep_deduplicate = *deep_deduplicate;
     }
+    if args.password {
+        prompt_password(&args.action, &mut job, rpassword::prompt_password)?;
+    }
     let job = Arc::new(job);
-    let cancel = job.clone();
-    ctrlc::set_handler(move || cancel.cancel())?;
+    // The process-wide signal handler must not keep the password alive.
+    let cancel = Arc::downgrade(&job);
+    ctrlc::set_handler(move || {
+        if let Some(job) = cancel.upgrade() {
+            job.cancel();
+        }
+    })?;
+    run(args.action, &job).map_err(|error| {
+        if !job.has_password() && error.is::<engine::PasswordRequired>() {
+            error.context("Run the command again with --password to enter the password privately.")
+        } else {
+            error
+        }
+    })
+}
+
+fn run(action: Action, job: &Job) -> anyhow::Result<()> {
     let start = Instant::now();
-    let s = match args.action {
+    let s = match action {
         Action::Create {
             auto,
             mut output,
@@ -105,7 +182,7 @@ fn main() -> anyhow::Result<()> {
                     output.file_name().is_some() && Format::detect(&output).is_err(),
                     "With --auto, use a base name without an archive extension, for example 'backup'."
                 );
-                let choice = engine::recommend(&inputs, &job)?;
+                let choice = engine::recommend(&inputs, job)?;
                 output
                     .as_mut_os_string()
                     .push(format!(".{}", choice.format.ext()));
@@ -116,15 +193,15 @@ fn main() -> anyhow::Result<()> {
                     choice.reason
                 );
             }
-            engine::create(&output, &inputs, &job)?
+            engine::create(&output, &inputs, job)?
         }
-        Action::Test { archive } => engine::test(&archive, &job)?,
+        Action::Test { archive } => engine::test(&archive, job)?,
         Action::Extract {
             archive,
             destination,
-        } => engine::extract(&archive, &destination, &job)?,
+        } => engine::extract(&archive, &destination, job)?,
         Action::List { archive } => {
-            for e in engine::list(&archive, &job)? {
+            for e in engine::list(&archive, job)? {
                 println!("{:>14}  {}{}", e.size, e.name, if e.dir { "/" } else { "" });
             }
             return Ok(());
@@ -140,7 +217,7 @@ fn main() -> anyhow::Result<()> {
                 "{:<12} {:>14} {:>10} {:>13} {:>13}",
                 "Format", "Bytes", "Packed %", "Pack MiB/s", "Test MiB/s"
             );
-            return engine::benchmark(&inputs, &job, |m| {
+            return engine::benchmark(&inputs, job, |m| {
                 let mib = m.summary.bytes as f64 / 1048576.0;
                 println!(
                     "{:<12} {:>14} {:>10.1} {:>13.1} {:>13.1}",
@@ -161,4 +238,92 @@ fn main() -> anyhow::Result<()> {
         start.elapsed().as_secs_f64()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_is_an_opt_in_flag_without_a_value() {
+        assert!(
+            !Args::try_parse_from(["qf", "list", "a.zip"])
+                .unwrap()
+                .password
+        );
+        assert!(Args::try_parse_from(["qf", "list", "--password=value", "a.zip"]).is_err());
+        assert!(
+            Args::try_parse_from(["qf", "create", "--auto", "--password", "out", "file"]).is_err()
+        );
+    }
+
+    #[test]
+    fn supported_actions_prompt_once_and_create_confirms() -> anyhow::Result<()> {
+        for (argv, count) in [
+            (vec!["qf", "create", "--password", "a.zip", "file"], 2),
+            (vec!["qf", "--password", "create", "a.7z", "file"], 2),
+            (
+                vec![
+                    "qf",
+                    "create",
+                    "a.qfold",
+                    "file",
+                    "--password",
+                    "--deep-deduplicate",
+                ],
+                2,
+            ),
+            (vec!["qf", "--password", "list", "a.7z"], 1),
+            (vec!["qf", "test", "a.qfold", "--password"], 1),
+            (vec!["qf", "extract", "--password", "a.zip", "out"], 1),
+        ] {
+            let args = Args::try_parse_from(argv)?;
+            assert!(args.password);
+            let mut job = Job::default();
+            let mut prompts = 0;
+            prompt_password(&args.action, &mut job, |_| {
+                prompts += 1;
+                Ok("example for tests".to_owned())
+            })?;
+            assert_eq!(prompts, count);
+            assert!(job.has_password());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_actions_fail_before_requesting_input() -> anyhow::Result<()> {
+        for argv in [
+            vec!["qf", "create", "a.tar.gz", "file", "--password"],
+            vec!["qf", "test", "a.tar", "--password"],
+            vec!["qf", "bench", "--password", "file"],
+            vec!["qf", "formats", "--password"],
+        ] {
+            let args = Args::try_parse_from(argv)?;
+            let mut job = Job::default();
+            assert!(
+                prompt_password(&args.action, &mut job, |_| panic!("unexpected prompt")).is_err()
+            );
+            assert!(!job.has_password());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_or_mismatched_input_leaves_no_password() -> anyhow::Result<()> {
+        let args = Args::try_parse_from(["qf", "create", "--password", "a.zip", "file"])?;
+        let mut job = Job::default();
+        for answers in [vec![""], vec!["first", "second"], vec!["interrupted"]] {
+            let mut answers = answers.into_iter();
+            let result = prompt_password(&args.action, &mut job, |_| {
+                answers
+                    .next()
+                    .map(String::from)
+                    .ok_or_else(|| std::io::ErrorKind::Interrupted.into())
+            });
+            assert!(result.is_err());
+            assert!(!job.has_password());
+        }
+        Ok(())
+    }
 }

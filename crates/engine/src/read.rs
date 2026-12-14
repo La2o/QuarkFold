@@ -4,6 +4,39 @@ use io::{BufReader, BufWriter};
 
 mod recipe;
 
+fn seven_error(error: sevenz_rust2::Error) -> anyhow::Error {
+    match error {
+        sevenz_rust2::Error::PasswordRequired => PasswordRequired.into(),
+        sevenz_rust2::Error::MaybeBadPassword(ref cause)
+            if matches!(
+                cause.kind(),
+                io::ErrorKind::InvalidData
+                    | io::ErrorKind::InvalidInput
+                    | io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::Other
+            ) =>
+        {
+            PasswordRejected.into()
+        }
+        other => other.into(),
+    }
+}
+
+// sevenz treats any I/O error returned by the visitor as a possible bad
+// password. Only allow that classification for errors from the decoder.
+struct SevenInput<'a> {
+    reader: &'a mut dyn Read,
+    read_failed: bool,
+}
+
+impl Read for SevenInput<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let result = self.reader.read(buf);
+        self.read_failed = result.is_err();
+        result
+    }
+}
+
 pub fn list(path: &Path, job: &Job) -> Result<Vec<Entry>> {
     let mut scan = Scan::new(job, None, true);
     scan.run(path)?;
@@ -163,12 +196,25 @@ impl<'a> Scan<'a> {
             Zip => {
                 let mut z = zip::ZipArchive::new(input)?;
                 ensure!(z.len() <= self.job.options.max_entries, "Too many entries");
+                let password = self.job.password();
                 for i in 0..z.len() {
-                    let mut item = z.by_index(i)?;
-                    ensure!(
-                        !item.is_symlink() && !item.encrypted(),
-                        "Unsupported ZIP link or encryption"
-                    );
+                    // ZIP stores names in the clear. Listing never needs the file contents.
+                    let mut item = if self.listing {
+                        z.by_index_raw(i)?
+                    } else if let Some(password) = password {
+                        match z.by_index_decrypt(i, password.as_bytes()) {
+                            Err(zip::result::ZipError::InvalidPassword) => {
+                                return Err(PasswordRejected.into());
+                            }
+                            result => result?,
+                        }
+                    } else {
+                        if z.by_index_data(i)?.encrypted() {
+                            return Err(PasswordRequired.into());
+                        }
+                        z.by_index(i)?
+                    };
+                    ensure!(!item.is_symlink(), "Unsupported ZIP link");
                     let name = item.name()?.into_owned();
                     let date = item
                         .last_modified()
@@ -182,9 +228,17 @@ impl<'a> Scan<'a> {
             }
             Seven => {
                 use sevenz_rust2::{ArchiveEntry, ArchiveReader, Password};
-                let mut z =
-                    ArchiveReader::new_with_memory_limit(input, Password::empty(), 512 * 1024)?;
+                let password = self.job.password().map(Password::new).unwrap_or_default();
+                let mut z = ArchiveReader::new_with_memory_limit(input, password, 512 * 1024)
+                    .map_err(seven_error)?;
                 let listing = self.listing;
+                // Archives from other writers may encrypt data but leave names visible.
+                if !listing
+                    && self.job.password().is_none()
+                    && (0..z.archive().files.len()).any(|i| z.archive().is_file_encrypted(i))
+                {
+                    return Err(PasswordRequired.into());
+                }
                 let mut visit = |e: &ArchiveEntry, reader: &mut dyn Read| -> Result<()> {
                     ensure!(
                         !e.is_anti_item && e.windows_attributes & 0x400 == 0,
@@ -206,9 +260,21 @@ impl<'a> Scan<'a> {
                     }
                 } else {
                     z.for_each_entries(|entry, reader| {
-                        visit(entry, reader).map_err(|err| io::Error::other(format!("{err:#}")))?;
+                        let mut source = SevenInput {
+                            reader,
+                            read_failed: false,
+                        };
+                        if let Err(err) = visit(entry, &mut source) {
+                            if source.read_failed
+                                && let Some(cause) = err.downcast_ref::<io::Error>()
+                            {
+                                return Err(io::Error::new(cause.kind(), format!("{err:#}")).into());
+                            }
+                            return Err(sevenz_rust2::Error::Other(format!("{err:#}").into()));
+                        }
                         Ok(true)
-                    })?;
+                    })
+                    .map_err(seven_error)?;
                 }
             }
             Rar => {
@@ -235,6 +301,7 @@ impl<'a> Scan<'a> {
                         } else {
                             1
                         };
+                        let input = protection::reader(input, self.job)?;
                         let decoder = qf::Decoder::with_threads(input, threads)?;
                         version = decoder.version();
                         Box::new(decoder)

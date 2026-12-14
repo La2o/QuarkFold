@@ -15,11 +15,13 @@ Both writers use the Balanced preset in the same Windows x64 release build on a 
 | Rust source | 35,251 | 38,006 | ![Best](assets/best.svg) QFold by 7.2% | 10.07 | 9.43 | Close |
 | Extra checks | 67,799,174 | 67,805,631 | ![Best](assets/best.svg) QFold by <0.1% | 38.80 | 46.88 | ![Best](assets/best.svg) QFold by 17.2% |
 
-The 0.1.1 development build ran each CLI command nine times after one warm-up, rotating the order. Times include startup and local I/O. We report the median creation time and final archive size. Percentages use the larger value as the denominator. **Close** marks time differences under 1 ms. It is a display rule, not a significance test.
+The 0.1.1 development build at [333f67f](https://github.com/La2o/QuarkFold/tree/333f67f) ran each CLI command nine times after one warm-up, rotating the order. Times include startup and local I/O. We report the median creation time and final archive size. Percentages use the larger value as the denominator. **Close** marks time differences under 1 ms. It is a display rule, not a significance test.
 
 During warm-up we tested and extracted all archives and compared SHA-256 hashes with the inputs. All 49 default QFold outputs were the same size as or smaller than those from [0.1.0](https://github.com/La2o/QuarkFold/commit/4dd8c20). The encoder omits redundant frame sizes, so archive bytes can change. The 0.1.0 reader also restored all 49 new default archives and a separate whole-file deduplication sample. The new partial references need a v4 reader.
 
 The improvements to default compression were small. On Silesia the new writer saved 306 bytes versus 0.1.0 and took 105.94 ms versus 104.31 ms. The [individual CSV files](#individual-files) include the earlier CLI as `previous`.
+
+These measurements predate password support and the later reuse of filesystem metadata. All timings on this page are for unencrypted archives.
 
 ## Extended benchmark
 

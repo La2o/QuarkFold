@@ -21,6 +21,7 @@ pub enum Task {
     Save(Arc<engine::VerifiedArchives>, PathBuf),
 }
 pub enum Done {
+    PasswordNeeded(Task, bool),
     Analyzed(Recommendation),
     Open(PathBuf, Vec<Entry>),
     Created(PathBuf, Summary),
@@ -79,32 +80,45 @@ impl Running {
         let wake = ctx.clone();
         thread::spawn(move || {
             let run = || -> anyhow::Result<Done> {
-                Ok(match task {
-                    Task::Analyze(paths) => Done::Analyzed(engine::recommend(&paths, &active)?),
+                Ok(match &task {
+                    Task::Analyze(paths) => Done::Analyzed(engine::recommend(paths, &active)?),
                     Task::Open(path) => {
-                        let rows = engine::list(&path, &active)?;
-                        Done::Open(path, rows)
+                        let rows = engine::list(path, &active)?;
+                        Done::Open(path.clone(), rows)
                     }
                     Task::Create(paths, out) => {
-                        let s = engine::create(&out, &paths, &active)?;
-                        Done::Created(out, s)
+                        let s = engine::create(out, paths, &active)?;
+                        Done::Created(out.clone(), s)
                     }
                     Task::Extract(path, out) => {
-                        let s = engine::extract(&path, &out, &active)?;
-                        Done::Extracted(out, s)
+                        let s = engine::extract(path, out, &active)?;
+                        Done::Extracted(out.clone(), s)
                     }
-                    Task::Test(path) => Done::Tested(engine::test(&path, &active)?),
+                    Task::Test(path) => Done::Tested(engine::test(path, &active)?),
                     Task::Bench(paths) => {
-                        let (results, winner) = engine::compare_and_keep(&paths, &active)?;
+                        let (results, winner) = engine::compare_and_keep(paths, &active)?;
                         Done::Bench(results, Arc::new(winner))
                     }
                     Task::Save(archive, out) => {
-                        let summary = archive.save(&out, &active)?;
-                        Done::Created(out, summary)
+                        let summary = archive.save(out, &active)?;
+                        Done::Created(out.clone(), summary)
                     }
                 })
             };
-            let _ = tx.send(run());
+            // Preserve the requested operation (including its extraction target),
+            // but never hand the old job or its password back to the prompt.
+            let result = match run() {
+                Err(e)
+                    if ((!active.has_password() && e.is::<engine::PasswordRequired>())
+                        || (active.has_password() && e.is::<engine::PasswordRejected>()))
+                        && matches!(task, Task::Open(_) | Task::Test(_) | Task::Extract(..))
+                        && !active.cancelled.load(std::sync::atomic::Ordering::Relaxed) =>
+                {
+                    Ok(Done::PasswordNeeded(task, active.has_password()))
+                }
+                other => other,
+            };
+            let _ = tx.send(result);
             wake.request_repaint();
         });
         Self {

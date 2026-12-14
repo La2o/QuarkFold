@@ -311,7 +311,20 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
 
 impl App {
     pub(super) fn creation_options(&mut self, ui: &mut Ui, c: Palette) {
-        ui.strong("Archive format");
+        ui.horizontal(|ui| {
+            ui.strong("Archive format");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let enabled = self.protect || self.format.is_some_and(Format::supports_password);
+                ui.add_enabled(
+                    enabled,
+                    Checkbox::new(&mut self.protect, "Protect with password"),
+                )
+                .on_hover_text("Set a password after you choose where to save the archive.")
+                .on_disabled_hover_text(
+                    "Select ZIP, 7Z or QuarkFold to enable password protection.",
+                );
+            });
+        });
         let previous = (self.format, self.preset);
         let auto = "QuarkFold Auto";
         // Closing the creation dialog clears the parent option. A new
@@ -339,7 +352,19 @@ impl App {
                     ui.selectable_value(&mut self.format, Some(f), label(f));
                 }
             });
-        if let Some(f) = self.format
+        if self.protect && !self.format.is_some_and(Format::supports_password) {
+            ui.colored_label(
+                c.amber,
+                "Select ZIP, 7Z or QuarkFold, or turn off password protection.",
+            );
+        } else if self.protect && self.format == Some(Format::Zip) {
+            ui.colored_label(
+                c.amber,
+                "ZIP encrypts file contents. File names remain visible.",
+            );
+        } else if self.protect && self.format == Some(Format::Seven) {
+            ui.label("7Z encrypts file names and contents.");
+        } else if let Some(f) = self.format
             && f != Format::Qf
         {
             ui.label(RichText::new(format_hint(f)).size(13.).color(c.muted));
@@ -395,6 +420,15 @@ impl App {
                             .size(12.),
                     );
                 });
+            } else {
+                self.deep_deduplicate = false;
+            }
+            if self.protect {
+                ui.colored_label(
+                    c.amber,
+                    "Encrypted archives require QuarkFold 0.1.1 or later.",
+                );
+            } else if self.deduplicate {
                 let version = if self.deep_deduplicate { 4 } else { 3 };
                 ui.colored_label(
                     c.amber,
@@ -403,7 +437,6 @@ impl App {
                     ),
                 );
             } else {
-                self.deep_deduplicate = false;
                 ui.colored_label(c.amber, "Experimental. The recipient needs QuarkFold v2.");
             }
         } else {

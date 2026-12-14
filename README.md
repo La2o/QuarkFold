@@ -1,46 +1,192 @@
-# <img src="assets/quarkfold.png" width="48" alt=""> QuarkFold
+<p align="center">
+  <img src="assets/quarkfold.png" width="100" height="100" alt="">
+</p>
+<h1 align="center">QuarkFold</h1>
+<p align="center">
+  <strong>Compare seven archive formats on your files. Save the smallest or share a ZIP.</strong><br>
+  A desktop archiver and command-line tool for Windows, macOS and Linux, built in Rust.
+</p>
+<p align="center">
+  <a href="https://github.com/La2o/QuarkFold/actions/workflows/ci.yml"><img src="https://github.com/La2o/QuarkFold/actions/workflows/ci.yml/badge.svg?branch=main" alt="Desktop and CLI build status"></a>
+  <a href="https://github.com/La2o/QuarkFold/releases/latest"><img src="https://img.shields.io/github/v/release/La2o/QuarkFold?color=2367cf&amp;label=release" alt="Latest release"></a>
+  <a href="#downloads"><img src="https://img.shields.io/github/downloads/La2o/QuarkFold/total?color=087e77&amp;label=downloads" alt="Release downloads"></a>
+</p>
+<p align="center">
+  <a href="https://quarkfold.la2o.chatgpt.site/?via=github#downloads"><strong>Download</strong></a> &nbsp;·&nbsp;
+  <a href="#downloads">Direct links</a> &nbsp;·&nbsp;
+  <a href="#try-it">Quick start</a> &nbsp;·&nbsp;
+  <a href="#password-protection">Passwords</a> &nbsp;·&nbsp;
+  <a href="#formats">Formats</a> &nbsp;·&nbsp;
+  <a href="#archive-benchmarks">Benchmarks</a> &nbsp;·&nbsp;
+  <a href="#development">Build</a>
+</p>
+<p align="center">
+  <img src="assets/compare-preview.png" width="920" alt="QuarkFold desktop comparing archive sizes and times, with choices to save the smallest result or a ZIP"><br>
+  <sub>QuarkFold 0.1.1 preview · Brotli made the smallest archive here. Choosing ZIP adds 172.3 KiB.</sub>
+</p>
 
-QuarkFold is a desktop archiver and command-line tool for Windows, macOS and Linux. No external archiver is required.
+## Downloads
 
-[Windows installer](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64-Setup.exe) · [Portable Windows ZIP](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64.zip) · [Linux x64](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Linux-x64.tar.gz) · [macOS Apple silicon](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-macOS-arm64.tar.gz) · [Release notes and checksums](https://github.com/La2o/QuarkFold/releases/latest)
+| Platform | [Release 0.1.0](https://github.com/La2o/QuarkFold/releases/tag/v0.1.0) | Getting started |
+|---|---|---|
+| **Windows** · x64 | [Installer](https://github.com/La2o/QuarkFold/releases/download/v0.1.0/QuarkFold-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/La2o/QuarkFold/releases/download/v0.1.0/QuarkFold-Windows-x64.zip) | Install for your account or unpack the ZIP and run `quarkfold-desktop.exe`. |
+| **macOS** · Apple silicon | [Download for arm64](https://github.com/La2o/QuarkFold/releases/download/v0.1.0/QuarkFold-macOS-arm64.tar.gz) | Extract and run `./quarkfold-desktop`. This build ships as an executable. |
+| **Linux** · x64 | [Download for x64](https://github.com/La2o/QuarkFold/releases/download/v0.1.0/QuarkFold-Linux-x64.tar.gz) | Extract and run `./quarkfold-desktop`. |
 
-**Release 0.1.0** supports archive versions through v3. The [0.1.1 development build](https://github.com/La2o/QuarkFold/actions/workflows/ci.yml) adds [matching sections](#find-matching-sections), an updated layout and a background update checker.
+Every package includes the [CLI](#command-line). No external archiver is required. These early builds are unsigned. Use trusted archives and keep your original files.
 
-## Install on Windows
+[SHA-256 checksums](https://github.com/La2o/QuarkFold/releases/download/v0.1.0/SHA256SUMS.txt) · [Third-party notices](https://github.com/La2o/QuarkFold/releases/download/v0.1.0/THIRD-PARTY-NOTICES.txt) · [All releases](https://github.com/La2o/QuarkFold/releases)
 
-Run the x64 installer from the latest release. These early builds are unsigned. Setup installs the desktop app and CLI under your account, adds a Start menu shortcut and leaves your default apps unchanged.
+> [!NOTE]
+> **0.1.1 preview** adds [password protection](#password-protection), [matching sections](#find-matching-sections), an updated interface and a quiet [update check](#check-for-updates). For these features, [build from source](#development) or open a [successful main build](https://github.com/La2o/QuarkFold/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess) and download the artifact for your platform. GitHub may require sign-in.
 
-The optional File Explorer actions work on one selection at a time. On Windows 11, look under **Show more options**.
+## Try it
 
-- Right-click a file or folder and choose **Create archive with QuarkFold…** to select a format, compare sizes or choose a destination.
-- Right-click a supported archive and choose **Extract archive with QuarkFold…** to view its contents or select a new output folder. Open legacy .qf files from inside the app.
+| What you want to do | In the desktop app |
+|---|---|
+| **Create an archive** | Select files or folders and click **Add**. Choose a format and a new destination. Use Ctrl/Cmd or Shift to select several items. |
+| **Find the smallest option** | Choose **Add → Compare formats** or click **Benchmark**. Compare size, creation time and test time on your selection. |
+| **Get a quick recommendation** | Choose **Add → QuarkFold Auto → Analyze files**. Review the suggested format before saving. |
+| **Inspect and restore** | Double-click an archive or drop it into the window. **Test** checks contents and available checksums. **Extract all** writes to a new folder. |
 
-Creation shows the current item, folder, format, stage and byte count. ZIP can process several items in parallel. After all input bytes have been read, the writer still has to finish compression and check the source files.
+The progress window shows the active file, stage, item count and bytes processed. After reading the last byte, QuarkFold still needs to finish writing and check the sources. Use **Drives** to browse disks and mounted folders. **Dark mode** and **Light mode** switch themes and save your preference.
 
-Run setup again to change the menu option. Uninstall from Windows Settings → Apps → Installed apps. To build the installer locally on Windows x64, run `./packaging/windows/build.ps1` in PowerShell. It uses an existing NSIS compiler or downloads and checks a portable copy.
+### Compare once, save your choice
+
+QuarkFold creates and tests ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and QFold v2. Green checks mark the smallest result and fastest times. The two save actions use the tested copies directly, so you avoid a second compression pass.
+
+- **Save the smallest** when space matters. The blue button shows the winning extension, such as `.tar.br` above.
+- **Save ZIP** for wider compatibility. The button shows the extra space it costs and disappears if ZIP already wins.
+
+Keep the inputs unchanged during the run. Allow temporary space for up to two archives. Closing the results discards the temporary copies.
+
+### Install on Windows
+
+Setup adds a Start menu shortcut and optional File Explorer actions. Your default apps stay unchanged. Right-click one file or folder, then choose **Create archive with QuarkFold…** or **Extract archive with QuarkFold…**. On Windows 11, look under **Show more options**.
+
+Run setup again to change the menu option. To uninstall, use **Settings → Apps → Installed apps**.
 
 ### Check for updates
 
-The desktop preview checks GitHub for the latest stable release once at startup. If a newer version is available, **Check for updates** in the bottom-right corner changes to **Update to v…** with the version number. Click it to open the official release page. There are no popups or automatic downloads.
+The 0.1.1 desktop preview checks GitHub once at startup. When a newer stable release exists, **Update to v…** appears in the status bar. The link opens the release page. Downloads and installation are manual. Click **Check for updates** to check again.
 
-You can also click **Check for updates** to check again. Results and retries stay in the status bar. The request sends the app version and no filenames or archive data. The CLI runs offline.
+The request includes the app version. Filenames and archive contents stay on your device. The CLI works offline.
 
-## Compare once, save your choice
+## Command line
 
-Select files and click **Add → Compare formats**. QuarkFold creates and tests seven archives using your files. Green checks identify the smallest archive and the fastest creation and test times.
+```sh
+quarkfold create backup.zip photos notes.txt
+quarkfold create backup.tar.zst photos --preset fast --threads 4
+quarkfold list backup.zip
+quarkfold test backup.zip
+quarkfold extract backup.zip restored
+quarkfold bench photos
+quarkfold formats
+```
 
-- **Save the smallest** to keep the most space. The app warns you when the recipient needs QuarkFold for an experimental `.qfold` archive.
-- **Save ZIP** for easier sharing. The button shows how much extra space ZIP takes. If ZIP is already smallest, you get one button.
+### QuarkFold Auto
 
-Both choices save the copy from the comparison without recompressing. Keep the inputs unchanged during the run. The comparison needs temporary space for up to two archives. Closing the results discards them. For a quick recommendation from a sample, use [Auto](#quarkfold-auto).
+Auto samples up to 256 KiB and chooses one format for the selection. Give it a base name and it appends the chosen extension.
 
-[Build and run](#try-it) · [Full benchmark results](BENCHMARKS.md) · [Current limits](#current-limits)
+```sh
+quarkfold create --auto backup photos notes.txt --preset balanced
+```
+
+<details>
+<summary>How the three presets choose a format</summary>
+
+Small selections and data that barely compresses with Zstandard use ZIP, which can store individual files unchanged. For other inputs, Auto uses these rules.
+
+- **Fast** favors LZ4 when its sample is within five percentage points of Zstandard.
+- **Balanced** chooses Brotli when its sample is at least 12% smaller than Zstandard's.
+- **Small** compares Zstandard, Brotli, Gzip, Bzip2 and XZ and picks the smallest sample.
+
+Sampling skips archive headers and can miss unusual files. Choose an explicit extension if the recipient needs a particular format. Auto never selects experimental `.qfold`.
+
+</details>
+
+## Password protection
+
+In the **0.1.1 preview**, select a supported format, check **Protect with password**, choose a destination and enter the password twice. When an archive needs a password to open, test or extract, the app prompts for it.
+
+| Format | Protection | Can someone see the filenames without the password? |
+|---|---|---|
+| `.zip` | AES-256 for file contents | **Yes.** File and folder names remain visible. |
+| `.7z` | AES-256 for contents and the archive header | No |
+| `.qfold` | [Binary age encryption](https://age-encryption.org/v1) with scrypt around the entire QFold stream | No |
+
+Encrypted `.qfold` archives require the **0.1.1 preview**, including those that use whole-file or partial references. Encryption keeps the inner v2, v3 or v4 format intact.
+
+```sh
+quarkfold create private.7z documents --password
+quarkfold list private.7z --password
+quarkfold test private.7z --password
+quarkfold extract private.7z restored-private --password
+```
+
+`--password` opens a hidden interactive prompt. Keep the password out of command arguments. QuarkFold cannot recover a lost password. Password protection is unavailable with Auto, **Compare formats** and `bench`.
+
+## Formats
+
+QuarkFold writes 11 formats and can also read a subset of RAR 4 and 5 archives.
+
+| Extension | Method | Operations |
+|---|---|---|
+| .qfold | QuarkFold v2 / v3 / v4 (experimental) | Create, list, test, extract |
+| .zip | Deflate or Store, chosen per file | Create, list, test, extract |
+| .7z | LZMA2 | Create, list, test, extract |
+| .tar.zst | Zstandard | Create, list, test, extract |
+| .tar.lz4 | LZ4 | Create, list, test, extract |
+| .tar.gz | Gzip | Create, list, test, extract |
+| .tar.br | Brotli | Create, list, test, extract |
+| .tar.bz2 | Bzip2 | Create, list, test, extract |
+| .tar.xz | XZ | Create, list, test, extract |
+| .tar.sz | Framed Snappy | Create, list, test, extract |
+| .tar | Uncompressed | Create, list, test, extract |
+| .rar | A subset of RAR 4 and 5 via [rar-reader](https://crates.io/crates/rar-reader) | List, test, extract |
+
+Detection uses the extension. TAR archives also accept `.tgz`, `.txz` and `.tbz2`. Fast, Balanced and Small apply to QFold, ZIP, Zstandard, Gzip, Brotli, Bzip2 and XZ.
+
+## Experimental QuarkFold archives
+
+Choose **Add → .qfold** to try QFold. It compresses independent blocks in parallel. It can predict numbers in logs and CSV files, separate correlated binary fields before Zstandard compression or store bytes unchanged. Each block keeps the smallest representation tried.
+
+| Archive version | When QuarkFold uses it | Reader |
+|---|---|---|
+| v1 | Early archives, including `.qf` files with a recognized header | 0.1.0 or preview |
+| v2 | Default for new archives and **Compare formats** | 0.1.0 or preview |
+| v3 | At least one whole-file reference, no partial references | 0.1.0 or preview |
+| v4 | At least one reference to a matching section | 0.1.1 preview |
+
+These reader versions apply to unencrypted archives. [Read the format specification and version history](QFOLD.md#format-history-and-compatibility).
+
+### Store duplicate files once
+
+Use this option for folders with identical assets. QFold checks same-size files of at least 64 KiB and uses SHA-256 to identify duplicates, even if the names differ. Each copy extracts as an independent file. Without a match, the archive stays at v2.
+
+```sh
+quarkfold create projects.qfold project-one project-two --deduplicate
+```
+
+### Find matching sections
+
+In the **0.1.1 preview**, enable **Store duplicate files once → Find matching sections** for edited versions of large files. QFold can reuse bytes even when insertions have shifted them. The extra scan costs time and memory. If no partial matches are used, the writer falls back to v3 or v2.
+
+```sh
+quarkfold create revisions.qfold project-one project-two --deep-deduplicate
+quarkfold test revisions.qfold
+quarkfold extract revisions.qfold restored-revisions
+```
 
 ## Archive benchmarks
 
+[Full results](BENCHMARKS.md) · [Individual files](BENCHMARKS.md#individual-files) · [Small-file timings](BENCHMARKS.md#small-files-without-process-startup) · [Raw data](benchmarks/v0.1.1) · [Reproduce](BENCHMARKS.md#public-data)
+
 ### QuarkFold vs Zstandard
 
-The 0.1.1 development build created smaller archives than `.tar.zst` for 44 of 45 individual files and tied on one. Without process startup, QFold had the lower median creation time on 14 of 28 small-file tests. Both writers use the Balanced preset. QFold itself uses Zstandard alongside its predictors and stored blocks.
+The development build made smaller archives than `.tar.zst` on **44 of 45 individual files** and tied on one. With process startup excluded, QFold had the lower median creation time on **14 of 28** small-file tests.
+
+Each row below covers a whole folder. Both writers used Balanced. A green badge marks the lower value. **Close** means the times differed by less than 1 ms.
 
 | Input | QFold (bytes) | Zstd (bytes) | Smaller | QFold (ms) | Zstd (ms) | Faster |
 |---|---:|---:|---|---:|---:|---|
@@ -49,7 +195,7 @@ The 0.1.1 development build created smaller archives than `.tar.zst` for 44 of 4
 | Rust source | 35,251 | 38,006 | ![Best](assets/best.svg) QFold by 7.2% | 10.07 | 9.43 | Close |
 | Extra checks | 67,799,174 | 67,805,631 | ![Best](assets/best.svg) QFold by <0.1% | 38.80 | 46.88 | ![Best](assets/best.svg) QFold by 17.2% |
 
-A green badge marks the lower number. **Close** means the times differ by less than 1 ms. These are nine-run medians on Windows x64 with a Ryzen 7 9800X3D. [Individual files](BENCHMARKS.md#individual-files) · [Small-file timings](BENCHMARKS.md#small-files-without-process-startup) · [Reproduce](BENCHMARKS.md#public-data)
+These are nine-run median creation times after a warm-up on Windows x64 with a Ryzen 7 9800X3D. They include process startup and file I/O. QFold uses Zstandard alongside its own predictors and stored blocks.
 
 ### Repeated and edited files
 
@@ -58,7 +204,7 @@ A green badge marks the lower number. **Close** means the times differ by less t
 | Eight shifted snapshots | 8.00 MB | 8.00 MB | ![Best](assets/best.svg) 1.61 MB | 3.22 MB |
 | Four identical ZIPs | 12.59 MB | ![Best](assets/best.svg) 3.15 MB | ![Best](assets/best.svg) 3.15 MB | 12.59 MB |
 
-These two synthetic examples favor reuse. Finding matching sections cost an extra 4.85 ms on the snapshots. On the public Large Corpus the extra scan took 10.38 ms and saved nothing. [All five new workloads, timings and raw data](BENCHMARKS.md#extended-benchmark)
+These synthetic inputs favor reuse. Finding matching sections took an extra 4.85 ms on the snapshots. On the public Large Corpus the extra scan took 10.38 ms and saved nothing. [See all five workloads and timings](BENCHMARKS.md#extended-benchmark).
 
 ### All formats on Silesia
 
@@ -85,17 +231,20 @@ Six tools compressed the same 211.94 MB folder. Among compressed formats, `.qfol
 | 7Z | QuarkFold | ![Best](assets/best.svg) 49.21 | 76.8% | 46,774.3 | 1,454.2 |
 | TAR (no compression) | QuarkFold | 211.95 | None | 86.2 | 84.6 |
 
-Lower sizes and times are better. Space saved measures the reduction from the input. Uncompressed TAR is a reference. The RAR row uses WinRAR's console tool. QuarkFold reads RAR. This separate three-run comparison overlapped some development work. Results depend on the files, hardware and settings.
+Lower sizes and times are better. Space saved is the reduction from the input size. Uncompressed TAR is the reference. The RAR row uses WinRAR's console tool. These three-run measurements overlapped some development work. Results vary with inputs, settings and hardware.
 
-[Full results with test times, versions and raw data](BENCHMARKS.md#all-writable-formats)
+[See test times, versions and all six tools on both corpora](BENCHMARKS.md#all-writable-formats).
 
-## Try it
+## Current limits
 
-Run `quarkfold-desktop` and select files or folders, then choose **Add**. Use Ctrl/Cmd or Shift for multiple selections. Dropping files into the window also opens the creation dialog. Choose the format and destination. Existing destinations won't be replaced.
+- Desktop builds support Windows, macOS and Linux. Mobile builds, split volumes and editing existing archives are unavailable.
+- Use new destinations for creation and full extraction. QuarkFold stages output beside the destination. Links and device entries are unsupported. Names must be portable UTF-8.
+- Default limits are one million entries and 256 GiB of uncompressed data. Some parser allocations and CPU time remain unbounded. Use trusted input while these checks undergo testing.
+- The round-trip target is file bytes and empty directories. Ownership, permissions, alternate streams and timestamps can change. TAR and some codecs lack content checksums. Verify critical backups independently.
 
-Use **Dark mode** or **Light mode** in the toolbar to switch themes. QuarkFold remembers the setting. Under **Drives**, click a drive letter to browse its root. Refresh updates the drive list. On macOS and Linux, this section shows the file system root and folders in common mount locations.
+## Development
 
-Double-click an archive to browse its entries. **Test** reads the contents, checks declared sizes and verifies checksums where supported. **Extract all** asks for a new directory name. The up arrow returns to the file browser. **Benchmark** opens the same comparison as **Add → Compare formats**. Compression and decompression run on a worker thread.
+Use stable Rust and a C compiler for the bundled Zstandard codec. Windows builds need Visual Studio's C++ build tools and the Windows SDK. The [CI workflow](.github/workflows/ci.yml) lists Linux build dependencies.
 
 ```sh
 cargo build --release --workspace --locked
@@ -103,100 +252,17 @@ cargo run --release -p quarkfold-desktop
 cargo run --release -p quarkfold -- formats
 ```
 
-Use stable Rust with a C compiler for the bundled Zstandard codec. Windows builds use Visual Studio's C++ build tools and Windows SDK. See the [CI workflow](.github/workflows/ci.yml) for Linux dependencies. Binaries are in `target/release`.
+Binaries land in `target/release`. To build the Windows x64 installer, run `./packaging/windows/build.ps1` in PowerShell. It uses an existing NSIS compiler or downloads and checks a portable copy.
 
-```sh
-quarkfold create backup.zip photos notes.txt
-quarkfold create backup.tar.zst photos --preset fast --threads 4
-quarkfold list backup.zip
-quarkfold test backup.zip
-quarkfold extract backup.zip restored
-quarkfold bench photos
-```
+<details>
+<summary>Workspace, performance notes and test commands</summary>
 
-## QuarkFold Auto
-
-Choose **Add → Archive format → QuarkFold Auto → Analyze files** to preview a recommendation. You can switch to a manual format before saving. On the command line, give Auto a base name. It prints the decision and appends the chosen extension.
-
-```sh
-quarkfold create --auto backup photos notes.txt --preset balanced
-```
-
-Auto samples up to 256 KiB across the inputs and chooses one format for the whole archive. It uses ZIP for small selections and data that barely compresses with Zstandard. ZIP can store individual files unchanged.
-
-- **Fast** favors LZ4 when its sample is within five percentage points of Zstandard.
-- **Balanced** chooses Brotli when its sample is at least 12% smaller than Zstandard's.
-- **Small** compares Zstandard, Brotli, Gzip, Bzip2 and XZ and picks the smallest sample.
-
-Sampling skips archive headers and may miss unusual files. Use an explicit extension when the receiving system requires a particular format.
-
-## Experimental QuarkFold archives
-
-Choose **.qfold** in the format menu to try QuarkFold's experimental compression. The encoder processes independent blocks in parallel. It samples each block to look for predictable numeric rows, correlated 16-bit samples or fixed-width binary records. For logs and CSV files, it can store repeated text once and predict numbers from earlier rows or the field to the left. For binary data, it can separate differences or record fields into byte streams before Zstandard compression. Each block keeps the smallest representation tried, including plain Zstandard and the original bytes.
-
-```sh
-quarkfold create readings.qfold sensors.csv
-quarkfold test readings.qfold
-quarkfold extract readings.qfold restored
-```
-
-The default writer uses v2. This development build reads v1 through v4 archives, including early .qf files with a recognized signature. Auto never selects this experimental format. Keep your original files. See the [format specification](QFOLD.md) and [benchmark results](BENCHMARKS.md).
-
-### Store duplicate files once
-
-For folders containing repeated assets, select **Add → .qfold → Store duplicate files once**. The writer checks files of at least 64 KiB that share a size, then uses SHA-256 to identify copies regardless of filename. The extra reads can cost time on slower storage. Each copy extracts as an independent file. Editing one leaves the others unchanged.
-
-```sh
-quarkfold create projects.qfold folder-one folder-two --deduplicate
-quarkfold test projects.qfold
-```
-
-The whole-file option uses v3 only if it stores a duplicate. Leave the box unchecked for v2 compatibility. **Compare formats** uses standard v2. Neither option re-encodes video or changes the original files.
-
-### Find matching sections
-
-For revisions of large files that differ in places, enable **Store duplicate files once → Find matching sections**. This option checks for shared sections even when insertions move the matching bytes to different offsets. Scanning takes extra reads and memory, so leave it off for unrelated files.
-
-```sh
-quarkfold create revisions.qfold project-1 project-2 --deep-deduplicate
-quarkfold test revisions.qfold
-```
-
-A file containing partial references requires a **v4-capable reader**. Release 0.1.0 cannot open it. If no partial references are used, the writer falls back to v3 for whole-file copies or v2 otherwise. See [the extended benchmark](BENCHMARKS.md#extended-benchmark) for shifted snapshots, duplicate ZIPs and other inputs.
-
-## Formats
-
-| Extension | Method | Operations |
-|---|---|---|
-| .qfold | QuarkFold v2 / v3 / v4 (experimental) | Create, list, test, extract |
-| .zip | Deflate or Store, chosen per file | Create, list, test, extract |
-| .7z | LZMA2 | Create, list, test, extract |
-| .tar.zst | Zstandard | Create, list, test, extract |
-| .tar.lz4 | LZ4 | Create, list, test, extract |
-| .tar.gz | Gzip | Create, list, test, extract |
-| .tar.br | Brotli | Create, list, test, extract |
-| .tar.bz2 | Bzip2 | Create, list, test, extract |
-| .tar.xz | XZ | Create, list, test, extract |
-| .tar.sz | Framed Snappy | Create, list, test, extract |
-| .tar | Uncompressed | Create, list, test, extract |
-| .rar | A subset of RAR 4 and 5 via [rar-reader](https://crates.io/crates/rar-reader) | List, test, extract |
-
-Detection uses the extension. Gzip, XZ and Bzip2 wrapped TARs also accept .tgz, .txz and .tbz2. Fast, balanced and small settings apply to QuarkFold, ZIP, Zstandard, Gzip, Brotli, Bzip2 and XZ. ZIP workers process up to 64 MiB of source files in a batch. Files over 16 MiB stream sequentially. That cap excludes codec workspaces and output buffers. Streaming Zstandard can use multiple workers at 8 MiB or larger. See [measurements](BENCHMARKS.md).
-
-## Current limits
-
-- Early prototype. CI builds and tests on Windows, macOS and Linux. No mobile builds yet.
-- New archives and full extraction only. Passwords, split volumes, editing an existing archive, links and device entries are unsupported. Names must be UTF-8 and portable across common desktop file systems.
-- Files and directories are staged beside the requested output. The default limits are one million entries and 256 GiB of uncompressed data. They don't cap all parser allocations or CPU time. Use trusted input while the parsers and resource limits undergo further testing.
-- File bytes and empty directories are the round-trip target. Ownership, permissions, alternate streams and all timestamps are not guaranteed. TAR and some codecs lack content checksums. Verify critical backups independently.
-- Windows binaries are unsigned. Signing, licensing decisions and third-party notices are outstanding.
-
-## Development
-
-The Cargo workspace contains `crates/engine`, `crates/cli` and `crates/app`. The app uses egui/eframe with native file dialogs. Keep codecs and file handling in the engine so every interface shares the same checks.
+The [engine](crates/engine) handles codecs and file operations for the [CLI](crates/cli) and the [egui desktop app](crates/app). ZIP workers process up to 64 MiB of source files per batch. Files over 16 MiB stream sequentially. This limit excludes codec workspaces and output buffers. Streaming Zstandard can use multiple workers at 8 MiB or larger.
 
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --release --locked
 ```
+
+</details>
