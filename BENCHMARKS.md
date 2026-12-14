@@ -22,3 +22,22 @@ Run with Python 3.10 or newer after building the release binaries. Supply your o
 ```sh
 python scripts/compare.py target/release/quarkfold.exe /path/to/7za.exe --runs 3
 ```
+
+## Experimental .qfold versus .tar.zst
+
+Both writers used the balanced preset on the same Windows machine. Each input is synthetic. The script alternates the order, checks exact extracted bytes on warm-up, then reports median creation time over five measured runs including process startup. Archive sizes are from the last run and can vary slightly with metadata.
+
+| Input | Input bytes | .qfold bytes | .tar.zst bytes | .qfold time | .tar.zst time |
+|---|---:|---:|---:|---:|---:|
+| Correlated sensor CSV | 9,027,777 | 1,297,320 | 3,563,695 | 63.5 ms | 47.9 ms |
+| Event log | 7,987,465 | 335,241 | 1,013,233 | 33.3 ms | 22.2 ms |
+| Repeated text | 8,400,000 | 2,263 | 890 | 18.2 ms | 12.7 ms |
+| Seeded random bytes | 8,388,608 | 8,389,591 | 8,389,340 | 18.1 ms | 14.8 ms |
+
+The row encoder won all 35 blocks of sensor data and all 31 log blocks. The sensor columns deliberately have a predictable relationship. The log contains a counter and changing numeric fields. These files demonstrate where prediction can work well. They do not establish a general advantage for CSV files or production logs.
+
+The repeated text used 33 independent Zstandard frames, losing compression across block boundaries. The random file used 32 raw blocks and one compressed block. Standard streaming Zstandard was faster on all four inputs. QuarkFold v1 tries both encoders to decide which representation to keep.
+
+```sh
+python scripts/qf_benchmark.py target/release/quarkfold.exe
+```

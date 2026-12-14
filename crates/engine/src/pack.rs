@@ -267,6 +267,7 @@ fn encode(
     let p = options.preset;
     match format {
         Tar => fill(out)?,
+        Qf => qf::encode(out, p.level(1, 3, 12) as i32, fill)?,
         Zstd => {
             let mut encoder = zstd::Encoder::new(out, p.level(1, 3, 12) as i32)?;
             encoder.include_checksum(true)?;

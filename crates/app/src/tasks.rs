@@ -40,7 +40,7 @@ impl Running {
             Task::Create(..) => "Creating archive",
             Task::Extract(..) => "Extracting",
             Task::Test(_) => "Testing archive",
-            Task::Bench(_) => "Benchmarking six formats",
+            Task::Bench(_) => "Benchmarking formats",
         };
         let (tx, rx) = mpsc::channel();
         let job = Arc::new(job);

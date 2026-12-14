@@ -12,6 +12,7 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 
 mod pack;
+mod qf;
 mod read;
 pub use pack::{Recommendation, create, recommend};
 pub use read::{extract, list, test};
@@ -28,15 +29,16 @@ pub enum Format {
     Xz,
     Snappy,
     Tar,
+    Qf,
     Rar,
 }
 use Format::*;
 
 impl Format {
-    pub const ALL: [Self; 11] = [
-        Zip, Zstd, Seven, Gzip, Lz4, Brotli, Bzip2, Xz, Snappy, Tar, Rar,
+    pub const ALL: [Self; 12] = [
+        Zip, Zstd, Seven, Gzip, Lz4, Brotli, Bzip2, Xz, Snappy, Tar, Qf, Rar,
     ];
-    pub const BENCH: [Self; 6] = [Zip, Zstd, Lz4, Gzip, Brotli, Snappy];
+    pub const BENCH: [Self; 7] = [Zip, Zstd, Lz4, Gzip, Brotli, Snappy, Qf];
     pub fn ext(self) -> &'static str {
         match self {
             Zip => "zip",
@@ -49,6 +51,7 @@ impl Format {
             Xz => "tar.xz",
             Snappy => "tar.sz",
             Tar => "tar",
+            Qf => "qfold",
             Rar => "rar",
         }
     }
@@ -64,6 +67,7 @@ impl Format {
             Xz => "XZ",
             Snappy => "Snappy",
             Tar => "Store",
+            Qf => "QuarkFold v1 (experimental)",
             Rar => "RAR (read only)",
         }
     }
@@ -72,6 +76,11 @@ impl Format {
     }
     pub fn detect(path: &Path) -> Result<Self> {
         let name = path.to_string_lossy().to_ascii_lowercase();
+        // Early local builds used .qf. Other applications use it too, so
+        // require the full signature before treating it as a QuarkFold file.
+        if name.ends_with(".qf") && qf::has_signature(path) {
+            return Ok(Qf);
+        }
         for (suffix, f) in [(".tgz", Gzip), (".tbz2", Bzip2), (".txz", Xz)] {
             if name.ends_with(suffix) {
                 return Ok(f);

@@ -246,7 +246,7 @@ impl App {
     fn extract_dialog(&mut self, ctx: &Context, p: PathBuf) {
         let Ok(f) = Format::detect(&p) else { return };
         let name = filename(&p);
-        let suffix = if [".tgz", ".txz", ".tbz2"]
+        let suffix = if [".tgz", ".txz", ".tbz2", ".qf"]
             .iter()
             .any(|ext| name.to_lowercase().ends_with(ext))
         {

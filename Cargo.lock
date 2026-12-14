@@ -2511,6 +2511,7 @@ dependencies = [
  "anyhow",
  "brotli",
  "bzip2",
+ "crc32fast",
  "filetime",
  "flate2",
  "lz4_flex",

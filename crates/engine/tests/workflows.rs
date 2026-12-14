@@ -83,7 +83,58 @@ macro_rules! check {
     )*};
 }
 check!(zip_format:Zip,zstd:Zstd,seven:Seven,gzip:Gzip,lz4:Lz4,brotli:Brotli,
-    bzip:Bzip2,xz:Xz,snappy:Snappy,tar_format:Tar);
+    bzip:Bzip2,xz:Xz,snappy:Snappy,tar_format:Tar,qf:Qf);
+
+#[test]
+fn qf_numeric_rows_and_corruption() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let source = tmp.path().join("events.log");
+    let packed = tmp.path().join("events.qfold");
+    let dest = tmp.path().join("unpacked");
+    let job = Job::default();
+    let mut stream = Vec::new();
+    for i in 0u64..28000 {
+        let x = (i * 593 * (1 + i)) % 999_999;
+        write!(
+            &mut stream,
+            "دورة={i:08} start={x} stop={} value=-{}.04\r\n",
+            x + 43,
+            28000 - i
+        )?;
+    }
+    stream.extend_from_slice(b"final partial row 01234567890123456789");
+    fs::write(&source, &stream)?;
+    let summary = create(&packed, &[source], &job)?;
+    let bytes = fs::read(&packed)?;
+    let old = tmp.path().join("events.qf");
+    assert!(Format::detect(&old).is_err());
+    fs::write(&old, b"unrelated application file")?;
+    assert!(Format::detect(&old).is_err());
+    fs::write(&old, &bytes)?;
+    assert_eq!(test(&old, &job)?, summary);
+    assert_eq!(&bytes[..8], b"QFAR\r\n\x1a\x01");
+    assert_eq!(bytes[8], 1, "custom predictor did not win the first block");
+    assert_eq!(extract(&packed, &dest, &job)?, summary);
+    assert_eq!(fs::read(dest.join("events.log"))?, stream);
+    let bad_dest = tmp.path().join("partial");
+    for i in [0, 7, 8, 12, 16, 17, 21, bytes.len() - 1] {
+        let mut bad = bytes.clone();
+        bad[i] ^= 0xff;
+        fs::write(&packed, bad)?;
+        assert!(
+            extract(&packed, &bad_dest, &job).is_err(),
+            "accepted change at {i}"
+        );
+        assert!(!bad_dest.exists());
+    }
+    fs::write(&packed, &bytes[..bytes.len() - 1])?;
+    assert!(test(&packed, &job).is_err());
+    let mut trailing = bytes;
+    trailing.push(1);
+    fs::write(&packed, trailing)?;
+    assert!(test(&packed, &job).is_err());
+    Ok(())
+}
 
 #[test]
 fn traversal_and_collisions() -> anyhow::Result<()> {

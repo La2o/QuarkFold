@@ -45,7 +45,7 @@ enum Action {
         archive: PathBuf,
         destination: PathBuf,
     },
-    /// Compare six codecs using temporary archives
+    /// Compare archive formats using temporary files
     Bench {
         #[arg(required = true)]
         inputs: Vec<PathBuf>,

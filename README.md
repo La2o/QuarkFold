@@ -6,7 +6,7 @@ QuarkFold is a desktop archiver and command-line utility written in Rust. The de
 
 Run `quarkfold-desktop` and select files or folders, then choose **Add**. Use Ctrl/Cmd or Shift for multiple selections. Dropping files into the window also opens the creation dialog. Choose the format and destination. Existing destinations won't be replaced.
 
-Double-click an archive to browse its entries. **Test** reads the contents, checks declared sizes and verifies checksums where supported. **Extract all** asks for a new directory name. The up arrow returns to the file browser. **Benchmark** compares six formats using the selected files and temporary storage. Compression and decompression run on a worker thread.
+Double-click an archive to browse its entries. **Test** reads the contents, checks declared sizes and verifies checksums where supported. **Extract all** asks for a new directory name. The up arrow returns to the file browser. **Benchmark** compares seven formats using the selected files and temporary storage. Compression and decompression run on a worker thread.
 
 ```sh
 cargo build --release --workspace --locked
@@ -41,10 +41,23 @@ Auto samples up to 256 KiB across the inputs and chooses one format for the whol
 
 Sampling skips archive headers and may miss unusual files. Use an explicit extension when the receiving system requires a particular format.
 
+## Experimental QuarkFold archives
+
+Choose **.qfold** in the format menu to try QuarkFold's numeric compression on logs, CSV files and telemetry. The encoder looks for repeated rows, stores the shared text once and predicts the numbers in each column. It can also predict a field from the one to its left. Each block uses whichever is smallest among this encoding, Zstandard and the original bytes.
+
+```sh
+quarkfold create readings.qfold sensors.csv
+quarkfold test readings.qfold
+quarkfold extract readings.qfold restored
+```
+
+Auto never selects this experimental format. Use QuarkFold to open it and keep your original files. Early local `.qf` files are accepted for reading only when the QuarkFold v1 signature matches. See the [format specification](QFOLD.md) and [benchmark results](BENCHMARKS.md).
+
 ## Formats
 
 | Extension | Method | Operations |
 |---|---|---|
+| .qfold | QuarkFold v1 (experimental) | Create, list, test, extract |
 | .zip | Deflate or Store, chosen per file | Create, list, test, extract |
 | .7z | LZMA2 | Create, list, test, extract |
 | .tar.zst | Zstandard | Create, list, test, extract |
@@ -61,7 +74,7 @@ Detection uses the extension. Gzip, XZ and Bzip2 wrapped TARs also accept .tgz, 
 
 ## Current limits
 
-- Early prototype. Tested locally on Windows x64. Linux and macOS builds are configured in CI, pending execution. No mobile builds yet.
+- Early prototype. CI builds and tests on Windows, macOS and Linux. No mobile builds yet.
 - New archives and full extraction only. Passwords, split volumes, editing an existing archive, links and device entries are unsupported. Names must be UTF-8 and portable across common desktop file systems.
 - Files and directories are staged beside the requested output. The default limits are one million entries and 256 GiB of uncompressed data. They don't cap all parser allocations or CPU time. Use trusted input while the parsers and resource limits undergo further testing.
 - File bytes and empty directories are the round-trip target. Ownership, permissions, alternate streams and all timestamps are not guaranteed. TAR and some codecs lack content checksums. Verify critical backups independently.
