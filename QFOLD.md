@@ -1,5 +1,7 @@
 # QuarkFold v1 through v5 experimental file format
 
+[La2o](https://github.com/La2o) created the `.qfold` archive format for QuarkFold. The [first implementation and specification](https://github.com/La2o/QuarkFold/commit/6bd4e9db4d72d38fbea486559c82016157cc931c) date to 14 December 2026. See the [project history and credits](AUTHORS.md).
+
 The `.qfold` extension identifies a QuarkFold archive. Versions 1–4 carry one TAR stream. Version 5 uses a compact indexed payload. All fixed-width integers are little-endian and unsigned. The decoder rejects unknown versions. This is an experimental format and future revisions may differ.
 
 ## Format history and compatibility
