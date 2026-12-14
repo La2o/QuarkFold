@@ -74,6 +74,10 @@ Section "QuarkFold desktop and command line" Program
   SetOverwrite on
   File "..\..\target\release\${APP}"
   File "..\..\target\release\quarkfold.exe"
+  File "..\..\LICENSE.md"
+  File "..\..\AUTHORS.md"
+  File "..\..\COMMERCIAL.md"
+  File "..\..\CLA.md"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\QuarkFold.lnk" "$INSTDIR\${APP}"
   WriteRegStr HKCU "${ARP}" "DisplayName" "QuarkFold"
@@ -137,6 +141,10 @@ Section "Uninstall"
   Delete "$INSTDIR\${APP}"
   IfErrors locked
   Delete "$INSTDIR\quarkfold.exe"
+  Delete "$INSTDIR\LICENSE.md"
+  Delete "$INSTDIR\AUTHORS.md"
+  Delete "$INSTDIR\COMMERCIAL.md"
+  Delete "$INSTDIR\CLA.md"
   IfErrors locked removed
   locked:
   MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Close QuarkFold and any running command-line jobs, then retry." /SD IDCANCEL IDRETRY retry

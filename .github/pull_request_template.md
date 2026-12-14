@@ -1,3 +1,9 @@
+### Contributor terms
+
+Read [the guide](https://github.com/La2o/QuarkFold/blob/main/CONTRIBUTING.md#before-your-first-pull-request) and [agreement](https://github.com/La2o/QuarkFold/blob/main/CLA.md) before submitting. Contributors retain their rights and receive credit. La2o may retain all licensing income. Signing is separate from opening this pull request.
+
+- [ ] Each contributor has accepted the current agreement and has permission to contribute.
+
 ## What changed and why?
 
 <!-- Link a related issue if one exists. For UI changes, include a screenshot with private details removed. -->

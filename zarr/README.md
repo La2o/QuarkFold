@@ -1,6 +1,6 @@
 # QFold for Zarr
 
-QuarkFold and QFold were created by [La2o](https://github.com/La2o/QuarkFold). See [project history and credits](../AUTHORS.md).
+QuarkFold and QFold were created by [La2o](https://github.com/La2o/QuarkFold). See [community terms](LICENSE.md) and [commercial licensing](https://github.com/La2o/QuarkFold/blob/main/COMMERCIAL.md).
 
 Use the Rust QFold engine to compress each chunk of a [Zarr array](https://zarr.dev/) independently. A reader can load a small region without downloading an entire image. A chunk may use spatial prediction for 16-bit grids. Each chunk contains all the information needed to undo its own transforms.
 

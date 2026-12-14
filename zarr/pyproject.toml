@@ -5,6 +5,7 @@ build-backend = "maturin"
 [project]
 name = "quarkfold-zarr"
 dynamic = ["version"]
+license = {file = "LICENSE.md"}
 description = "Experimental independent QFold chunks for Zarr arrays"
 requires-python = ">=3.11"
 authors = [{name = "La2o"}]

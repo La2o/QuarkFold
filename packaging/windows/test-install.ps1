@@ -33,6 +33,9 @@ if ((Split-Path $dll -Parent) -ne $dir -or (Get-FileHash $dll).Hash -ne (Get-Fil
 foreach ($exe in 'quarkfold.exe','quarkfold-desktop.exe') {
     if ((Get-FileHash "$dir\$exe").Hash -ne (Get-FileHash "target\release\$exe").Hash) { throw "Wrong payload for $exe" }
 }
+foreach ($notice in 'LICENSE.md','AUTHORS.md','COMMERCIAL.md','CLA.md') {
+    if ((Get-FileHash "$dir\$notice").Hash -ne (Get-FileHash $notice).Hash) { throw "Wrong notice for $notice" }
+}
 & "$dir\quarkfold.exe" formats
 if ($LASTEXITCODE) { throw 'Installed CLI did not run' }
 # Reinstall with the stored opt-out, then opt back in.
