@@ -24,7 +24,7 @@ mod read;
 pub mod recovery;
 pub mod volumes;
 pub use pack::{Recommendation, create, recommend};
-pub use read::{extract, list, test};
+pub use read::{extract, list, list_with_index, test};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -77,7 +77,7 @@ impl Format {
             Xz => "XZ",
             Snappy => "Snappy",
             Tar => "Store",
-            Qf => "QuarkFold v2 (experimental)",
+            Qf => "QuarkFold v5 · Indexed (experimental)",
             Rar => "RAR (read only)",
         }
     }
@@ -123,12 +123,22 @@ impl Preset {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum QfoldMode {
+    /// Prefer v5 unless legacy deduplication was requested.
+    #[default]
+    Auto,
+    /// Require v5 and reject incompatible options.
+    Indexed,
+    /// Use the v2–v4 TAR stream writer.
+    Legacy,
+}
+
 #[derive(Clone, Copy)]
 pub struct Options {
     /// Include 7Z, XZ and Bzip2 in comparisons. These can take much longer.
     pub extended_benchmark: bool,
-    /// Write QFold v5 with automatic matching and a seekable directory.
-    pub indexed: bool,
+    pub qfold_mode: QfoldMode,
     pub deduplicate: bool,
     pub deep_deduplicate: bool,
     pub preset: Preset,
@@ -140,7 +150,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             extended_benchmark: false,
-            indexed: false,
+            qfold_mode: QfoldMode::Auto,
             deduplicate: false,
             deep_deduplicate: false,
             preset: Preset::Balanced,
@@ -365,7 +375,17 @@ fn run_trials(
         job.check()?;
         let output = dir.path().join(format!("sample.{}", format.ext()));
         let start = Instant::now();
-        let summary = pack::create_mode(&output, paths, job, format == Qf && job.options.indexed)?;
+        let summary = pack::create_mode(
+            &output,
+            paths,
+            job,
+            format,
+            if format == Qf {
+                job.options.qfold_mode
+            } else {
+                QfoldMode::Auto
+            },
+        )?;
         let packing = start.elapsed();
         // Catch additions, removals and size changes between trials without
         // rescanning the selection or including this check in the timings.

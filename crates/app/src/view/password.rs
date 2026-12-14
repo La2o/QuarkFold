@@ -42,6 +42,7 @@ impl PasswordPrompt {
         let (path, action) = match &self.task {
             Task::Create(_, path) => (path, "Create encrypted archive"),
             Task::Extract(path, _) => (path, "Extract archive"),
+            Task::ExtractSelected(path, ..) => (path, "Extract selected items"),
             Task::Open(path) => (path, "Open archive"),
             Task::Test(path) => (path, "Test archive"),
             _ => return Decision::Cancel,
@@ -62,7 +63,8 @@ impl PasswordPrompt {
                         ui.label("7Z encrypts file names and contents.");
                     }
                     Ok(Format::Qf) => {
-                        ui.label("File names and contents are encrypted. Requires QuarkFold 0.2.0 or later.");
+                        let version = if self.job.options.qfold_mode == QfoldMode::Legacy { "0.2.0" } else { "0.2.1" };
+                        ui.label(format!("File names and contents are encrypted. Requires QuarkFold {version} or later."));
                     }
                     _ => {
                         cancel = true;
@@ -184,6 +186,7 @@ mod tests {
         let mut app = app(&ctx);
         app.format = Some(Format::Qf);
         app.protect = true;
+        app.indexed = false;
         app.deduplicate = true;
         app.deep_deduplicate = true;
         app.start(&ctx, Task::Create(vec![], "backup.qfold".into()));
@@ -251,6 +254,7 @@ mod tests {
     fn password_prompt_masks_values_and_fits_the_minimum_window() {
         let ctx = Context::default();
         let mut app = app(&ctx);
+        app.format = Some(Format::Zip);
         app.protect = true;
         app.start(&ctx, Task::Create(vec![], "example.zip".into()));
         let prompt = app.password_prompt.as_mut().unwrap();

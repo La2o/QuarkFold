@@ -112,7 +112,7 @@ fn qf_numeric_rows_and_corruption() -> anyhow::Result<()> {
     assert!(Format::detect(&old).is_err());
     fs::write(&old, &bytes)?;
     assert_eq!(test(&old, &job)?, summary);
-    assert_eq!(&bytes[..8], b"QFAR\r\n\x1a\x02");
+    assert_eq!(&bytes[..8], b"QFAR\r\n\x1a\x05");
     assert_eq!(bytes[8], 1, "custom predictor did not win the first block");
     assert_eq!(extract(&packed, &dest, &job)?, summary);
     assert_eq!(fs::read(dest.join("events.log"))?, stream);

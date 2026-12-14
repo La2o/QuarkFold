@@ -27,7 +27,7 @@
 
 ## Downloads
 
-| Platform | [Release 0.2.0](https://github.com/La2o/QuarkFold/releases/tag/v0.2.0) | Getting started |
+| Platform | [Release 0.2.1](https://github.com/La2o/QuarkFold/releases/tag/v0.2.1) | Getting started |
 |---|---|---|
 | **Windows** · x64 | [Installer](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64.zip) | Install for your account or unpack the ZIP and run `quarkfold-desktop.exe`. |
 | **macOS** · Apple silicon | [Download for arm64](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-macOS-arm64.tar.gz) | Extract and run `./quarkfold-desktop`. This build ships as an executable. |
@@ -38,6 +38,8 @@ Every package includes the [CLI](#command-line). No external archiver is require
 [SHA-256 checksums](https://github.com/La2o/QuarkFold/releases/latest/download/SHA256SUMS.txt) · [Third-party notices](https://github.com/La2o/QuarkFold/releases/latest/download/THIRD-PARTY-NOTICES.txt) · [All releases](https://github.com/La2o/QuarkFold/releases)
 
 > [!NOTE]
+> **New in 0.2.1** · Create and Compare start with indexed QFold v5. Password protection now covers v5 filenames, contents and the index. Both sides need 0.2.1 or later for encrypted v5. The window title shows the installed version.
+>
 > **New in 0.2.0** · [Indexed QFold v5](#indexed-qfold-v5), [recovery records](#recovery-records), [solid 7Z](#solid-7z), [Split / Join](#split-and-join-files), ten-format comparisons, [password protection](#password-protection), [matching sections](#find-matching-sections) and a quiet [update check](#check-for-updates).
 
 ## Try it
@@ -53,14 +55,14 @@ The progress window shows the active file, stage, item count and bytes processed
 
 ### Compare once, save your choice
 
-QuarkFold creates and tests ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and QFold v2. Green checks mark the smallest result and fastest times. The two save actions use the tested copies directly, so you avoid a second compression pass.
+QuarkFold creates and tests ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and indexed QFold v5. Green checks mark the smallest result and fastest times. The two save actions use the tested copies directly, so you avoid a second compression pass.
 
 - **Save the smallest** when space matters. The blue button shows the winning extension, such as `.tar.br` above.
 - **Save ZIP** for wider compatibility. The button shows the extra space it costs and disappears if ZIP already wins.
 
 Keep the inputs unchanged during the run. Allow temporary space for up to two archives. Closing the results discards the temporary copies.
 
-Check **Include 7Z, XZ and Bzip2** to compare ten formats. Select **Use indexed QFold v5** to include its automatic matching in place of v2. The extra trials can take considerably longer. Set a part size in the results to see how many pieces the smallest archive and ZIP would need. Save your choice, then use **File tools → Split / Join** with the same limit.
+Check **Include 7Z, XZ and Bzip2** to compare ten formats. Clear **Use indexed QFold v5** to compare v2 instead. The extra trials can take considerably longer. Set a part size in the results to see how many pieces the smallest archive and ZIP would need. Save your choice, then use **File tools → Split / Join** with the same limit.
 
 ### Solid 7Z
 
@@ -135,9 +137,11 @@ Select a supported format, check **Protect with password**, choose a destination
 | `.7z` | AES-256 for contents and the archive header | No |
 | `.qfold` | [Binary age encryption](https://age-encryption.org/v1) with scrypt around the entire QFold stream | No |
 
-Encrypted `.qfold` archives require **0.2.0**, including those that use whole-file or partial references. Encryption keeps the inner v2, v3 or v4 format intact. Indexed v5 archives do not currently support encryption.
+Encrypted QFold v5 requires **0.2.1 or later**. You can browse and extract selected files after entering the password. The app prompts again for each operation. For a recipient using 0.2.0, clear **Indexed archive (v5)** or use `--legacy` to create an encrypted v2 archive.
 
 ```sh
+quarkfold create private.qfold documents --password
+quarkfold extract private.qfold selected --select documents/notes.txt --password
 quarkfold create private.7z documents --password
 quarkfold list private.7z --password
 quarkfold test private.7z --password
@@ -174,10 +178,10 @@ Choose **Add → .qfold** to try QFold. It compresses independent blocks in para
 | Archive version | When QuarkFold uses it | Reader |
 |---|---|---|
 | v1 | Early archives, including `.qf` files with a recognized header | 0.1.0 or later |
-| v2 | Default for new archives and **Compare formats** | 0.1.0 or later |
+| v2 | Legacy mode without matching references | 0.1.0 or later |
 | v3 | At least one whole-file reference, no partial references | 0.1.0 or later |
 | v4 | At least one reference to a matching section | 0.2.0 |
-| v5 | Explicit **Indexed archive (v5)** or `--indexed` | 0.2.0 |
+| v5 | Default for new QFold archives and **Compare formats** | 0.2.0 or later |
 
 These reader versions apply to unencrypted archives. [Read the format specification and version history](QFOLD.md#format-history-and-compatibility).
 
@@ -185,14 +189,15 @@ These reader versions apply to unencrypted archives. [Read the format specificat
 
 Choose **Add → .qfold → Indexed archive (v5)**. The writer matches small duplicates as it reads them, checks larger files for shared sections and stores a compressed directory. This helps when several versions of a project share data. On unrelated files, the extra scan and index may cost more than they save.
 
-Open a v5 archive, select entries and click **Extract selected**. Selecting a folder includes its descendants. Press Escape outside the search field to clear the selection and use **Extract all**. Listing checks the directory. Selected extraction checks the blocks it needs. Use **Test** for a full integrity check. V5 is opt-in and unencrypted.
+Open a v5 archive, select entries and click **Extract selected**. Selecting a folder includes its descendants. Press Escape outside the search field to clear the selection and use **Extract all**. Listing checks the directory. Selected extraction checks the blocks it needs. Use **Test** for a full integrity check. To write v2 for older readers, clear **Indexed archive (v5)** and leave duplicate matching off. The CLI accepts `--legacy` for create and bench.
 
 ```sh
-quarkfold create backup.qfold projects --indexed
+quarkfold create backup.qfold projects
 quarkfold list backup.qfold
 quarkfold extract backup.qfold restored --select projects/notes.txt --select projects/photos
 quarkfold test backup.qfold
-quarkfold bench projects --extended --indexed
+quarkfold bench projects --extended
+quarkfold create compatible.qfold projects --legacy
 ```
 
 ### Recovery records
@@ -209,7 +214,7 @@ Recovery supports one damaged 1 MiB chunk in each aligned 64 MiB region. It cann
 
 ### Store duplicate files once
 
-Use this option for folders with identical assets. QFold checks same-size files of at least 64 KiB and uses SHA-256 to identify duplicates, even if the names differ. Each copy extracts as an independent file. Without a match, the archive stays at v2.
+For legacy archives, clear **Indexed archive (v5)** to access this option for identical assets. QFold checks same-size files of at least 64 KiB and uses SHA-256 to identify duplicates, even if the names differ. Each copy extracts as an independent file. Without a match, the archive stays at v2.
 
 ```sh
 quarkfold create projects.qfold project-one project-two --deduplicate
@@ -231,7 +236,7 @@ quarkfold extract revisions.qfold restored-revisions
 
 ### QuarkFold vs Zstandard
 
-The development build made smaller archives than `.tar.zst` on **44 of 45 individual files** and tied on one. With process startup excluded, QFold had the lower median creation time on **14 of 28** small-file tests.
+The v2 development build made smaller archives than `.tar.zst` on **44 of 45 individual files** and tied on one. With process startup excluded, QFold had the lower median creation time on **14 of 28** small-file tests.
 
 Each row below covers a whole folder. Both writers used Balanced. A green badge marks the lower value. **Close** means the times differed by less than 1 ms.
 
@@ -246,7 +251,7 @@ These are nine-run median creation times after a warm-up on Windows x64 with a R
 
 ### Repeated and edited files
 
-| Input | QFold default | Store duplicates once | Find matching sections | Zstandard |
+| Input | QFold v2 | Store duplicates once | Find matching sections | Zstandard |
 |---|---:|---:|---:|---:|
 | Eight shifted snapshots | 8.00 MB | 8.00 MB | ![Best](assets/best.svg) 1.61 MB | 3.22 MB |
 | Four identical ZIPs | 12.59 MB | ![Best](assets/best.svg) 3.15 MB | ![Best](assets/best.svg) 3.15 MB | 12.59 MB |

@@ -34,7 +34,7 @@ def summarize(path):
 
 
 FORMATS = {
-    "qfold": "QuarkFold v2",
+    "qfold": "QuarkFold",
     "rar": "RAR",
     "tar.zst": "Zstandard",
     "tar.lz4": "LZ4",

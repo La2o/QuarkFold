@@ -663,7 +663,7 @@ impl App {
                     .auto_shrink([false, true])
                     .show(ui, |ui| self.creation_options(ui, c));
                 action_row(ui, |ui| {
-                    let allowed = !self.protect || (!self.indexed && self.format.is_some_and(Format::supports_password));
+                    let allowed = !self.protect || self.format.is_some_and(Format::supports_password);
                     if let Some(format) = self.format.or(self.recommendation.map(|r| r.format)) {
                         if ui.add_enabled_ui(allowed, |ui| primary(ui, "Choose destination…")).inner {
                             let first = &self.pending[0];
@@ -693,7 +693,7 @@ impl App {
                         .clicked() {
                         let files = std::mem::take(&mut self.pending);
                         self.benchmark_inputs = files;
-                        self.benchmark_indexed = self.indexed;
+                        self.benchmark_indexed = self.format != Some(Format::Qf) || self.indexed;
                     }
                     if ui.button("Cancel").clicked() {
                         self.pending.clear();
@@ -704,7 +704,7 @@ impl App {
                 self.pending.clear();
             }
             if self.pending.is_empty() {
-                self.indexed = false;
+                self.indexed = true;
                 self.deduplicate = false;
                 self.deep_deduplicate = false;
                 self.protect = false;

@@ -56,7 +56,11 @@ pub(super) fn writer<W: Write>(out: W, job: &Job) -> Result<age::stream::StreamW
     Ok(enc.wrap_output(out)?)
 }
 
-pub(super) fn reader(mut input: BufReader<File>, job: &Job) -> Result<Box<dyn Read>> {
+// Keep age's authenticated random access for the v5 directory and selected frames.
+pub(super) trait ReadSeek: Read + io::Seek {}
+impl<T: Read + io::Seek> ReadSeek for T {}
+
+pub(super) fn reader(mut input: BufReader<File>, job: &Job) -> Result<Box<dyn ReadSeek>> {
     let prefix = input.fill_buf()?;
     if !prefix.starts_with(b"age-encryption.org/v1\n") {
         return Ok(Box::new(input));

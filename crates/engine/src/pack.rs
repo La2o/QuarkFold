@@ -106,18 +106,30 @@ fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<
 }
 
 pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
-    create_mode(output, inputs, job, job.options.indexed)
+    create_mode(
+        output,
+        inputs,
+        job,
+        Format::detect(output)?,
+        job.options.qfold_mode,
+    )
 }
 
 pub(super) fn create_mode(
     output: &Path,
     inputs: &[PathBuf],
     job: &Job,
-    indexed: bool,
+    format: Format,
+    mode: QfoldMode,
 ) -> Result<Summary> {
-    let format = Format::detect(output)?;
+    let legacy_matching = job.options.deduplicate || job.options.deep_deduplicate;
+    let indexed = match mode {
+        QfoldMode::Auto => format == Qf && !legacy_matching,
+        QfoldMode::Indexed => true,
+        QfoldMode::Legacy => false,
+    };
     ensure!(
-        !(job.options.deduplicate || job.options.deep_deduplicate) || format == Qf,
+        !legacy_matching || format == Qf,
         "Deduplication requires a .qfold archive"
     );
     ensure!(
@@ -125,8 +137,8 @@ pub(super) fn create_mode(
         "Password protection requires ZIP, 7Z or QFold"
     );
     ensure!(
-        !indexed || (format == Qf && !job.has_password()),
-        "Indexed mode requires an unencrypted .qfold output"
+        !indexed || (format == Qf && !legacy_matching),
+        "Indexed mode requires .qfold without legacy deduplication flags"
     );
     ensure!(format != Rar, "RAR is read-only");
     ensure!(
@@ -155,12 +167,22 @@ pub(super) fn create_mode(
         let mut file = BufWriter::with_capacity(256 << 10, stage.as_file_mut());
         match format {
             Zip => write_zip(&mut file, &sources, job)?,
-            Qf if indexed => v5::write(&mut file, &sources, job)?,
             Seven => seven::write(&mut file, &sources, job)?,
-            Qf if job.has_password() => {
-                let mut encrypted = protection::writer(&mut file, job)?;
-                write_tar(&mut encrypted, &sources, format, job)?;
-                encrypted.finish()?;
+            Qf => {
+                let write = |out: &mut dyn Write| {
+                    if indexed {
+                        v5::write(out, &sources, job)
+                    } else {
+                        write_tar(out, &sources, format, job)
+                    }
+                };
+                if job.has_password() {
+                    let mut encrypted = protection::writer(&mut file, job)?;
+                    write(&mut encrypted)?;
+                    encrypted.finish()?;
+                } else {
+                    write(&mut file)?;
+                }
             }
             _ => write_tar(&mut file, &sources, format, job)?,
         }
@@ -597,6 +619,7 @@ fn compact_file_matches_streaming_encoder() -> Result<()> {
         for preset in [Preset::Fast, Preset::Balanced, Preset::Small] {
             let mut job = Job::default();
             job.options.preset = preset;
+            job.options.qfold_mode = QfoldMode::Legacy;
             job.options.threads = 2;
             let inputs = std::slice::from_ref(&input);
             let output = tmp.path().join(format!("{n}-{preset:?}.qfold"));

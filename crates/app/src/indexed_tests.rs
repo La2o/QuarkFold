@@ -8,29 +8,67 @@ fn run(app: &App, ctx: &Context, task: Task) -> anyhow::Result<Done> {
 }
 
 #[test]
-fn indexed_mode_is_explicit_and_never_bypasses_password_protection() {
+fn indexed_is_default_and_waits_for_password_confirmation() {
     let ctx = Context::default();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut app = App::with_args(&ctx, std::iter::once(root.clone()));
-    app.format = Some(Format::Qf);
+    assert_eq!(app.format, Some(Format::Qf));
     let create = Task::Create(vec![root.clone()], "sample.qfold".into());
-    assert!(!app.job_for(&create).options.indexed);
-    app.indexed = true;
     app.deduplicate = true;
     app.deep_deduplicate = true;
     let job = app.job_for(&create);
-    assert!(job.options.indexed);
+    assert_eq!(job.options.qfold_mode, QfoldMode::Indexed);
     assert!(!job.options.deduplicate && !job.options.deep_deduplicate);
-    assert!(!app.job_for(&Task::Bench(vec![root])).options.indexed);
-    assert!(
-        !app.job_for(&Task::Create(vec![], "sample.zip".into()))
+    assert_eq!(
+        app.job_for(&Task::Bench(vec![root])).options.qfold_mode,
+        QfoldMode::Indexed
+    );
+    assert_eq!(
+        app.job_for(&Task::Create(vec![], "sample.zip".into()))
             .options
-            .indexed
+            .qfold_mode,
+        QfoldMode::Auto
     );
     app.protect = true;
     app.start(&ctx, create);
-    assert!(app.running.is_none() && app.password_prompt.is_none());
-    assert!(app.error.unwrap().contains("indexed"));
+    assert!(app.running.is_none() && app.password_prompt.is_some());
+    assert!(app.error.is_none());
+}
+
+#[test]
+fn encrypted_selection_preserves_requested_paths_when_prompting() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let ctx = Context::default();
+    let app = App::with_args(&ctx, std::iter::once(tmp.path().to_owned()));
+    let output = tmp.path().join("out");
+    let input = tmp.path().join("notes");
+    let archive = tmp.path().join("protected.qfold");
+    fs::write(&input, b"selected bytes")?;
+    let mut job = Job::default();
+    job.set_password("test password".into())?;
+    quarkfold_engine::create(&archive, &[input], &job)?;
+    let Done::Open(_, _, true) = Running::start(&ctx, Task::Open(archive.clone()), job)
+        .rx
+        .recv_timeout(Duration::from_secs(60))??
+    else {
+        panic!("Encrypted v5 should support selection");
+    };
+    let task = Task::ExtractSelected(archive, output.clone(), vec!["notes".into()]);
+    let Done::PasswordNeeded(task, false) = run(&app, &ctx, task)? else {
+        panic!("Expected a password prompt");
+    };
+    assert!(!output.exists());
+    let mut retry = app.job_for(&task);
+    retry.set_password("test password".into())?;
+    let Done::Extracted(path, _) = Running::start(&ctx, task, retry)
+        .rx
+        .recv_timeout(Duration::from_secs(60))??
+    else {
+        panic!("Expected extraction to complete");
+    };
+    assert_eq!(path, output);
+    assert_eq!(fs::read(output.join("notes"))?, b"selected bytes");
+    Ok(())
 }
 
 #[test]
@@ -44,8 +82,6 @@ fn indexed_selection_restores_a_subtree_without_its_siblings() -> anyhow::Result
     fs::create_dir_all(folder.join("drafts"))?;
     fs::write(folder.join("drafts/story.txt"), "notes")?;
     fs::write(folder.join("story.txt"), "other")?;
-    app.format = Some(Format::Qf);
-    app.indexed = true;
     run(&app, &ctx, Task::Create(vec![folder], archive.clone()))?;
     let Done::Open(path, rows, true) = run(&app, &ctx, Task::Open(archive.clone()))? else {
         panic!("Expected an indexed archive");

@@ -27,7 +27,10 @@ fn tools_fit_in_both_themes_at_minimum_size() {
                 app.benchmark_inputs.push(root.clone());
                 let task = Task::Bench(app.benchmark_inputs.clone());
                 assert_eq!(app.job_for(&task).options.extended_benchmark, mode == 2);
-                assert_eq!(app.job_for(&task).options.indexed, mode == 2);
+                assert_eq!(
+                    app.job_for(&task).options.qfold_mode == QfoldMode::Indexed,
+                    mode == 2
+                );
             }
             let mut render = || {
                 ctx.run(

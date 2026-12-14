@@ -9,6 +9,7 @@ const FOOTER: u64 = 56;
 const LIMIT: usize = 128 << 20;
 const MAX_FRAMES: usize = 1 << 20;
 
+/// Check the visible signature only. For encrypted archives use list_with_index.
 pub fn is_indexed(path: &Path) -> bool {
     let mut sig = [0; 8];
     path.is_file()
@@ -105,7 +106,7 @@ fn take<const N: usize>(s: &mut &[u8]) -> Result<[u8; N]> {
     Ok(b)
 }
 impl Directory {
-    pub fn load(file: &mut File, job: &Job) -> Result<Self> {
+    pub fn load(file: &mut (impl Read + Seek), job: &Job) -> Result<Self> {
         job.check()?;
         file.seek(SeekFrom::Start(0))?;
         let mut sig = [0; 8];

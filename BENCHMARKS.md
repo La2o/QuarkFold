@@ -53,6 +53,8 @@ Run `quarkfold bench canterbury --extended --preset small` for a ten-format comp
 
 ## QuarkFold vs Zstandard
 
+The following v2 results predate the switch to v5 in 0.2.1. Use `--legacy` with create or bench to select v2 on newer builds.
+
 Both writers use the Balanced preset in the same Windows x64 release build on a Ryzen 7 9800X3D with up to eight workers. QFold means experimental `.qfold` v2. It can use its own numeric row encoder, Zstandard with or without transforms, or stored blocks. Zstd means streaming `.tar.zst` with checksums. It can use multiple workers for inputs of 8 MiB or more. These results apply to those configurations.
 
 ### Whole folders
@@ -96,7 +98,7 @@ Three workloads use the [extended generator](scripts/extended_benchmark.py). For
 - **Large Corpus** includes two texts and a DNA sequence. The additional scan found no useful overlap. Default QFold was smaller and faster to create than `.tar.zst` on this set.
 - **Telemetry CSV** tests correlated counters and sensor readings. Numeric prediction improved size and creation time, while Zstd tested and extracted faster. All methods expanded **random noise**.
 
-`QFold` uses the default writer. `+ dedup` checks whole files. `+ Deep` enables **Find matching sections** too. All three use the same development binary. `4dd8c20` is the release baseline. The reference is the development CLI's `.tar.zst` writer.
+`QFold` uses the v2 writer that was the default at the time. `+ dedup` checks whole files. `+ Deep` enables **Find matching sections** too. All three use the same development binary. `4dd8c20` is the release baseline. The reference is the development CLI's `.tar.zst` writer.
 
 | Input | Method | Archive (bytes) | Saved | Create (ms) | Test (ms) | Extract (ms) |
 |---|---|---:|---:|---:|---:|---:|

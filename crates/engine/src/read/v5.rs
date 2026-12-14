@@ -2,10 +2,12 @@
 //! reads only the requested records and their direct dependencies.
 use super::*;
 use crate::indexed::{Directory, Frame, Kind};
+use crate::protection::ReadSeek;
 use io::{Seek, SeekFrom};
+use std::cell::RefCell;
 
 impl Scan<'_> {
-    pub(super) fn v5(&mut self, mut file: File, packed: u64) -> Result<Summary> {
+    pub(super) fn v5(&mut self, mut file: Box<dyn ReadSeek>, packed: u64) -> Result<Summary> {
         let dir = Directory::load(&mut file, self.job)?;
         let total = dir.records.iter().map(|r| r.entry.size).sum();
         if self.listing {
@@ -68,8 +70,9 @@ impl Scan<'_> {
     }
 
     pub(super) fn selected(&mut self, path: &Path, names: &[String]) -> Result<Summary> {
-        let mut file = File::open(path)?;
+        let file = File::open(path)?;
         let packed = file.metadata()?.len();
+        let mut file = protection::reader(BufReader::with_capacity(128 << 10, file), self.job)?;
         let dir = Directory::load(&mut file, self.job)?;
         let wanted: HashSet<_> = names.iter().map(|s| s.trim_end_matches('/')).collect();
         let mut roots = HashSet::new();
@@ -117,8 +120,11 @@ impl Scan<'_> {
                 b
             })
             .collect();
-        let mut main = Ranges::new(file.try_clone()?, &map);
-        let mut deps = Ranges::new(file, &map);
+        // Two frame caches share one unlocked stream. Each cache miss seeks
+        // absolutely and releases the reader before following any references.
+        let file = RefCell::new(file);
+        let mut main = Ranges::new(&file, &map);
+        let mut deps = Ranges::new(&file, &map);
         for (i, r) in chosen {
             let e = &r.entry;
             self.visit(
@@ -167,14 +173,14 @@ struct Block {
     frame: Frame,
 }
 struct Ranges<'a> {
-    file: File,
+    file: &'a RefCell<Box<dyn ReadSeek>>,
     map: &'a [Block],
     pos: u64,
     base: u64,
     cache: Vec<u8>,
 }
 impl<'a> Ranges<'a> {
-    fn new(file: File, map: &'a [Block]) -> Self {
+    fn new(file: &'a RefCell<Box<dyn ReadSeek>>, map: &'a [Block]) -> Self {
         Self {
             file,
             map,
@@ -204,8 +210,9 @@ impl Read for Ranges<'_> {
                 .get(index.wrapping_sub(1))
                 .filter(|b| self.pos < b.start + u64::from(b.frame.raw))
                 .ok_or_else(|| io::Error::other("Invalid QFold offset"))?;
-            self.file.seek(SeekFrom::Start(block.physical))?;
-            self.cache = qf::decode_frame(&mut self.file, &block.frame)?;
+            let mut file = self.file.borrow_mut();
+            file.seek(SeekFrom::Start(block.physical))?;
+            self.cache = qf::decode_frame(&mut *file, &block.frame)?;
             self.base = block.start;
         }
         let off = (self.pos - self.base) as usize;

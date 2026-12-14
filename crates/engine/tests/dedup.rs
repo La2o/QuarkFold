@@ -1,11 +1,17 @@
 use anyhow::Result;
-use quarkfold_engine::{Job, create, extract, list, test};
+use quarkfold_engine::{Job, QfoldMode, create, extract, list, test};
 use std::{fs, path::Path};
 
 const MIN: usize = 64 << 10;
 const V2: &[u8; 8] = b"QFAR\r\n\x1a\x02";
 const V3: &[u8; 8] = b"QFAR\r\n\x1a\x03";
 const V4: &[u8; 8] = b"QFAR\r\n\x1a\x04";
+
+fn legacy() -> Job {
+    let mut job = Job::default();
+    job.options.qfold_mode = QfoldMode::Legacy;
+    job
+}
 
 fn noise(len: usize) -> Vec<u8> {
     let mut seed = 157u32;
@@ -36,7 +42,7 @@ fn duplicates_shrink_the_archive_and_restore_as_independent_files() -> Result<()
     let plain = tmp.path().join("normal.qfold");
     let compact = tmp.path().join("dedup.qfold");
     let reader = Job::default();
-    let normal = create(&plain, inputs, &reader)?;
+    let normal = create(&plain, inputs, &legacy())?;
     assert_eq!(&fs::read(&plain)?[..8], V2);
     let mut writer = Job::default();
     writer.options.deduplicate = true;
@@ -213,7 +219,7 @@ fn deep_mode_recovers_shifted_binary_data() -> Result<()> {
     let plain = root.join("plain.qfold");
     let deep = root.join("deep.qfold");
     let reader = Job::default();
-    let regular = create(&plain, &inputs, &reader)?;
+    let regular = create(&plain, &inputs, &legacy())?;
     let mut writer = Job::default();
     writer.options.deep_deduplicate = true;
     let saved = create(&deep, &inputs, &writer)?;

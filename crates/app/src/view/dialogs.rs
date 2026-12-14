@@ -323,18 +323,15 @@ impl App {
         ui.horizontal(|ui| {
             ui.strong("Archive format");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let enabled = self.protect
-                    || (!self.indexed && self.format.is_some_and(Format::supports_password));
+                let enabled = self.protect || self.format.is_some_and(Format::supports_password);
                 ui.add_enabled(
                     enabled,
                     Checkbox::new(&mut self.protect, "Protect with password"),
                 )
                 .on_hover_text("Set a password after you choose where to save the archive.")
-                .on_disabled_hover_text(if self.indexed {
-                    "Turn off indexed mode to enable password protection."
-                } else {
-                    "Select ZIP, 7Z or QuarkFold to enable password protection."
-                });
+                .on_disabled_hover_text(
+                    "Select ZIP, 7Z or QuarkFold to enable password protection.",
+                );
             });
         });
         let previous = (self.format, self.preset);
@@ -349,9 +346,10 @@ impl App {
         let indexed = self.indexed;
         let label = |f: Format| {
             let method = match f {
-                Format::Qf if indexed => "QuarkFold v5 · Indexed (experimental)",
+                Format::Qf if indexed => f.method(),
                 Format::Qf if deep => "QuarkFold v4 (experimental)",
                 Format::Qf if deduplicate => "QuarkFold v3 (experimental)",
+                Format::Qf => "QuarkFold v2 · Legacy (experimental)",
                 _ => f.method(),
             };
             format!(".{}    ·    {method}", f.ext())
@@ -367,7 +365,7 @@ impl App {
                 }
             });
         if self.format != Some(Format::Qf) {
-            self.indexed = false;
+            self.indexed = true;
         }
         if self.protect && !self.format.is_some_and(Format::supports_password) {
             ui.colored_label(
@@ -392,14 +390,8 @@ impl App {
                 ui.strong("Compression");
                 if self.format == Some(Format::Qf) {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_enabled(
-                            !self.protect,
-                            Checkbox::new(&mut self.indexed, "Indexed archive (v5)"),
-                        )
-                        .on_hover_text("Browse quickly and extract selected files or folders.")
-                        .on_disabled_hover_text(
-                            "Turn off password protection to create an indexed archive.",
-                        );
+                        ui.checkbox(&mut self.indexed, "Indexed archive (v5)")
+                            .on_hover_text("Turn off for the older v2–v4 formats.");
                     });
                 }
             });
@@ -448,7 +440,11 @@ impl App {
                 ui.label("Browse quickly and extract selected files or folders. QuarkFold detects duplicates automatically.");
                 ui.colored_label(
                     c.amber,
-                    "Requires a QuarkFold v5 reader. Passwords are unavailable.",
+                    if self.protect {
+                        "Encrypted v5 requires QuarkFold 0.2.1 or later."
+                    } else {
+                        "Requires QuarkFold 0.2.0 or later."
+                    },
                 );
                 return;
             }
@@ -504,6 +500,7 @@ fn deep_scan_needs_opt_in_and_fits_the_minimum_window() {
     let mut app = App::with_args(&ctx, std::iter::once(root.clone()));
     app.pending = vec![root];
     app.format = Some(Format::Qf);
+    app.indexed = false;
     assert!(!app.deduplicate && !app.deep_deduplicate);
     let viewport = Rect::from_min_size(Pos2::ZERO, vec2(830., 480.));
     let render = |app: &mut App| {

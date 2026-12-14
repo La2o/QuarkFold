@@ -39,9 +39,14 @@ impl Read for SevenInput<'_> {
 }
 
 pub fn list(path: &Path, job: &Job) -> Result<Vec<Entry>> {
+    Ok(list_with_index(path, job)?.0)
+}
+
+/// Return entries and selective extraction support from the same unlocked stream.
+pub fn list_with_index(path: &Path, job: &Job) -> Result<(Vec<Entry>, bool)> {
     let mut scan = Scan::new(job, None, true);
     scan.run(path)?;
-    Ok(scan.entries)
+    Ok((scan.entries, scan.indexed))
 }
 
 pub fn test(path: &Path, job: &Job) -> Result<Summary> {
@@ -117,6 +122,7 @@ struct Scan<'a> {
     stage: Option<&'a Path>,
     listing: bool,
     entries: Vec<Entry>,
+    indexed: bool,
     index: Index,
 }
 impl<'a> Scan<'a> {
@@ -126,6 +132,7 @@ impl<'a> Scan<'a> {
             stage,
             listing,
             entries: vec![],
+            indexed: false,
             index: Index::default(),
         }
     }
@@ -211,10 +218,7 @@ impl<'a> Scan<'a> {
         );
         let file = File::open(path)?;
         let packed = file.metadata()?.len();
-        let mut input = BufReader::with_capacity(128 << 10, file);
-        if format == Qf && io::BufRead::fill_buf(&mut input)?.starts_with(indexed::MAGIC) {
-            return self.v5(input.into_inner(), packed);
-        }
+        let input = BufReader::with_capacity(128 << 10, file);
         match format {
             Zip => {
                 let mut z = zip::ZipArchive::new(input)?;
@@ -324,7 +328,11 @@ impl<'a> Scan<'a> {
                         } else {
                             1
                         };
-                        let input = protection::reader(input, self.job)?;
+                        let mut input = BufReader::new(protection::reader(input, self.job)?);
+                        if io::BufRead::fill_buf(&mut input)?.starts_with(indexed::MAGIC) {
+                            self.indexed = true;
+                            return self.v5(input.into_inner(), packed);
+                        }
                         let decoder = qf::Decoder::with_threads(input, threads)?;
                         version = decoder.version();
                         Box::new(decoder)

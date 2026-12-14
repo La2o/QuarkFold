@@ -9,10 +9,10 @@ The version inside a `.qfold` file is separate from the app version. QuarkFold 0
 | Format | What changed | When the current app writes it |
 |---|---|---|
 | [v1](https://github.com/La2o/QuarkFold/tree/6bd4e9d) | Up to 256 KiB per block. Numeric prediction for structured rows, Zstandard or raw bytes, with checksums. | Read only |
-| [v2](https://github.com/La2o/QuarkFold/tree/f6b5d24) | Up to 2 MiB per block, parallel compression and reversible binary filters. | Default |
+| [v2](https://github.com/La2o/QuarkFold/tree/f6b5d24) | Up to 2 MiB per block, parallel compression and reversible binary filters. | Legacy mode without references |
 | [v3](#optional-v3-duplicate-records) | Store identical whole files once and restore each copy independently. | Whole-file matches used, no partial matches |
 | [v4](#optional-v4-partial-references) | Reuse unchanged sections even when edits move them within a file. | At least one partial match used |
-| [v5](#indexed-v5) | Compact payload, direct block access, automatic matching | Explicit indexed mode |
+| [v5](#indexed-v5) | Compact payload, direct block access, automatic matching | Default since 0.2.1 |
 
 For example, a synthetic 27,208,616-byte folder produced archives of 21,778,809 bytes (v1), 17,706,228 (v2), 9,213,364 (v3) and 5,130,163 (v4). The preview extracted all four and matched the file paths and SHA-256 hashes. This input deliberately combines repeated ZIPs, partially edited files and structured rows. Unrelated files may see no improvement.
 
@@ -20,11 +20,11 @@ For this illustration, the `revisions` folder contained the `duplicate_zips`, `s
 
 ## Password protection in 0.2.0
 
-Indexed v5 does not support passwords. A protected v2, v3 or v4 `.qfold` file is a binary [age v1](https://age-encryption.org/v1) envelope. Its plaintext is a complete, ordinary QFold stream. The envelope begins with `age-encryption.org/v1` followed by a newline. The QFold signature described below appears inside the encrypted data. This keeps the archive version, names, metadata, duplicate records and file contents together under authenticated encryption. The outer filename and approximate archive size remain visible.
+QuarkFold 0.2.1 adds password protection to v5. A protected v2, v3, v4 or v5 `.qfold` file is a binary [age v1](https://age-encryption.org/v1) envelope. Its plaintext is a complete, ordinary QFold stream. The envelope begins with `age-encryption.org/v1` followed by a newline. The QFold signature described below appears inside the encrypted data. This keeps the archive version, names, metadata, duplicate records and file contents together under authenticated encryption. The outer filename and approximate archive size remain visible.
 
 The writer uses one scrypt recipient with a work factor of 17 (N = 131,072, r = 8, p = 1). It streams compressed blocks directly to the [age encoder](https://docs.rs/age/0.13.0/age/struct.Encryptor.html). The reader accepts a binary scrypt envelope with at most a 4 KiB header including the nonce and caps the work factor at 17. It checks the authenticated stream through the final chunk before committing an extraction. A missing or incorrect password, damaged stream or failed checksum leaves the requested destination unpublished.
 
-The 0.1.0 reader cannot open encrypted files directly, even when their inner format is v2 or v3. Unencrypted files are unchanged. Keep the password separately. There is no recovery key.
+For v5, the reader seeks within the [age payload](https://age-encryption.org/v1) and authenticates the chunks it reads, including the encrypted directory and final chunk. Use **Test** to check the entire payload. Version 0.2.0 supports unencrypted v5 and encrypted v2–v4. The 0.1.0 reader cannot open encrypted files directly, even when their inner format is v2 or v3. Unencrypted files are unchanged. Keep the password separately. There is no recovery key.
 
 ## Indexed v5
 
@@ -51,7 +51,7 @@ The writer runs the v4 matching pass on files at least 64 KiB long. A bounded ba
 | Block | Kind (u8), original size (u32), encoded size (u32), CRC-32 (u32), encoded payload |
 | End | `ff`, total original byte count (u64), CRC-32 (u32), end of file |
 
-A v2, v3 or v4 block expands to 1–2,097,152 bytes. Its stored size must be positive and at most its original size. The reader also accepts v1 (last signature byte `01`), which allows only kinds 0–2 and at most 262,144 original bytes per block. The writer emits v2 unless duplicate references are enabled and at least one is needed.
+A v2, v3 or v4 block expands to 1–2,097,152 bytes. Its stored size must be positive and at most its original size. The reader also accepts v1 (last signature byte `01`), which allows only kinds 0–2 and at most 262,144 original bytes per block. The legacy writer emits v2 unless duplicate references are enabled and at least one is needed.
 
 | Kind | Payload |
 |---|---|

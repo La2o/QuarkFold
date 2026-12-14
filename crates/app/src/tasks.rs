@@ -101,9 +101,7 @@ impl Running {
                 Ok(match &task {
                     Task::Analyze(paths) => Done::Analyzed(engine::recommend(paths, &active)?),
                     Task::Open(path) => {
-                        let rows = engine::list(path, &active)?;
-                        let indexed = engine::Format::detect(path).ok() == Some(engine::Format::Qf)
-                            && engine::is_indexed(path);
+                        let (rows, indexed) = engine::list_with_index(path, &active)?;
                         Done::Open(path.clone(), rows, indexed)
                     }
                     Task::Create(paths, out) => {
@@ -151,7 +149,13 @@ impl Running {
                 Err(e)
                     if ((!active.has_password() && e.is::<engine::PasswordRequired>())
                         || (active.has_password() && e.is::<engine::PasswordRejected>()))
-                        && matches!(task, Task::Open(_) | Task::Test(_) | Task::Extract(..))
+                        && matches!(
+                            task,
+                            Task::Open(_)
+                                | Task::Test(_)
+                                | Task::Extract(..)
+                                | Task::ExtractSelected(..)
+                        )
                         && !active.cancelled.load(std::sync::atomic::Ordering::Relaxed) =>
                 {
                     Ok(Done::PasswordNeeded(task, active.has_password()))

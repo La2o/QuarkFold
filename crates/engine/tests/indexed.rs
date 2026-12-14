@@ -4,7 +4,7 @@ use std::fs;
 
 fn indexed() -> Job {
     let mut job = Job::default();
-    job.options.indexed = true;
+    job.options.qfold_mode = QfoldMode::Indexed;
     job
 }
 
@@ -130,14 +130,21 @@ fn directory_checks_and_limits_apply_even_when_skipping_payloads() -> Result<()>
 }
 
 #[test]
-fn indexed_mode_is_explicit_and_never_drops_a_password() -> Result<()> {
+fn indexed_by_default_with_legacy_opt_out_and_no_password_downgrade() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let src = dir.path().join("item");
     let path = dir.path().join("out.qfold");
     let legacy = dir.path().join("v2.qfold");
     fs::write(&src, b"sample")?;
     let inputs = [src];
-    create(&legacy, &inputs, &Job::default())?;
+    let mut writer = Job::default();
+    let default = dir.path().join("default.qfold");
+    create(&default, &inputs, &writer)?;
+    assert!(is_indexed(&default));
+    writer.options.qfold_mode = QfoldMode::Legacy;
+    create(&legacy, &inputs, &writer)?;
+    assert_eq!(fs::read(&legacy)?[7], 2);
+    test(&legacy, &Job::default())?;
     assert!(!is_indexed(&legacy));
     assert!(
         extract_selected(
@@ -151,8 +158,65 @@ fn indexed_mode_is_explicit_and_never_drops_a_password() -> Result<()> {
     let mut job = indexed();
     assert!(create(&dir.path().join("out.zip"), &inputs, &job).is_err());
     job.set_password("required".to_string())?;
-    assert!(create(&path, &inputs, &job).is_err());
-    assert!(!path.exists());
+    create(&path, &inputs, &job)?;
+    assert!(
+        list(&path, &Job::default())
+            .unwrap_err()
+            .is::<PasswordRequired>()
+    );
+    assert!(list_with_index(&path, &job)?.1);
+    Ok(())
+}
+
+#[test]
+fn encrypted_v5_authenticates_index_and_requested_data() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let data = noise((4 << 20) + 137);
+    let edited = [b"new prefix".as_slice(), &data].concat();
+    let files = ["base.bin", "copy.bin", "edited.bin"].map(|name| root.join(name));
+    fs::write(&files[0], &data)?;
+    fs::write(&files[1], &data)?;
+    fs::write(&files[2], &edited)?;
+    let archive = root.join("private.qfold");
+    let mut job = Job::default();
+    job.set_password("test password".into())?;
+    let summary = create(&archive, &files, &job)?;
+    assert!(summary.packed < 5 << 20);
+    let raw = fs::read(&archive)?;
+    assert!(raw.starts_with(b"age-encryption.org/v1\n"));
+    let (entries, indexed) = list_with_index(&archive, &job)?;
+    assert!(indexed && entries.len() == 3);
+    assert_eq!(test(&archive, &job)?, summary);
+    let names = ["edited.bin".to_owned(), "copy.bin".to_owned()];
+    let out = root.join("selected");
+    let mut wrong = Job::default();
+    wrong.set_password("wrong".into())?;
+    assert!(
+        extract_selected(&archive, &out, &names, &wrong)
+            .unwrap_err()
+            .is::<PasswordRejected>()
+    );
+    assert!(!out.exists());
+    let partial = extract_selected(&archive, &out, &names, &job)?;
+    assert_eq!(partial.count, 2);
+    assert!(!out.join("base.bin").exists());
+    assert_eq!(fs::read(out.join("edited.bin"))?, edited);
+    assert_eq!(fs::read(out.join("copy.bin"))?, data);
+    let full = root.join("full");
+    assert_eq!(extract(&archive, &full, &job)?, summary);
+    assert_eq!(fs::read(full.join("edited.bin"))?, edited);
+    let failed = root.join("failed");
+    let mut damaged = raw.clone();
+    damaged[1 << 20] ^= 1;
+    fs::write(&archive, damaged)?;
+    assert!(extract_selected(&archive, &failed, &names, &job).is_err());
+    assert!(!failed.exists());
+    assert!(test(&archive, &job).is_err());
+    fs::write(&archive, &raw[..raw.len() - 1])?;
+    assert!(list(&archive, &job).is_err());
+    assert!(extract(&archive, &failed, &job).is_err());
+    assert!(!failed.exists());
     Ok(())
 }
 
@@ -165,7 +229,7 @@ fn compare_keeps_a_real_v5_archive_when_it_wins() -> Result<()> {
     for i in 0..3 {
         fs::write(root.join(i.to_string()), &bytes)?;
     }
-    let (scores, winner) = compare_and_keep(&[root], &indexed())?;
+    let (scores, winner) = compare_and_keep(&[root], &Job::default())?;
     assert_eq!(scores.len(), 7);
     assert_eq!(winner.smallest(), Format::Qf);
     let saved = dir.path().join("winner.qfold");

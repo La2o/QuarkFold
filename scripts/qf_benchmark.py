@@ -21,8 +21,8 @@ def run(*cmd):
 def count_blocks(path):
     counts = [0, 0, 0, 0, 0]
     with path.open("rb") as f:
-        if f.read(8) not in (b"QFAR\r\n\x1a\x01", b"QFAR\r\n\x1a\x02"):
-            raise ValueError("Expected QF v1 or v2")
+        if f.read(8) not in (b"QFAR\r\n\x1a\x01", b"QFAR\r\n\x1a\x02", b"QFAR\r\n\x1a\x05"):
+            raise ValueError("Expected QF v1, v2 or v5")
         while (kind := f.read(1)) != b"\xff":
             counts[kind[0]] += 1
             header = f.read(12)

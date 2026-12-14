@@ -1,6 +1,6 @@
 use anyhow::{Context, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
-use quarkfold_engine::{self as engine, Format, Job, Preset};
+use quarkfold_engine::{self as engine, Format, Job, Preset, QfoldMode};
 use std::{path::PathBuf, sync::Arc, time::Instant};
 use zeroize::Zeroizing;
 
@@ -44,9 +44,12 @@ enum Action {
         /// Slower, uses more memory and requires a QuarkFold v4 reader.
         #[arg(long, conflicts_with = "auto")]
         deep_deduplicate: bool,
-        /// Create seekable QFold v5 with automatic matching and compact metadata.
-        #[arg(long, conflicts_with_all=["auto","password"])]
+        /// Request indexed QFold v5 explicitly (default for .qfold).
+        #[arg(long, conflicts_with_all=["auto","legacy","deduplicate","deep_deduplicate"])]
         indexed: bool,
+        /// Create a compatible QFold v2 archive for older readers.
+        #[arg(long, conflicts_with_all=["auto","deduplicate","deep_deduplicate"])]
+        legacy: bool,
         output: PathBuf,
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
@@ -62,7 +65,7 @@ enum Action {
         archive: PathBuf,
         destination: PathBuf,
         /// Restore a v5 entry by its full archive path. Repeat for more entries.
-        #[arg(long, conflicts_with = "password")]
+        #[arg(long)]
         select: Vec<String>,
     },
     /// Write a separate file of recovery records for an existing archive
@@ -81,9 +84,12 @@ enum Action {
         /// Also test 7Z, XZ and Bzip2. These can take much longer.
         #[arg(long)]
         extended: bool,
-        /// Compare indexed QFold v5 instead of QFold v2.
-        #[arg(long)]
+        /// Compare indexed QFold v5 (default).
+        #[arg(long, conflicts_with = "legacy")]
         indexed: bool,
+        /// Compare QFold v2 instead of v5.
+        #[arg(long)]
+        legacy: bool,
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
     },
@@ -172,11 +178,28 @@ fn main() -> anyhow::Result<()> {
     if let Some(n) = args.threads {
         job.options.threads = n as usize;
     }
-    if let Action::Create { indexed, .. } | Action::Bench { indexed, .. } = &args.action {
-        job.options.indexed = *indexed;
-    }
-    if let Action::Bench { extended, .. } = &args.action {
-        job.options.extended_benchmark = *extended;
+    match &args.action {
+        Action::Create {
+            legacy: true,
+            output,
+            ..
+        } => {
+            ensure!(
+                Format::detect(output)? == Format::Qf,
+                "--legacy requires a .qfold output."
+            );
+            job.options.qfold_mode = QfoldMode::Legacy;
+        }
+        Action::Create { indexed: true, .. } => job.options.qfold_mode = QfoldMode::Indexed,
+        Action::Bench {
+            extended, legacy, ..
+        } => {
+            job.options.extended_benchmark = *extended;
+            if *legacy {
+                job.options.qfold_mode = QfoldMode::Legacy;
+            }
+        }
+        _ => {}
     }
     if let Action::Create {
         deduplicate,
@@ -352,6 +375,32 @@ mod tests {
         ));
         assert!(Args::try_parse_from(["qf", "create", "--extended", "a.zip", "file"]).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn encrypted_indexed_commands_and_legacy_opt_out() {
+        for args in [
+            vec!["create", "--password", "--indexed", "a.qfold", "file"],
+            vec![
+                "extract",
+                "--password",
+                "a.qfold",
+                "out",
+                "--select",
+                "file",
+            ],
+            vec!["create", "--legacy", "a.qfold", "file"],
+            vec!["bench", "--legacy", "file"],
+        ] {
+            Args::try_parse_from(std::iter::once("qf").chain(args)).unwrap();
+        }
+        for flag in ["--indexed", "--deduplicate", "--deep-deduplicate", "--auto"] {
+            assert!(
+                Args::try_parse_from(["qf", "create", "--legacy", flag, "a.qfold", "file"])
+                    .is_err()
+            );
+        }
+        assert!(Args::try_parse_from(["qf", "bench", "--indexed", "--legacy", "file"]).is_err());
     }
 
     #[test]

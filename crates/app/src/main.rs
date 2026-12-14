@@ -10,7 +10,7 @@ mod updates;
 mod view;
 
 use eframe::egui::*;
-use quarkfold_engine::{Entry, Format, Job, Measurement, Preset, Recommendation};
+use quarkfold_engine::{Entry, Format, Job, Measurement, Preset, QfoldMode, Recommendation};
 use rfd::FileDialog;
 use std::{
     collections::BTreeSet,
@@ -145,8 +145,8 @@ impl App {
             running: None,
             pending: vec![],
             extract_prompt: None,
-            format: Some(Format::Zip),
-            indexed: false,
+            format: Some(Format::Qf),
+            indexed: true,
             deduplicate: false,
             deep_deduplicate: false,
             protect: false,
@@ -155,7 +155,7 @@ impl App {
             preset: Preset::Balanced,
             benchmark_inputs: vec![],
             extended: false,
-            benchmark_indexed: false,
+            benchmark_indexed: true,
             parts_dialog: false,
             recovery_tab: false,
             part_mib: 100,
@@ -217,8 +217,18 @@ impl App {
         job.options.extended_benchmark = self.extended && matches!(task, Task::Bench(_));
         let creating_qfold = self.format == Some(Format::Qf)
             && matches!(task, Task::Create(_, path) if Format::detect(path).ok() == Some(Format::Qf));
-        job.options.indexed = (self.indexed && creating_qfold)
-            || (self.benchmark_indexed && matches!(task, Task::Bench(_)));
+        let indexed = if creating_qfold {
+            Some(self.indexed)
+        } else if matches!(task, Task::Bench(_)) {
+            Some(self.benchmark_indexed)
+        } else {
+            None
+        };
+        job.options.qfold_mode = match indexed {
+            Some(true) => QfoldMode::Indexed,
+            Some(false) => QfoldMode::Legacy,
+            None => QfoldMode::Auto,
+        };
         job.options.deduplicate = self.deduplicate && !self.indexed && creating_qfold;
         job.options.deep_deduplicate = job.options.deduplicate && self.deep_deduplicate;
         job
@@ -230,11 +240,6 @@ impl App {
         let job = self.job_for(&task);
         self.destination = None;
         if self.protect {
-            if job.options.indexed {
-                self.error =
-                    Some("Turn off indexed mode to protect this archive with a password.".into());
-                return;
-            }
             if !matches!(&task, Task::Create(_, path)
                 if self.format.is_some_and(|f| f.supports_password() && Format::detect(path).ok() == Some(f)))
             {
@@ -491,6 +496,7 @@ fn main() -> eframe::Result<()> {
         "QuarkFold",
         eframe::NativeOptions {
             viewport: ViewportBuilder::default()
+                .with_title(concat!("QuarkFold ", env!("CARGO_PKG_VERSION")))
                 .with_icon(app_icon())
                 .with_inner_size([1050., 660.])
                 .with_min_inner_size([830., 480.])
