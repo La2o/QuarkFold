@@ -118,9 +118,16 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some(f) = p.format {
                 ui.label(
-                    RichText::new(format!(" .{} ", f.ext()))
-                        .color(c.blue)
-                        .background_color(c.pale),
+                    RichText::new(format!(
+                        " .{} ",
+                        if r.archive.as_deref().is_some_and(hybrid_path) {
+                            "q6lab"
+                        } else {
+                            f.ext()
+                        }
+                    ))
+                    .color(c.blue)
+                    .background_color(c.pale),
                 );
             }
         });
@@ -477,21 +484,41 @@ impl App {
         let label = |f: Format| {
             let method = match f {
                 Format::Qf if indexed => f.method(),
-                Format::Qf if deep => "QuarkFold v4 (experimental)",
-                Format::Qf if deduplicate => "QuarkFold v3 (experimental)",
-                Format::Qf => "QuarkFold v2 · Legacy (experimental)",
+                Format::Qf if deep => "QuarkFold v4",
+                Format::Qf if deduplicate => "QuarkFold v3",
+                Format::Qf => "QuarkFold v2 · Legacy",
                 _ => f.method(),
             };
             format!(".{}    ·    {method}", f.ext())
         };
+        let hybrid_label = ".q6lab    ·    QuarkFold v6 hybrid";
         ComboBox::from_id_salt("format")
             .width(ui.available_width() - 8.)
             .height(246.)
-            .selected_text(self.format.map(label).unwrap_or_else(|| auto.to_owned()))
+            .selected_text(if self.hybrid {
+                hybrid_label.to_owned()
+            } else {
+                self.format.map(label).unwrap_or_else(|| auto.to_owned())
+            })
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.format, None, auto);
                 for f in Format::ALL.into_iter().filter(|f| f.writable()) {
-                    ui.selectable_value(&mut self.format, Some(f), label(f));
+                    if f == Format::Qf && cfg!(feature = "hybrid-lab") {
+                        if ui
+                            .selectable_label(self.format == Some(f) && !self.hybrid, label(f))
+                            .clicked()
+                        {
+                            self.format = Some(f);
+                            self.hybrid = false;
+                        }
+                        if ui.selectable_label(self.hybrid, hybrid_label).clicked() {
+                            self.format = Some(f);
+                            self.hybrid = true;
+                            self.indexed = true;
+                        }
+                    } else {
+                        ui.selectable_value(&mut self.format, Some(f), label(f));
+                    }
                 }
             });
         if self.format != previous.0 {
@@ -499,6 +526,7 @@ impl App {
         }
         if self.format != Some(Format::Qf) {
             self.indexed = true;
+            self.hybrid = false;
         }
         if self.protect && !self.format.is_some_and(Format::supports_password) {
             ui.colored_label(
@@ -521,7 +549,7 @@ impl App {
         if self.format.is_none_or(Format::tunable) {
             ui.horizontal(|ui| {
                 ui.strong("Compression");
-                if self.format == Some(Format::Qf) {
+                if self.format == Some(Format::Qf) && !self.hybrid {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.checkbox(&mut self.indexed, "Indexed archive (v5)")
                             .on_hover_text("Turn off for the older v2–v4 formats.");
@@ -604,7 +632,9 @@ impl App {
                 });
                 ui.colored_label(
                     c.amber,
-                    if self.protect {
+                    if self.hybrid {
+                        "Requires a v6 hybrid build. Compare formats uses v5."
+                    } else if self.protect {
                         "Encrypted v5 requires QuarkFold 0.2.1 or later."
                     } else {
                         "Requires QuarkFold 0.2.0 or later."
@@ -648,7 +678,7 @@ impl App {
                     ),
                 );
             } else {
-                ui.colored_label(c.amber, "Experimental. The recipient needs QuarkFold v2.");
+                ui.colored_label(c.amber, "Recipients need a reader that supports QFold v2.");
             }
         } else {
             self.deduplicate = false;

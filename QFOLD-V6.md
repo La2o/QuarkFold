@@ -2,6 +2,55 @@
 
 [Verified measurements on Windows, Linux and macOS](benchmarks/3b886d9/PAIRED.md#windows-v6-lab) · [Findings](benchmarks/3b886d9/RESULTS.md#v6-lab)
 
+## Indexed hybrid
+
+The hybrid combines [v5 file matching and indexing](QFOLD.md) with a rolling window of recent data. The standard command line, desktop and Zarr builds keep their existing formats. Only the opt-in build can create and restore this indexed `.q6lab` variant. Use disposable test copies. The layout can change. [Comparison and raw measurements](benchmarks/hybrid/README.md).
+
+Build in a separate target directory to keep ordinary binaries intact. These PowerShell commands assume an existing input folder named `sample` and new output paths.
+
+```powershell
+cargo build --locked --release -p quarkfold --features quarkfold-engine/hybrid-lab --target-dir target/hybrid
+cargo build --locked --release -p quarkfold-desktop --features hybrid-lab --target-dir target/hybrid
+cargo test --locked --release --workspace --features quarkfold-desktop/hybrid-lab
+$hybrid = 'target/hybrid/release/quarkfold.exe'
+& $hybrid create sample.q6lab sample --threads 8 --memory-mib 256
+& $hybrid list sample.q6lab
+& $hybrid test sample.q6lab
+& $hybrid extract sample.q6lab restored
+& $hybrid create private.q6lab sample --password
+& $hybrid list private.q6lab --password
+# Replace sample/notes.txt with a listed file or directory. Repeat --select for more paths.
+& $hybrid extract private.q6lab chosen --password --select sample/notes.txt
+```
+
+On macOS or Linux, omit `.exe`. The build can still write standard v5 using `.qfold`. In the desktop hybrid build, choose **Add → .q6lab · QuarkFold v6 hybrid**. Enable password protection before choosing the destination. Open the archive, select files or folders, then choose **Extract selected**. The default format and the in-app comparison still use v5.
+
+Passwords use the same age envelope and scrypt settings as encrypted v5. File contents, file names and the index are encrypted together. The CLI prompts privately. The password step alone uses about 128 MiB, independent of the archive size and worker budget.
+
+For a selection, the reader seeks to the indexed ranges and walks backward through copy and dictionary references. It decodes the required sources first, verifies their checksums and writes only selected paths. A chain can span many frames. Unrelated data can remain unread, so run **Test** for a full integrity check. Legacy format switches are incompatible with hybrid creation.
+
+The hybrid reuses the indexed directory and its SHA-256 digest, frame lengths, decoded CRC-32 checks and final size and checksum. These checks detect damage. They do not authenticate a sender.
+
+### How it selects work
+
+- Start with v5 whole-file and common-section detection. For groups of distinct, similarly matched files with very diverse sampled bytes, the rolling window can replace the full second scan. This shortcut only applies to files of 2 to 12 MiB with at least 16 MiB total and all files shortlisted. Thorough mode retains the full v5 scan.
+- Balanced uses 3 MiB frames from 96 MiB of input and 4 MiB frames from 256 MiB. Smaller jobs and other presets use the v5 frame planner. Workers compress independently. A block can refer to any of the preceding eight frames, up to 32 MiB of history. The encoder samples four areas for byte diversity. Eligible frames use FastCDC with 4, 16 and 64 KiB minimum, target and maximum chunk sizes. Anchor hits are extended both ways by byte comparison. A reference must cover at least 4 KiB. A patch must cover at least 1/16 of its frame with references.
+- Patches store only unmatched data plus copy instructions. The largest match identifies a potential dictionary. For compressible residuals, try the last 64 KiB of that source only if an 8 KiB probe predicts over 10% improvement. Keep the shared result only if it is smaller.
+- For diverse blocks without enough matches, a fast compression pass checks for local repeats before choosing storage. Numeric rows can skip the general compression pass when prediction saves enough space. Four aligned slices test whether a 16-bit delta or a fixed-width shuffle is worth applying before ordinary compression. A separate probe looks for dense four-symbol runs. Text and binary probes adjust Zstandard match settings. These choices can miss better encodings.
+- Workers decode independent frames in parallel. Ordered reconstruction applies the references before checking each decoded checksum. Only marked frames remain available as sources. The working set also includes worker buffers, pending tasks, indexes and compression contexts. Total process memory can exceed the requested worker memory target.
+
+### Indexed stream layout
+
+Header `51 36 4c 41 42 0d 0a 02` distinguishes this variant from the single-stream lab below and v5. The hybrid uses v5 frame headers and the v5 directory trailer. The top bit of the kind byte marks a possible history source. The remaining bits give an ordinary v5 representation, a patch (5), compressed numeric rows (6), a four-symbol run (7) or normalized relative addresses (8). Compressed rows carry a little-endian 32-bit intermediate byte count followed by Zstandard data.
+
+A four-symbol run starts with four alphabet bytes, then the prefix length and decoded run length as little-endian 32-bit integers. Each packed byte holds four alphabet indices, low bits first. The run length must be a positive multiple of four. If a prefix or suffix exists, a single Zstandard frame stores those bytes concatenated in that order.
+
+Kind 8 stores Zstandard-compressed bytes with a reversible transform. Scan left to right for byte E8 or E9 with four following bytes. Interpret those four bytes as a signed little-endian displacement. For values from −2²⁷ through 2²⁷−1, add the zero-based frame position of the first displacement byte modulo 2²⁸ and map the result back into that same signed interval. For other values, leave the word unchanged. In both cases advance past the marker and all four following bytes to prevent overlapping operands. Decoding subtracts the position instead. The interval stays closed, so both scans take identical steps even on arbitrary non-code data. Verify the CRC on the original bytes.
+
+A patch begins with a little-endian 16-bit copy count. Each copy gives a one-byte frame distance followed by three little-endian 32-bit fields for output offset, source offset and length. Copies must be ordered, in bounds and disjoint. The remaining gaps determine the exact literal length. A one-byte mode before the literals selects raw (0), plain Zstandard (1) or a Zstandard dictionary at distance mode minus one. The decoder rejects unavailable history and inconsistent lengths.
+
+## Original single-stream lab
+
 This opt-in Rust example evaluates codec ideas for a future archive format. **Use the current QuarkFold release for backups.** The lab encodes a single byte stream with its own `Q6LAB` signature. The desktop app, ordinary CLI, Zarr plugin and published `.qfold` readers do not use this framing. Expect it to change or disappear. A lab stream has no file index, random access, encryption or recovery records.
 
 ## Run a controlled trial

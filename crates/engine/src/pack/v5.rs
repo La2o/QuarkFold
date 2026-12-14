@@ -8,14 +8,25 @@ use std::collections::HashMap;
 const INLINE: u64 = 64 << 10;
 const BATCH: usize = 64;
 
-pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job) -> Result<()> {
+pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, lab: bool) -> Result<()> {
     let total = job.total.load(Relaxed);
-    let (copies, recipes) = sections::indexed_plan(sources, job)?;
+    let (copies, recipes) = sections::indexed_plan(sources, job, lab)?;
     let mut dir = Builder::new(sources.len())?;
     job.done.store(0, Relaxed);
     job.total.store(total, Relaxed);
     job.phase("Archiving", sources.len());
     let threads = job.options.qfold_workers(false);
+    #[cfg(feature = "hybrid-lab")]
+    let threads = if lab
+        && total >= 96 << 20
+        && job.options.memory_mib != 0
+        && job.options.preset == Preset::Balanced
+    {
+        // Reserve room for the rolling history and two waves of larger frames.
+        threads.min((job.options.memory_mib.saturating_sub(32) / 24).max(1))
+    } else {
+        threads
+    };
     // Avoid a second, idle worker pool for archives of large files.
     let pool = sources
         .iter()
@@ -28,7 +39,8 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job) -> Resul
         .transpose()?;
     let mut seen = HashMap::new();
     let level = Qf.compression_level(job.options.preset).unwrap() as i32;
-    let frames = qf::encode(out, level, threads, total, 5, |stream| {
+    let version = if lab { 6 } else { 5 };
+    let frames = qf::encode(out, level, threads, total, version, |stream| {
         let mut buf = BufWriter::with_capacity(256 << 10, stream);
         for (batch_id, batch) in sources.chunks(BATCH).enumerate() {
             job.check()?;
@@ -92,10 +104,19 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job) -> Resul
                     Kind::Recipe(recipe.length)
                 } else {
                     let mut file = Tracked(File::open(&s.path)?, job);
-                    ensure!(
-                        io::copy(&mut file, &mut buf)? == size,
-                        "Source length changed"
-                    );
+                    #[cfg(feature = "hybrid-lab")]
+                    let direct = lab && size >= 8 << 20 && buf.buffer().is_empty();
+                    #[cfg(not(feature = "hybrid-lab"))]
+                    let direct = false;
+                    if direct {
+                        #[cfg(feature = "hybrid-lab")]
+                        buf.get_mut().ingest(&mut file, size)?;
+                    } else {
+                        ensure!(
+                            io::copy(&mut file, &mut buf)? == size,
+                            "Source length changed"
+                        );
+                    }
                     Kind::File
                 };
                 let mtime = filetime::FileTime::from_system_time(s.metadata.modified()?)

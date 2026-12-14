@@ -9,6 +9,12 @@ use std::{
 /// A slot travels with a block until it is written. Recycle its buffers and
 /// compression context only after ordered emission, even when jobs finish early.
 struct Slot {
+    #[cfg(feature = "hybrid-lab")]
+    hybrid: Option<super::hybrid::Task>,
+    #[cfg(feature = "hybrid-lab")]
+    retain: bool,
+    #[cfg(feature = "hybrid-lab")]
+    level: i32,
     raw: Vec<u8>,
     packed: Vec<u8>,
     encoder: zstd::bulk::Compressor<'static>,
@@ -28,6 +34,12 @@ impl Slot {
             encoder.set_parameter(zstd::zstd_safe::CParameter::MinMatch(6))?;
         }
         Ok(Self {
+            #[cfg(feature = "hybrid-lab")]
+            hybrid: None,
+            #[cfg(feature = "hybrid-lab")]
+            retain: false,
+            #[cfg(feature = "hybrid-lab")]
+            level,
             raw,
             packed: Vec::with_capacity(zstd::zstd_safe::compress_bound(size)),
             encoder,
@@ -45,6 +57,20 @@ impl Slot {
             self.packed
                 .reserve(zstd::zstd_safe::compress_bound(raw.len()));
         }
+        #[cfg(feature = "hybrid-lab")]
+        if let Some(task) = self.hybrid.take() {
+            if let Some(kind) = task.encode(raw, &mut self.encoder, &mut self.packed)? {
+                self.kind = kind;
+                return Ok(self);
+            }
+            if matches!(self.level, 3..=5)
+                && super::branch::encode(&mut self.raw, &mut self.packed)?
+            {
+                self.kind = super::hybrid::BRANCH;
+                return Ok(self);
+            }
+        }
+        let raw = &self.raw;
         self.encoder.compress_to_buffer(raw, &mut self.packed)?;
         self.kind = if self.packed.len() < raw.len() {
             ZSTD
@@ -93,13 +119,19 @@ impl Slot {
         } else {
             &self.packed
         };
-        out.write_all(&[self.kind])?;
+        let tag = self.kind;
+        #[cfg(feature = "hybrid-lab")]
+        let tag = if self.retain {
+            tag | super::hybrid::RETAIN
+        } else {
+            tag
+        };
+        out.write_all(&[tag])?;
         out.write_all(&(self.raw.len() as u32).to_le_bytes())?;
         out.write_all(&(payload.len() as u32).to_le_bytes())?;
         out.write_all(&self.crc.clone().finalize().to_le_bytes())?;
         out.write_all(payload)?;
         checksum.combine(&self.crc);
-        self.raw.clear();
         Ok(())
     }
 }
@@ -230,9 +262,23 @@ pub(crate) fn encode(
     threads: usize,
     bytes: u64,
     version: u8,
-    fill: impl FnOnce(&mut dyn Write) -> anyhow::Result<()>,
+    fill: impl FnOnce(&mut Encoder<'_>) -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<Frame>> {
     let plan = Plan::new(level, threads, bytes);
+    // Long balanced jobs have enough parallel waves to amortize larger frames.
+    #[cfg(feature = "hybrid-lab")]
+    let plan = if version == 6 && bytes >= 96 << 20 && level == 3 {
+        Plan {
+            size: if bytes >= 256 << 20 {
+                super::LARGE
+            } else {
+                3 << 20
+            },
+            ..plan
+        }
+    } else {
+        plan
+    };
     let workers = plan.workers;
     let pool = if workers > 1 {
         Some(
@@ -244,6 +290,8 @@ pub(crate) fn encode(
         None
     };
     out.write_all(match version {
+        #[cfg(feature = "hybrid-lab")]
+        6 => crate::indexed::LAB,
         5 => super::V5,
         4 => super::V4,
         3 => super::V3,
@@ -253,10 +301,18 @@ pub(crate) fn encode(
         out,
         plan,
         pool,
-        limit: workers * 2,
+        // Keep larger frames inside a smaller queue. Leave enough ready
+        // work to tolerate uneven frame costs and output stalls.
+        limit: if version == 6 && bytes >= 256 << 20 && level == 3 {
+            workers + workers.div_ceil(2)
+        } else {
+            workers * 2
+        },
         pending: VecDeque::new(),
         current: None,
-        frames: (version == 5).then(Vec::new),
+        #[cfg(feature = "hybrid-lab")]
+        history: (version == 6).then(super::hybrid::History::default),
+        frames: (version >= 5).then(Vec::new),
         checksum: crc32fast::Hasher::new(),
     };
     fill(&mut writer)?;
@@ -265,13 +321,15 @@ pub(crate) fn encode(
     Ok(writer.frames.unwrap_or_default())
 }
 
-struct Encoder<'a> {
+pub(crate) struct Encoder<'a> {
     out: &'a mut dyn Write,
     plan: Plan,
     pool: Option<rayon::ThreadPool>,
     limit: usize,
     pending: VecDeque<Receiver<io::Result<Slot>>>,
     current: Option<Slot>,
+    #[cfg(feature = "hybrid-lab")]
+    history: Option<super::hybrid::History>,
     frames: Option<Vec<Frame>>,
     checksum: crc32fast::Hasher,
 }
@@ -284,6 +342,16 @@ impl Encoder<'_> {
         if slot.raw.is_empty() {
             return Ok(());
         }
+        #[cfg(feature = "hybrid-lab")]
+        let slot = if let Some(history) = &mut self.history {
+            let mut slot = slot;
+            let task = history.prepare(&slot.raw, slot.level);
+            slot.retain = task.retain();
+            slot.hybrid = Some(task);
+            slot
+        } else {
+            slot
+        };
         if let Some(pool) = &self.pool {
             let (tx, rx) = mpsc::channel();
             pool.spawn_fifo(move || {
@@ -293,6 +361,7 @@ impl Encoder<'_> {
         } else {
             let mut done = slot.compress()?;
             self.emit(&mut done)?;
+            done.raw.clear();
             self.current = Some(done);
         }
         Ok(())
@@ -324,13 +393,13 @@ impl Encoder<'_> {
         }
         slot.emit(self.out, &mut self.checksum)
     }
-}
 
-impl Write for Encoder<'_> {
-    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+    fn buffer(&mut self) -> io::Result<&mut Vec<u8>> {
         if self.current.is_none() {
             self.current = Some(if self.pending.len() >= self.limit {
-                self.receive()?
+                let mut slot = self.receive()?;
+                slot.raw.clear();
+                slot
             } else {
                 Slot::new(
                     &self.plan,
@@ -339,10 +408,53 @@ impl Write for Encoder<'_> {
                 )?
             });
         }
-        let buf = &mut self.current.as_mut().unwrap().raw;
-        let n = data.len().min(self.plan.size - buf.len());
+        Ok(&mut self.current.as_mut().unwrap().raw)
+    }
+
+    // Large regular files can fill a worker slot directly. Keep the tail
+    // in the current frame so file boundaries do not change compression.
+    #[cfg(feature = "hybrid-lab")]
+    pub(crate) fn ingest(&mut self, mut file: impl io::Read, mut remaining: u64) -> io::Result<()> {
+        let size = self.plan.size;
+        while remaining != 0 {
+            // Recycled full slots already have initialized storage. Overwrite
+            // them in place instead of zeroing the entire frame before a read.
+            if remaining >= size as u64
+                && self.current.is_none()
+                && self.pending.len() >= self.limit
+            {
+                let mut slot = self.receive()?;
+                slot.raw.resize(size, 0);
+                file.read_exact(&mut slot.raw)?;
+                self.current = Some(slot);
+                self.submit()?;
+                remaining -= size as u64;
+                continue;
+            }
+            let raw = self.buffer()?;
+            let start = raw.len();
+            let n = remaining.min((size - start) as u64) as usize;
+            raw.resize(start + n, 0);
+            file.read_exact(&mut raw[start..])?;
+            remaining -= n as u64;
+            if raw.len() == size {
+                self.submit()?;
+            }
+        }
+        if file.read(&mut [0])? != 0 {
+            return Err(io::Error::other("Source length changed"));
+        }
+        Ok(())
+    }
+}
+
+impl Write for Encoder<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let size = self.plan.size;
+        let buf = self.buffer()?;
+        let n = data.len().min(size - buf.len());
         buf.extend_from_slice(&data[..n]);
-        if buf.len() == self.plan.size {
+        if buf.len() == size {
             self.submit()?;
         }
         Ok(n)
@@ -360,6 +472,44 @@ impl Write for Encoder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "hybrid-lab")]
+    #[test]
+    fn large_direct_reads_preserve_boundaries_and_reject_length_changes() -> anyhow::Result<()> {
+        let sample = vec![41; (24 << 20) + 33];
+        for total in [96 << 20, 256 << 20] {
+            let mut compressed = Vec::new();
+            let frames = encode(&mut compressed, 3, 2, total, 6, |writer| {
+                writer.write_all(b"head")?;
+                writer.ingest(sample.as_slice(), sample.len() as u64)?;
+                writer.write_all(b"tail")?;
+                Ok(())
+            })?;
+            assert_eq!(frames.len(), if total == 96 << 20 { 9 } else { 7 });
+            assert_eq!(
+                frames[0].raw,
+                if total == 96 << 20 { 3 << 20 } else { 4 << 20 }
+            );
+            let mut normal = Vec::new();
+            encode(&mut normal, 3, 2, total, 6, |writer| {
+                writer.write_all(b"head")?;
+                writer.write_all(&sample)?;
+                writer.write_all(b"tail")?;
+                Ok(())
+            })?;
+            assert_eq!(compressed, normal);
+        }
+        for declared in [1, 3] {
+            assert!(
+                encode(&mut Vec::new(), 3, 1, 2, 6, |writer| {
+                    writer.ingest(&b"ab"[..], declared)?;
+                    Ok(())
+                })
+                .is_err()
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn compact_files_keep_history_and_reserve_tar_space() {

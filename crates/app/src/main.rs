@@ -67,6 +67,13 @@ fn home() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
+fn hybrid_path(path: &Path) -> bool {
+    cfg!(feature = "hybrid-lab")
+        && path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("q6lab"))
+}
+
 fn extraction_name(name: &str, format: Format) -> String {
     let lower = name.to_ascii_lowercase();
     let suffix = format!(".{}", format.ext());
@@ -123,6 +130,7 @@ struct App {
     extract_prompt: Option<PathBuf>,
     format: Option<Format>,
     indexed: bool,
+    hybrid: bool,
     thorough: bool,
     memory_mib: usize,
     deduplicate: bool,
@@ -185,6 +193,7 @@ impl App {
             extract_prompt: None,
             format: Some(Format::Qf),
             indexed: true,
+            hybrid: false,
             thorough: false,
             memory_mib: 0,
             deduplicate: false,
@@ -254,6 +263,14 @@ impl App {
         self.recent.insert(0, path.to_owned());
         self.recent.truncate(6);
     }
+    fn output_ext(&self, format: Format) -> &'static str {
+        if cfg!(feature = "hybrid-lab") && self.hybrid && format == Format::Qf {
+            "q6lab"
+        } else {
+            format.ext()
+        }
+    }
+
     fn job_for(&self, task: &Task) -> Job {
         let mut job = Job::default();
         job.track_items();
@@ -552,7 +569,11 @@ fn main() -> eframe::Result<()> {
         "QuarkFold",
         eframe::NativeOptions {
             viewport: ViewportBuilder::default()
-                .with_title(concat!("QuarkFold ", env!("CARGO_PKG_VERSION")))
+                .with_title(if cfg!(feature = "hybrid-lab") {
+                    concat!("QuarkFold ", env!("CARGO_PKG_VERSION"), " · v6 hybrid")
+                } else {
+                    concat!("QuarkFold ", env!("CARGO_PKG_VERSION"))
+                })
                 .with_icon(app_icon())
                 .with_inner_size([1050., 660.])
                 .with_min_inner_size([830., 480.])

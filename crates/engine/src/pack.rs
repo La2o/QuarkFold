@@ -194,6 +194,16 @@ pub(super) fn create_mode(
         !indexed || (format == Qf && !legacy_matching),
         "Indexed mode requires .qfold without legacy deduplication flags"
     );
+    #[cfg(feature = "hybrid-lab")]
+    let lab = output
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("q6lab"));
+    #[cfg(not(feature = "hybrid-lab"))]
+    let lab = false;
+    ensure!(
+        !lab || (indexed && format == Qf),
+        "Use indexed mode for the hybrid lab"
+    );
     ensure!(format.writable(), ".{} is read-only", format.ext());
     ensure!(
         (1..=64).contains(&job.options.threads),
@@ -232,7 +242,7 @@ pub(super) fn create_mode(
             Qf => {
                 let write = |out: &mut dyn Write| {
                     if indexed {
-                        v5::write(out, &sources, job)
+                        v5::write(out, &sources, job, lab)
                     } else {
                         write_tar(out, &sources, format, job)
                     }
@@ -605,7 +615,7 @@ fn encode(
                 } else {
                     2
                 },
-                fill,
+                |stream| fill(stream),
             )?;
         }
         Zstd => {

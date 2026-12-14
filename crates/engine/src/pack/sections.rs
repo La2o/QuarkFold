@@ -152,14 +152,14 @@ fn scan_large(
 type Plan = (HashMap<usize, usize>, HashMap<usize, Recipe>);
 
 pub(super) fn plan(sources: &[Source], job: &Job) -> Result<Plan> {
-    plan_sections(sources, job, false)
+    plan_sections(sources, job, false, false)
 }
 
-pub(super) fn indexed_plan(sources: &[Source], job: &Job) -> Result<Plan> {
-    plan_sections(sources, job, !job.options.thorough)
+pub(super) fn indexed_plan(sources: &[Source], job: &Job, lab: bool) -> Result<Plan> {
+    plan_sections(sources, job, !job.options.thorough, lab)
 }
 
-fn plan_sections(sources: &[Source], job: &Job, sample: bool) -> Result<Plan> {
+fn plan_sections(sources: &[Source], job: &Job, sample: bool, lab: bool) -> Result<Plan> {
     let mut result = HashMap::<usize, Recipe>::new();
     let mut duplicates = HashMap::new();
     let mut first = HashMap::<(u64, [u8; 32]), usize>::new();
@@ -191,6 +191,34 @@ fn plan_sections(sources: &[Source], job: &Job, sample: bool) -> Result<Plan> {
         .build()?;
     if sample {
         sampling::shortlist(&mut candidates, job, &pool, index_limit)?;
+        // Adjacent, differently sized high-entropy revisions can share the
+        // rolling dictionary without reading every byte twice. Keep exact
+        // file references and the exhaustive matcher for the other cases.
+        #[cfg(feature = "hybrid-lab")]
+        if lab
+            && candidates.len() >= 2
+            && crate::qf::use_window(
+                sources
+                    .iter()
+                    .filter(|s| !s.entry.dir)
+                    .map(|s| s.entry.size),
+            )
+            && candidates.len() == sources.iter().filter(|s| !s.entry.dir).count()
+            && candidates.iter().all(|(_, s)| {
+                let mut probe = [0; 1024];
+                File::open(&s.path)
+                    .and_then(|mut file| {
+                        file.seek(SeekFrom::Start(s.entry.size / 2))?;
+                        file.read_exact(&mut probe)
+                    })
+                    .is_ok()
+                    && crate::qf::diverse(&probe)
+            })
+        {
+            return Ok((duplicates, result));
+        }
+        #[cfg(not(feature = "hybrid-lab"))]
+        let _ = lab;
         if candidates.len() < 2 {
             return Ok((duplicates, result));
         }

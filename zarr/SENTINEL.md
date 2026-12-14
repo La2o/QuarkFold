@@ -79,7 +79,7 @@ Blosc with bitshuffle produced the smallest exact float32 output by 34,790 bytes
 
 ## Reproduce the comparison
 
-The run used Windows x64 on an AMD Ryzen 7 9800X3D with CPython 3.12.10. We built the experimental plugin 0.1.0.dev1 against [QuarkFold 0.3.0](https://github.com/La2o/QuarkFold/tree/v0.3.0) in release mode using the locked Rust dependencies. From the repository root, use a fresh environment with [build tools](README.md#install-from-source) and run the following commands. The CSV files below go to the ignored build directory.
+The run used Windows x64 on an AMD Ryzen 7 9800X3D with CPython 3.12.10. We built the plugin 0.1.0.dev1 against [QuarkFold 0.3.0](https://github.com/La2o/QuarkFold/tree/v0.3.0) in release mode using the locked Rust dependencies. From the repository root, use a fresh environment with [build tools](README.md#install-from-source) and run the following commands. The CSV files below go to the ignored build directory.
 
 ```sh
 python -m pip install numpy==2.5.5 zarr==3.4.2 numcodecs==0.17.1 psutil==7.2.2 ./zarr

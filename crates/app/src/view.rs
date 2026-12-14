@@ -603,7 +603,15 @@ impl App {
                     let (icon, color, kind) = if e.dir {
                         (Icon::Folder, c.amber, "Folder".into())
                     } else if let Some(f) = archive {
-                        (Icon::Box, c.violet, f.ext().to_uppercase())
+                        (
+                            Icon::Box,
+                            c.violet,
+                            if hybrid_path(path) {
+                                "Q6LAB".to_owned()
+                            } else {
+                                f.ext().to_uppercase()
+                            },
+                        )
                     } else {
                         (
                             Icon::File,
@@ -769,13 +777,15 @@ impl App {
                             } else {
                                 "Archive".to_string()
                             };
+                            let ext = self.output_ext(format);
                             if let Some(mut out) = FileDialog::new()
                                 .set_directory(first.parent().unwrap_or(&self.folder))
-                                .set_file_name(format!("{base}.{}", format.ext()))
+                                .set_file_name(format!("{base}.{ext}"))
                                 .save_file()
                             {
-                                if Format::for_creation(&out).ok() != Some(format) {
-                                    out.as_mut_os_string().push(format!(".{}", format.ext()));
+                                if Format::for_creation(&out).ok() != Some(format)
+                                    || hybrid_path(&out) != (ext == "q6lab") {
+                                    out.as_mut_os_string().push(format!(".{ext}"));
                                 }
                                 let files = std::mem::take(&mut self.pending);
                                 self.start(ctx, Task::Create(files, out));
@@ -802,6 +812,7 @@ impl App {
             }
             if self.pending.is_empty() {
                 self.indexed = true;
+                self.hybrid = false;
                 self.deduplicate = false;
                 self.deep_deduplicate = false;
                 self.protect = false;
@@ -876,9 +887,9 @@ impl App {
                     ui.colored_label(
                         c.amber,
                         if self.benchmark_indexed {
-                            "Experimental format. Requires a QuarkFold v5 reader."
+                            "Requires a reader that supports QFold v5."
                         } else {
-                            "Experimental format. Requires a QuarkFold v2 reader."
+                            "Requires a reader that supports QFold v2."
                         },
                     );
                 }
@@ -904,7 +915,7 @@ impl App {
                             .set_file_name(format!("Archive.{}", chosen.ext()))
                             .save_file()
                     {
-                        if Format::for_creation(&out).ok() != Some(chosen) {
+                        if Format::for_creation(&out).ok() != Some(chosen) || hybrid_path(&out) {
                             out.as_mut_os_string().push(format!(".{}", chosen.ext()));
                         }
                         self.start(ctx, Task::Save(winner, out));

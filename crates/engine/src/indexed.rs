@@ -4,6 +4,16 @@ use io::{Seek, SeekFrom};
 use sha2::{Digest, Sha256};
 
 pub(crate) const MAGIC: &[u8; 8] = b"QFAR\r\n\x1a\x05";
+#[cfg(feature = "hybrid-lab")]
+pub(crate) const LAB: &[u8; 8] = b"Q6LAB\r\n\x02";
+
+pub(crate) fn signature(buf: &[u8]) -> bool {
+    #[cfg(feature = "hybrid-lab")]
+    if buf.starts_with(LAB) {
+        return true;
+    }
+    buf.starts_with(MAGIC)
+}
 const TRAILER: &[u8; 8] = b"QF5IDX\r\n";
 const FOOTER: u64 = 56;
 const LIMIT: usize = 128 << 20;
@@ -16,7 +26,7 @@ pub fn is_indexed(path: &Path) -> bool {
         && File::open(path)
             .and_then(|mut f| f.read_exact(&mut sig))
             .is_ok()
-        && &sig == MAGIC
+        && signature(&sig)
 }
 
 #[derive(Clone, Copy)]
@@ -42,6 +52,8 @@ pub(crate) struct Record {
 }
 
 pub(crate) struct Directory {
+    #[cfg(feature = "hybrid-lab")]
+    pub hybrid: bool,
     pub records: Vec<Record>,
     pub frames: Vec<Frame>,
     pub end: u64,
@@ -111,7 +123,7 @@ impl Directory {
         file.seek(SeekFrom::Start(0))?;
         let mut sig = [0; 8];
         file.read_exact(&mut sig)?;
-        ensure!(&sig == MAGIC, "Expected a QFold v5 archive");
+        ensure!(signature(&sig), "Expected an indexed QFold archive");
         let footer = file.seek(SeekFrom::End(-(FOOTER as i64)))?;
         let mut bytes = [0u8; FOOTER as usize];
         file.read_exact(&mut bytes)?;
@@ -124,7 +136,7 @@ impl Directory {
                 && (1..=LIMIT as u64).contains(&packed)
                 && (8..=LIMIT as u64).contains(&raw)
                 && footer >= packed + 21,
-            "Invalid QFold v5 trailer"
+            "Invalid indexed QFold trailer"
         );
         let end = footer - packed;
         file.seek(SeekFrom::Start(end))?;
@@ -192,6 +204,13 @@ impl Directory {
             n <= MAX_FRAMES && s.len() == n * 12,
             "Invalid QFold frame count"
         );
+        let max_frame = 2 << 20;
+        #[cfg(feature = "hybrid-lab")]
+        let max_frame = if &sig == LAB {
+            qf::LARGE as u32
+        } else {
+            max_frame
+        };
         let mut frames = Vec::with_capacity(n);
         let (mut decoded, mut encoded) = (0u64, 21u64);
         for _ in 0..n {
@@ -199,7 +218,7 @@ impl Directory {
             let packed = u32::from_le_bytes(take(&mut s)?);
             let crc = u32::from_le_bytes(take(&mut s)?);
             ensure!(
-                raw > 0 && raw <= 2 << 20 && packed > 0 && packed <= raw,
+                raw > 0 && raw <= max_frame && packed > 0 && packed <= raw,
                 "Invalid QFold frame"
             );
             frames.push(Frame { raw, packed, crc });
@@ -212,6 +231,8 @@ impl Directory {
         );
         file.seek(SeekFrom::Start(0))?;
         Ok(Self {
+            #[cfg(feature = "hybrid-lab")]
+            hybrid: &sig == LAB,
             records,
             frames,
             end,

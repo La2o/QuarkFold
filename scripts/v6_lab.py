@@ -1,4 +1,4 @@
-"""Compare experimental Q6LAB byte streams. This does not create .qfold archives."""
+"""Compare Q6LAB byte streams. This does not create .qfold archives."""
 import argparse
 import csv
 import hashlib
