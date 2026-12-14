@@ -64,7 +64,7 @@ Use `python3` if needed. Repeat the comparison on the same machine with the same
 
 ### Track archive regressions
 
-The [performance workflow](.github/workflows/performance.yml) builds the same pinned 0.3.0 source and the candidate on Linux and macOS. It alternates five settings on Calgary and five synthetic fixtures. Each configuration occupies each position once. Every extracted file must match. A first-pass compatibility check opens new archives with the release reader and old archives with the new reader. Compare medians within a single runner. A slowdown exceeding both 20% and 5 ms or growth exceeding both 1% and 4 KiB produces a warning for investigation. These are review thresholds, not statistical tests. The separate v6 lab tracks byte streams with an independent Zstandard control. Download the workflow CSV artifacts to see individual runs.
+The [performance workflow](.github/workflows/performance.yml) builds the same pinned 0.3.0 source and the candidate on Linux and macOS. It alternates five settings on Silesia and five synthetic fixtures. Each configuration occupies each position once. Every extracted file must match. A first-pass compatibility check opens new archives with the release reader and old archives with the new reader. Compare medians within a single runner. A slowdown exceeding both 20% and 5 ms or growth exceeding both 1% and 4 KiB produces a warning for investigation. These are review thresholds, not statistical tests. The separate v6 lab tracks byte streams with an independent Zstandard control. Download the workflow CSV artifacts to see individual runs.
 
 To reproduce on your machine use a stable 0.3.0 CLI and a current build. Supply any additional public folders after the two executable names.
 
