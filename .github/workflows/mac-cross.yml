@@ -1,0 +1,31 @@
+name: Apple silicon cross-build
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - name: Test on the Intel host
+        run: cargo test --workspace --locked --release
+      - name: Build and verify Apple silicon binaries
+        run: |
+          cargo build --workspace --locked --release --target aarch64-apple-darwin
+          mkdir bundle
+          cp target/aarch64-apple-darwin/release/{quarkfold,quarkfold-desktop} bundle/
+          cp LICENSE.md AUTHORS.md COMMERCIAL.md CLA.md CAB-NOTICES.txt RELINK.md bundle/
+          for tool in bundle/quarkfold bundle/quarkfold-desktop; do
+            lipo -verify_arch arm64 "$tool"
+            codesign --verify "$tool"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: QuarkFold-macos-latest
+          path: bundle/
+          if-no-files-found: error

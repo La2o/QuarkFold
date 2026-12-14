@@ -61,7 +61,7 @@ jobs:
           path: artifacts/explorer/QuarkFold-Explorer-x64.msix
       - name: Include licensing and credits beside portable executables
         shell: bash
-        run: cp LICENSE.md AUTHORS.md COMMERCIAL.md CLA.md target/release/
+        run: cp LICENSE.md AUTHORS.md COMMERCIAL.md CLA.md CAB-NOTICES.txt RELINK.md target/release/
       - uses: actions/upload-artifact@v7
         with:
           name: QuarkFold-${{ matrix.os }}
@@ -71,6 +71,8 @@ jobs:
             target/release/AUTHORS.md
             target/release/COMMERCIAL.md
             target/release/CLA.md
+            target/release/CAB-NOTICES.txt
+            target/release/RELINK.md
             target/release/quarkfold
             target/release/quarkfold.exe
             target/release/quarkfold-desktop

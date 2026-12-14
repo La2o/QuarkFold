@@ -29,7 +29,7 @@ Any use primarily intended for commercial advantage or compensation requires the
 
 ## Boundaries
 
-These terms cover original QuarkFold material, including the engine, CLI, desktop software, integration code and documentation. Third-party material remains under its own terms. You receive no trademark rights beyond identifying the project and giving credit. No patent license is expressly granted.
+These terms cover original QuarkFold material, including the engine, CLI, desktop software, integration code and documentation. Third-party material remains under its own terms. For builds linked with LGPL libraries, recipients may modify the work for their own use and reverse engineer it to debug such modifications, including rebuilding and relinking with modified libraries. These permissions take precedence over conflicting conditions above. See [CAB licensing and source](https://github.com/La2o/QuarkFold/blob/main/RELINK.md). You receive no trademark rights beyond identifying the project and giving credit. No patent license is expressly granted.
 
 Moral rights, including attribution and protection against prejudicial distortion, remain intact.
 
