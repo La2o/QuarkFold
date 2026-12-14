@@ -1,0 +1,41 @@
+param([Parameter(Mandatory)][string]$Version)
+$ErrorActionPreference='Stop'
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+$root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
+if (-not (Get-Command cl.exe -ErrorAction SilentlyContinue) -or $env:VSCMD_ARG_TGT_ARCH -ne 'x64') {
+    $vswhere = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (-not $vs) { throw 'Install the MSVC x64 build tools and Windows SDK' }
+    & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+}
+$out = Join-Path $root 'artifacts\explorer'
+New-Item -ItemType Directory -Force -Path $out | Out-Null
+Push-Location $out
+try {
+    $flags = @('/nologo','/W4','/WX','/EHsc','/std:c++17','/O2','/MT','/DUNICODE','/D_UNICODE','/guard:cf','/utf-8')
+    & cl.exe @flags /LD "$PSScriptRoot\command.cpp" /FeQuarkFoldExplorer.dll /link /guard:cf "/DEF:$PSScriptRoot\command.def" user32.lib runtimeobject.lib
+    if ($LASTEXITCODE) { throw 'Explorer command compilation failed' }
+    & cl.exe @flags "$PSScriptRoot\test.cpp" /Fetest.exe
+    if ($LASTEXITCODE) { throw 'Explorer test compilation failed' }
+    New-Item -ItemType Directory -Force -Path 'sample folder' | Out-Null
+    Set-Content -LiteralPath 'sample & text.txt' -Value 'fixture'
+    Set-Content -LiteralPath 'sample.qfold' -Value 'fixture'
+    & .\test.exe "$out\QuarkFoldExplorer.dll" "$out\sample & text.txt" "$out\sample folder" "$out\sample.qfold"
+    if ($LASTEXITCODE) { throw 'Explorer command test failed' }
+
+    # Keep application and COM code inside the MSIX rather than referencing
+    # a user-writable installation from a system-wide registration.
+    $stage = Join-Path $out ('package-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $stage | Out-Null
+    try {
+        Copy-Item -LiteralPath "$root\target\release\quarkfold-desktop.exe", "$root\assets\quarkfold.png", "$out\QuarkFoldExplorer.dll" -Destination $stage
+        (Get-Content "$PSScriptRoot\AppxManifest.xml" -Raw).Replace('@VERSION@', $Version) |
+            Set-Content "$stage\AppxManifest.xml" -Encoding utf8
+        & makeappx.exe pack /o /d $stage /p "$out\QuarkFold-Explorer-x64.msix"
+        if ($LASTEXITCODE) { throw 'Explorer identity package build failed' }
+    } finally {
+        if ((Split-Path (Resolve-Path $stage).Path -Parent) -eq $out) {
+            Remove-Item -LiteralPath $stage -Recurse -Force
+        }
+    }
+} finally { Pop-Location }

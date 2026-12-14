@@ -1,5 +1,32 @@
 use super::*;
 use anyhow::{Context as _, Result, ensure};
+use std::collections::HashSet;
+
+fn creation_input(path: PathBuf) -> Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    let name = path
+        .file_name()
+        .context("Choose an item below the drive root")?;
+    ensure!(name.to_str().is_some(), "Filename is not UTF-8");
+    let metadata = path
+        .symlink_metadata()
+        .with_context(|| format!("Cannot access {}", path.display()))?;
+    ensure!(
+        metadata.is_file() || metadata.is_dir(),
+        "Unsupported link or special file {}",
+        path.display()
+    );
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(
+            metadata.file_attributes() & 0x400 == 0,
+            "Unsupported reparse point {}",
+            path.display()
+        );
+    }
+    Ok(path)
+}
 
 impl App {
     pub(super) fn launch(
@@ -8,22 +35,45 @@ impl App {
         mut args: impl Iterator<Item = PathBuf>,
     ) -> Result<()> {
         let first = args.next().unwrap_or_else(home);
-        let create = first == Path::new("--create");
+        if first == Path::new("--create") {
+            // Validate the whole Explorer selection before changing the visible folder.
+            let paths = args.map(creation_input).collect::<Result<Vec<_>>>()?;
+            let parent = paths
+                .first()
+                .context("Choose a file or folder")?
+                .parent()
+                .context("Choose an item below the drive root")?;
+            self.browse(parent.to_owned());
+            if self.error.is_some() {
+                return Ok(());
+            }
+            // A search result can span folders. Highlight only rows in the first one.
+            let visible: HashSet<_> = paths
+                .iter()
+                .filter(|p| p.parent() == Some(parent))
+                .filter_map(|p| p.file_name()?.to_str())
+                .collect();
+            self.selected.extend(
+                self.rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, row)| visible.contains(row.name.as_str()).then_some(i)),
+            );
+            self.pending = paths;
+            return Ok(());
+        }
         let extract = first == Path::new("--extract");
-        let path = if create || extract {
-            args.next().context("Choose a file or folder")?
+        let path = if extract {
+            args.next().context("Choose an archive to extract.")?
         } else {
             first
         };
-        ensure!(
-            args.next().is_none(),
-            "Select one item in Explorer, or use Add in QuarkFold to select several."
-        );
+        ensure!(args.next().is_none(), "Choose one item to open or extract.");
         let path = std::path::absolute(path)?;
         let metadata = path
             .metadata()
             .with_context(|| format!("Cannot access {}", path.display()))?;
-        if !create && !extract && metadata.is_dir() {
+        if !extract && metadata.is_dir() {
             self.browse(path);
             return Ok(());
         }
@@ -45,9 +95,7 @@ impl App {
             self.selected.insert(i);
         }
         // Explorer verbs only prepare a dialog. A user action is required to write files.
-        if create {
-            self.pending.push(path);
-        } else if extract {
+        if extract {
             self.extract_prompt = Some(path);
         } else {
             self.start(ctx, Task::Open(path));
@@ -73,6 +121,58 @@ mod tests {
             assert_eq!(app.pending, [input]);
             assert!(app.running.is_none() && app.error.is_none());
         }
+    }
+
+    #[test]
+    fn create_keeps_the_full_selection_but_only_highlights_visible_inputs() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("صور العائلة (1)");
+        let file = dir.path().join("notes & résumé.txt");
+        let other = dir.path().join("other folder");
+        let elsewhere = other.join("報告 2026.txt");
+        fs::create_dir(&folder)?;
+        fs::create_dir(&other)?;
+        fs::write(&file, [])?;
+        fs::write(&elsewhere, [])?;
+        fs::write(dir.path().join("報告 2026.txt"), [])?;
+        let args = [
+            PathBuf::from("--create"),
+            file.clone(),
+            elsewhere.clone(),
+            folder.clone(),
+        ];
+        let app = App::with_args(&Context::default(), args.into_iter());
+        assert!(app.error.is_none() && app.running.is_none() && app.extract_prompt.is_none());
+        assert_eq!(app.folder, dir.path());
+        assert_eq!(app.pending, [file.clone(), elsewhere, folder.clone()]);
+        assert_eq!(app.inputs(), [folder, file]);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_batches_never_prepare_partial_actions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join("one.zip");
+        let second = dir.path().join("two.zip");
+        fs::write(&archive, [])?;
+        fs::write(&second, [])?;
+        for args in [
+            vec![PathBuf::from("--create")],
+            vec![
+                PathBuf::from("--create"),
+                archive.clone(),
+                dir.path().join("missing"),
+                second.clone(),
+            ],
+            vec![PathBuf::from("--extract"), archive.clone(), second.clone()],
+            vec![archive, second],
+        ] {
+            let app = App::with_args(&Context::default(), args.into_iter());
+            assert!(app.error.is_some());
+            assert!(app.selected.is_empty() && app.pending.is_empty());
+            assert!(app.running.is_none() && app.extract_prompt.is_none());
+        }
+        Ok(())
     }
 
     #[test]

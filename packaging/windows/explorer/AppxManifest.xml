@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap com desktop4 desktop5 rescap">
+  <Identity Name="La2o.QuarkFold.ExplorerPreview" ProcessorArchitecture="x64"
+    Publisher="CN=QuarkFold, OID.2.25.311729368913984317654407730594956997722=1" Version="@VERSION@.0" />
+  <Properties>
+    <DisplayName>QuarkFold Explorer Preview</DisplayName>
+    <PublisherDisplayName>QuarkFold contributors</PublisherDisplayName>
+    <Logo>quarkfold.png</Logo>
+  </Properties>
+  <Resources><Resource Language="en-us" /></Resources>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Applications>
+    <Application Id="QuarkFold" Executable="quarkfold-desktop.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="QuarkFold Explorer Preview" Description="QuarkFold archive actions for File Explorer"
+        AppListEntry="none" BackgroundColor="transparent" Square150x150Logo="quarkfold.png" Square44x44Logo="quarkfold.png" />
+      <Extensions>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="QuarkFold">
+              <com:Class Id="5669FD86-ADC2-4624-A470-74750924A21D" Path="QuarkFoldExplorer.dll" ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop5:ItemType Type="*">
+              <desktop5:Verb Id="QuarkFold" Clsid="5669FD86-ADC2-4624-A470-74750924A21D" />
+            </desktop5:ItemType>
+            <desktop5:ItemType Type="Directory">
+              <desktop5:Verb Id="QuarkFold" Clsid="5669FD86-ADC2-4624-A470-74750924A21D" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities><rescap:Capability Name="runFullTrust" /></Capabilities>
+</Package>

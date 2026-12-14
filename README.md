@@ -27,7 +27,7 @@
 
 ## Downloads
 
-| Platform | [Release 0.2.1](https://github.com/La2o/QuarkFold/releases/tag/v0.2.1) | Getting started |
+| Platform | [Release 0.2.2](https://github.com/La2o/QuarkFold/releases/tag/v0.2.2) | Getting started |
 |---|---|---|
 | **Windows** · x64 | [Installer](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64.zip) | Install for your account or unpack the ZIP and run `quarkfold-desktop.exe`. |
 | **macOS** · Apple silicon | [Download for arm64](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-macOS-arm64.tar.gz) | Extract and run `./quarkfold-desktop`. This build ships as an executable. |
@@ -38,6 +38,8 @@ Every package includes the [CLI](#command-line). No external archiver is require
 [SHA-256 checksums](https://github.com/La2o/QuarkFold/releases/latest/download/SHA256SUMS.txt) · [Third-party notices](https://github.com/La2o/QuarkFold/releases/latest/download/THIRD-PARTY-NOTICES.txt) · [All releases](https://github.com/La2o/QuarkFold/releases)
 
 > [!NOTE]
+> **New in 0.2.2** · Select files and folders together in Windows Explorer and open one Create archive dialog. An optional [Windows 11 menu preview](#install-on-windows) is available separately.
+>
 > **New in 0.2.1** · Create and Compare start with indexed QFold v5. Password protection now covers v5 filenames, contents and the index. Both sides need 0.2.1 or later for encrypted v5. The window title shows the installed version.
 >
 > **New in 0.2.0** · [Indexed QFold v5](#indexed-qfold-v5), [recovery records](#recovery-records), [solid 7Z](#solid-7z), [Split / Join](#split-and-join-files), ten-format comparisons, [password protection](#password-protection), [matching sections](#find-matching-sections) and a quiet [update check](#check-for-updates).
@@ -84,7 +86,9 @@ The parts are contiguous slices of an existing file. Encrypted archives stay enc
 
 ### Install on Windows
 
-Setup adds a Start menu shortcut and optional File Explorer actions. Your default apps stay unchanged. Right-click one file or folder, then choose **Create archive with QuarkFold…** or **Extract archive with QuarkFold…**. On Windows 11, look under **Show more options**.
+Setup adds a Start menu shortcut and optional File Explorer actions. Your default apps stay unchanged. Right-click one or more files and folders and choose **QuarkFold → Create archive**. For **Extract archive**, select one supported archive. On Windows 11, use **Show more options** or Shift + right-click. For selections too long for a Windows command line, select the items inside QuarkFold and use **Add**.
+
+**Optional Windows 11 x64 preview** · The [Explorer MSIX](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Explorer-x64.msix) adds the same actions to the modern menu, sometimes under **App extensions**. It includes its own desktop executable and must be updated or removed separately. This unsigned package is for testing. Verify the download against the release checksums and only install it if you trust the source. From an administrator PowerShell window in the download directory, run `Add-AppxPackage -Path .\QuarkFold-Explorer-x64.msix -AllowUnsigned`. To remove the preview, run `Get-AppxPackage -Name La2o.QuarkFold.ExplorerPreview | Remove-AppxPackage`.
 
 Run setup again to change the menu option. To uninstall, use **Settings → Apps → Installed apps**.
 
@@ -173,7 +177,7 @@ Detection uses the extension. TAR archives also accept `.tgz`, `.txz` and `.tbz2
 
 ## Experimental QuarkFold archives
 
-Choose **Add → .qfold** to try QFold. It compresses independent blocks in parallel. It can predict numbers in logs and CSV files, separate correlated binary fields before Zstandard compression or store bytes unchanged. Each block keeps the smallest representation tried.
+QFold v5 is the default for new QFold archives. The experimental label means the archive format may evolve. Keep a separate backup of important files. Choose **Add → .qfold** to use QFold. It compresses independent blocks in parallel. It can predict numbers in logs and CSV files, separate correlated binary fields before Zstandard compression or store bytes unchanged. Each block keeps the smallest representation tried.
 
 | Archive version | When QuarkFold uses it | Reader |
 |---|---|---|

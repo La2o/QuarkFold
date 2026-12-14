@@ -12,6 +12,7 @@ try {
     $version = ($metadata.packages | Where-Object name -eq 'quarkfold-desktop').version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric x.y.z version' }
     New-Item -ItemType Directory -Path artifacts -Force | Out-Null
+    & "$PSScriptRoot/explorer/build.ps1" -Version $version
     if (-not $MakeNSIS) {
         $MakeNSIS = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
         if (-not $MakeNSIS) {

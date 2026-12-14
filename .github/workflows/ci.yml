@@ -35,6 +35,12 @@ jobs:
           if-no-files-found: error
           path: artifacts/QuarkFold-*-Windows-x64-Setup.exe
       - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with:
+          name: QuarkFold-Explorer-x64
+          if-no-files-found: error
+          path: artifacts/explorer/QuarkFold-Explorer-x64.msix
+      - uses: actions/upload-artifact@v7
         with:
           name: QuarkFold-${{ matrix.os }}
           if-no-files-found: error

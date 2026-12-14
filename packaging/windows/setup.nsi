@@ -33,43 +33,36 @@ VIAddVersionKey "LegalCopyright" "QuarkFold contributors"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-; Keep all registry changes per-user and never change the default open verb.
-!macro Verb MODE TYPE ACTION LABEL FILTER
-  !define KEY "${SHELL}\${TYPE}\shell\QuarkFold.${ACTION}"
-  !if "${MODE}" == "install"
-    WriteRegStr HKCU "${KEY}" "" "${LABEL} with QuarkFold..."
-    WriteRegStr HKCU "${KEY}" "Icon" '"$INSTDIR\${APP}",0'
-    WriteRegStr HKCU "${KEY}" "MultiSelectModel" "Single"
-    !if "${FILTER}" != ""
-      WriteRegStr HKCU "${KEY}" "AppliesTo" 'System.FileName:~>"${FILTER}"'
-    !endif
-    WriteRegStr HKCU "${KEY}\command" "" '"$INSTDIR\${APP}" --${ACTION} "%1"'
-  !else
-    DeleteRegKey HKCU "${KEY}"
-    DeleteRegKey /ifempty HKCU "${SHELL}\${TYPE}\shell"
-    DeleteRegKey /ifempty HKCU "${SHELL}\${TYPE}"
-  !endif
-  !undef KEY
+; One Explorer selection becomes one operation. Remove only our old verbs.
+!define COMMAND_ID "{E95527F5-874E-424F-8206-DA86763E6888}"
+!define COM_KEY "Software\Classes\CLSID\${COMMAND_ID}"
+!define MENU_KEY "Software\Classes\AllFilesystemObjects\shell\QuarkFold.archive"
+!define DLL "QuarkFoldExplorer-${VERSION}.dll"
+!macro RemoveLegacyMenus
+  DeleteRegKey HKCU "Software\Classes\*\shell\QuarkFold.create"
+  DeleteRegKey HKCU "Software\Classes\Directory\shell\QuarkFold.create"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.zip\shell\QuarkFold.extract"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.7z\shell\QuarkFold.extract"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.rar\shell\QuarkFold.extract"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.qfold\shell\QuarkFold.extract"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.tar\shell\QuarkFold.extract"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.tgz\shell\QuarkFold.extract"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.txz\shell\QuarkFold.extract"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.tbz2\shell\QuarkFold.extract"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.zst\shell\QuarkFold.extract"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.gz\shell\QuarkFold.extract"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.bz2\shell\QuarkFold.extract"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.xz\shell\QuarkFold.extract"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.sz\shell\QuarkFold.extract"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.br\shell\QuarkFold.extract"
+  DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.lz4\shell\QuarkFold.extract"
 !macroend
 
-!macro ExplorerMenus MODE
-  !insertmacro Verb ${MODE} "*" create "Create archive" ""
-  !insertmacro Verb ${MODE} "Directory" create "Create archive" ""
-  !insertmacro Verb ${MODE} "SystemFileAssociations\.zip" extract "Extract archive" ""
-  !insertmacro Verb ${MODE} "SystemFileAssociations\.7z" extract "Extract archive" ""
-  !insertmacro Verb ${MODE} "SystemFileAssociations\.rar" extract "Extract archive" ""
-  !insertmacro Verb ${MODE} "SystemFileAssociations\.qfold" extract "Extract archive" ""
-  !insertmacro Verb ${MODE} "SystemFileAssociations\.tar" extract "Extract archive" ""
-  !insertmacro Verb ${MODE} "SystemFileAssociations\.tgz" extract "Extract archive" ""
-  !insertmacro Verb ${MODE} "SystemFileAssociations\.txz" extract "Extract archive" ""
-  !insertmacro Verb ${MODE} "SystemFileAssociations\.tbz2" extract "Extract archive" ""
-  !insertmacro Verb ${MODE} "SystemFileAssociations\.zst" extract "Extract archive" ".tar.zst"
-  !insertmacro Verb ${MODE} "SystemFileAssociations\.gz" extract "Extract archive" ".tar.gz"
-  !insertmacro Verb ${MODE} "SystemFileAssociations\.bz2" extract "Extract archive" ".tar.bz2"
-  !insertmacro Verb ${MODE} "SystemFileAssociations\.xz" extract "Extract archive" ".tar.xz"
-  !insertmacro Verb ${MODE} "SystemFileAssociations\.sz" extract "Extract archive" ".tar.sz"
-  !insertmacro Verb ${MODE} "SystemFileAssociations\.br" extract "Extract archive" ".tar.br"
-  !insertmacro Verb ${MODE} "SystemFileAssociations\.lz4" extract "Extract archive" ".tar.lz4"
+!macro RemoveMenu
+  !insertmacro RemoveLegacyMenus
+  DeleteRegKey HKCU "${MENU_KEY}"
+  DeleteRegKey HKCU "${COM_KEY}"
+  Delete "$INSTDIR\${DLL}"
 !macroend
 
 Section "QuarkFold desktop and command line" Program
@@ -95,14 +88,24 @@ Section "QuarkFold desktop and command line" Program
 SectionEnd
 
 Section "File Explorer right-click actions" Menus
-  !insertmacro ExplorerMenus install
+  !insertmacro RemoveLegacyMenus
+  SetOutPath "$INSTDIR"
+  SetOverwrite ifdiff
+  File /oname=${DLL} "..\..\artifacts\explorer\QuarkFoldExplorer.dll"
+  SetOverwrite on
+  WriteRegStr HKCU "${COM_KEY}\InprocServer32" "" "$INSTDIR\${DLL}"
+  WriteRegStr HKCU "${COM_KEY}\InprocServer32" "ThreadingModel" "Apartment"
+  WriteRegStr HKCU "${MENU_KEY}" "" "QuarkFold"
+  WriteRegStr HKCU "${MENU_KEY}" "Icon" '"$INSTDIR\${APP}",0'
+  WriteRegStr HKCU "${MENU_KEY}" "MultiSelectModel" "Player"
+  WriteRegStr HKCU "${MENU_KEY}" "ExplorerCommandHandler" "${COMMAND_ID}"
 SectionEnd
 
 Section -Finish
   ${If} ${SectionIsSelected} ${Menus}
     WriteRegDWORD HKCU "${ARP}" "ExplorerMenus" 1
   ${Else}
-    !insertmacro ExplorerMenus remove
+    !insertmacro RemoveMenu
     WriteRegDWORD HKCU "${ARP}" "ExplorerMenus" 0
   ${EndIf}
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
@@ -122,7 +125,7 @@ FunctionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
   !insertmacro MUI_DESCRIPTION_TEXT ${Program} "Install the app, command-line tool and Start menu shortcut for this account."
-  !insertmacro MUI_DESCRIPTION_TEXT ${Menus} "Create archives from a file or folder and extract supported archives. On Windows 11 use Show more options."
+  !insertmacro MUI_DESCRIPTION_TEXT ${Menus} "Create a single archive from multiple files and folders or extract a supported archive. Use Shift + right-click for the classic menu."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
@@ -139,7 +142,7 @@ Section "Uninstall"
   SetErrorLevel 1
   Abort
   removed:
-  !insertmacro ExplorerMenus remove
+  !insertmacro RemoveMenu
   Delete "$SMPROGRAMS\QuarkFold.lnk"
   Delete "$INSTDIR\Uninstall.exe"
   DeleteRegKey HKCU "${ARP}"
