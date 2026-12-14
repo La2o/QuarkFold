@@ -30,6 +30,10 @@ enum Action {
         /// Sample the inputs and append the chosen format's extension to OUTPUT
         #[arg(long)]
         auto: bool,
+        /// Store duplicate files once in .qfold. Checking identical files of 64 KiB or larger
+        /// takes extra time. Requires the latest QuarkFold v3 reader.
+        #[arg(long, conflicts_with = "auto")]
+        deduplicate: bool,
         output: PathBuf,
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
@@ -64,6 +68,20 @@ fn main() -> anyhow::Result<()> {
     if let Some(n) = args.threads {
         job.options.threads = n as usize;
     }
+    if let Action::Create {
+        deduplicate: true,
+        output,
+        ..
+    } = &args.action
+    {
+        anyhow::ensure!(
+            output
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("qfold")),
+            "--deduplicate requires an explicit .qfold output file."
+        );
+        job.options.deduplicate = true;
+    }
     let job = Arc::new(job);
     let cancel = job.clone();
     ctrlc::set_handler(move || cancel.cancel())?;
@@ -73,6 +91,7 @@ fn main() -> anyhow::Result<()> {
             auto,
             mut output,
             inputs,
+            ..
         } => {
             if auto {
                 anyhow::ensure!(

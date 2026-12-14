@@ -191,6 +191,7 @@ pub(crate) fn encode(
     level: i32,
     threads: usize,
     bytes: u64,
+    references: bool,
     fill: impl FnOnce(&mut dyn Write) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let plan = Plan::new(level, threads, bytes);
@@ -204,7 +205,7 @@ pub(crate) fn encode(
     } else {
         None
     };
-    out.write_all(MAGIC)?;
+    out.write_all(if references { super::V3 } else { MAGIC })?;
     let mut writer = Encoder {
         out,
         plan,

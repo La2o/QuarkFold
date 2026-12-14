@@ -1,4 +1,4 @@
-# QuarkFold v2 experimental file format
+# QuarkFold v2 and v3 experimental file format
 
 The `.qfold` extension identifies a QuarkFold archive. The uncompressed payload is one TAR stream. All fixed-width integers are little-endian and unsigned. The decoder rejects unknown versions. This is an experimental format and future revisions may differ.
 
@@ -6,11 +6,11 @@ The `.qfold` extension identifies a QuarkFold archive. The uncompressed payload 
 
 | Part | Layout |
 |---|---|
-| Signature | Eight bytes, hex `51 46 41 52 0d 0a 1a 02`. The last byte is the version. |
+| Signature | Eight bytes, hex `51 46 41 52 0d 0a 1a 02`. The last byte is the version, `02` for v2 or `03` for v3. |
 | Block | Kind (u8), original size (u32), encoded size (u32), CRC-32 (u32), encoded payload |
 | End | `ff`, total original byte count (u64), CRC-32 (u32), end of file |
 
-A v2 block expands to 1–2,097,152 bytes. Its stored size must be positive and at most its original size. The reader also accepts v1 (last signature byte `01`), which allows only kinds 0–2 and at most 262,144 original bytes per block. The writer always emits v2.
+A v2 or v3 block expands to 1–2,097,152 bytes. Its stored size must be positive and at most its original size. The reader also accepts v1 (last signature byte `01`), which allows only kinds 0–2 and at most 262,144 original bytes per block. The writer emits v2 unless duplicate references are enabled and at least one is needed.
 
 | Kind | Payload |
 |---|---|
@@ -21,6 +21,16 @@ A v2 block expands to 1–2,097,152 bytes. Its stored size must be positive and 
 | 4 | One stride byte, then a Zstandard frame of transposed data |
 
 Blocks are independent. For kinds 2–4 the Zstandard output length must equal the original block length. A decoder must check each reconstructed length and CRC before returning the block. The final CRC covers the concatenated original bytes, including TAR padding. Both CRCs use the IEEE CRC-32 implemented by `crc32fast`. They detect accidental changes and do not authenticate the sender.
+
+## Optional v3 duplicate records
+
+The v3 writer groups regular files of 65,536 bytes or more by length. Only groups containing at least two entries require a SHA-256 pass. At most four workers hash the candidates, and their results are processed in archive order. For equal lengths and digests, the first file is stored normally. Each subsequent copy uses its own name and modification time, TAR type `Q` (hex `51`), no link name, and exactly eight payload bytes.
+
+The payload is a little-endian u64 giving the zero-based logical TAR entry index of an earlier regular file. Directories and duplicate records occupy indices. TAR path extension headers consumed as metadata do not. A reference cannot point to a directory, another reference, an undersized file, itself or a later entry. TAR links remain unsupported. Plain TAR and v1/v2 archives reject duplicate records.
+
+The block and stream CRCs cover the physical TAR bytes including the records. The referenced file's original size counts in full toward the logical size and extraction limits for every copy. Test and list validate the index against already decoded originals. Extraction copies bytes from the earlier file in the private staging directory into a new file. It never creates a hard link or symlink.
+
+This design follows the whole-file approach studied by [Meyer and Bolosky in ACM Transactions on Storage](https://doi.org/10.1145/2078861.2078864). An alternative for partially matching files is [FastCDC by Xia et al. in IEEE Transactions on Parallel and Distributed Systems](https://doi.org/10.1109/TPDS.2020.2984632). The v3 writer only recognizes identical whole files.
 
 ## Reading blocks
 

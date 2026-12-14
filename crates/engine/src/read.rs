@@ -210,6 +210,7 @@ impl<'a> Scan<'a> {
                 }
             }
             f => {
+                let mut allow_refs = false;
                 let reader: Box<dyn Read> = match f {
                     Tar => Box::new(input),
                     Qf => {
@@ -218,7 +219,9 @@ impl<'a> Scan<'a> {
                         } else {
                             1
                         };
-                        Box::new(qf::Decoder::with_threads(input, threads)?)
+                        let decoder = qf::Decoder::with_threads(input, threads)?;
+                        allow_refs = decoder.is_v3();
+                        Box::new(decoder)
                     }
                     Zstd => Box::new(zstd::Decoder::with_buffer(input)?),
                     Lz4 => Box::new(lz4_flex::frame::FrameDecoder::new(input)),
@@ -229,22 +232,32 @@ impl<'a> Scan<'a> {
                     Snappy => Box::new(snap::read::FrameDecoder::new(input)),
                     _ => unreachable!(),
                 };
-                self.tar(reader)?;
+                self.tar(reader, allow_refs)?;
             }
         }
         Ok(self.index.summary(packed))
     }
 
-    fn tar(&mut self, reader: impl Read) -> Result<()> {
+    fn tar(&mut self, reader: impl Read, allow_refs: bool) -> Result<()> {
         let mut tar =
             tar::Archive::new(reader.take(self.job.options.max_bytes.saturating_add(1 << 30)));
-        for item in tar.entries()? {
+        // Keys are zero-based TAR positions, including directories and references.
+        // Only successfully visited regular files can become reference targets.
+        let mut originals = std::collections::HashMap::<usize, (u64, Option<Box<str>>)>::new();
+        for (position, item) in tar.entries()?.enumerate() {
             let mut item = item?;
             let kind = item.header().entry_type();
+            let reference = allow_refs && kind.as_byte() == b'Q';
             ensure!(
-                kind.is_file() || kind.is_dir(),
+                kind.is_file() || kind.is_dir() || reference,
                 "Links and special TAR entries are unsupported"
             );
+            if allow_refs {
+                ensure!(
+                    position < self.job.options.max_entries,
+                    "Too many TAR entries"
+                );
+            }
             let path = String::from_utf8(item.path_bytes().into_owned())?;
             let date = item
                 .header()
@@ -252,10 +265,45 @@ impl<'a> Scan<'a> {
                 .ok()
                 .and_then(|n| i64::try_from(n).ok())
                 .map(|n| FileTime::from_unix_time(n, 0));
-            self.visit(&path, item.size(), kind.is_dir(), date, |to| {
+            let size = item.size();
+            if reference {
+                ensure!(
+                    size == 8 && item.header().size()? == 8 && item.link_name_bytes().is_none(),
+                    "Invalid QFold reference record"
+                );
+                let mut bytes = [0; 8];
+                item.read_exact(&mut bytes)?;
+                let index = usize::try_from(u64::from_le_bytes(bytes))?;
+                let (logical, name) = originals
+                    .get(&index)
+                    .context("Invalid QFold reference target")?;
+                let stage = self.stage;
+                self.visit(&path, *logical, false, date, |to| {
+                    if let Some(base) = stage {
+                        let source = base.join(name.as_deref().context("Missing QFold source")?);
+                        let meta = source.symlink_metadata()?;
+                        ensure!(
+                            meta.is_file() && meta.len() == *logical,
+                            "Invalid staged QFold source"
+                        );
+                        io::copy(&mut File::open(source)?, to)?;
+                    } else {
+                        // Testing already checked the original's bytes and the reference CRC.
+                        to.job.done.fetch_add(*logical, Relaxed);
+                        to.remaining = 0;
+                    }
+                    Ok(())
+                })?;
+                continue;
+            }
+            self.visit(&path, size, kind.is_dir(), date, |to| {
                 io::copy(&mut item, to)?;
                 Ok(())
             })?;
+            if allow_refs && kind.is_file() && size >= 64 << 10 {
+                let clean = self.stage.map(|_| Box::from(path.trim_start_matches("./")));
+                originals.insert(position, (size, clean));
+            }
         }
         // The TAR reader stops at the first zero block. Require the second and drain codec checksums.
         let mut tail = tar.into_inner();

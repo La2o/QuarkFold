@@ -2536,6 +2536,7 @@ dependencies = [
  "rar-reader",
  "rayon",
  "sevenz-rust2",
+ "sha2",
  "snap",
  "tar",
  "tempfile",

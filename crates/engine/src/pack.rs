@@ -5,6 +5,7 @@ use std::time::SystemTime;
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 mod auto;
+mod dedup;
 pub use auto::{Recommendation, recommend};
 
 struct Source {
@@ -102,6 +103,10 @@ fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<
 
 pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
     let format = Format::detect(output)?;
+    ensure!(
+        !job.options.deduplicate || format == Qf,
+        "Deduplication requires a .qfold archive"
+    );
     ensure!(format != Rar, "RAR is read-only");
     ensure!(
         (1..=64).contains(&job.options.threads),
@@ -338,6 +343,19 @@ fn write_zip(out: impl Write + Seek, sources: &[Source], job: &Job) -> Result<()
 }
 
 fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job) -> Result<()> {
+    let logical = job.total.load(Relaxed);
+    let mut options = job.options;
+    let refs = if format == Qf && options.deduplicate {
+        let refs = dedup::references(sources, job)?;
+        job.done.store(0, Relaxed);
+        job.total.store(logical, Relaxed);
+        job.phase("Archiving", sources.len());
+        refs
+    } else {
+        Default::default()
+    };
+    options.deduplicate = !refs.is_empty();
+    let physical = logical - refs.keys().map(|&i| sources[i].entry.size - 8).sum::<u64>();
     let fill = |writer: &mut dyn Write| -> Result<()> {
         let mut buf = BufWriter::with_capacity(128 << 10, writer);
         let mut tar = tar::Builder::new(&mut buf);
@@ -347,7 +365,13 @@ fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job)
             let mut h = tar::Header::new_gnu();
             h.set_metadata(&s.path.metadata()?);
             h.set_size(s.entry.size);
-            if s.entry.dir {
+            if let Some(&original) = refs.get(&i) {
+                h.set_entry_type(tar::EntryType::new(b'Q'));
+                h.set_size(8);
+                let payload = (original as u64).to_le_bytes();
+                tar.append_data(&mut h, &s.entry.name, payload.as_slice())?;
+                job.done.fetch_add(s.entry.size, Relaxed);
+            } else if s.entry.dir {
                 tar.append_data(&mut h, &s.entry.name, io::empty())?;
             } else {
                 let f = Tracked(File::open(&s.path)?, job);
@@ -362,7 +386,7 @@ fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job)
         tar.into_inner()?.flush()?;
         Ok(())
     };
-    encode(out, format, job.options, job.total.load(Relaxed), fill)
+    encode(out, format, options, physical, fill)
 }
 
 // Trials and real archives use identical encoders and levels.
@@ -376,7 +400,14 @@ fn encode(
     let p = options.preset;
     match format {
         Tar => fill(out)?,
-        Qf => qf::encode(out, p.level(1, 3, 12) as i32, options.threads, bytes, fill)?,
+        Qf => qf::encode(
+            out,
+            p.level(1, 3, 12) as i32,
+            options.threads,
+            bytes,
+            options.deduplicate,
+            fill,
+        )?,
         Zstd => {
             let mut encoder = zstd::Encoder::new(out, p.level(1, 3, 12) as i32)?;
             encoder.include_checksum(true)?;

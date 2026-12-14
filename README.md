@@ -125,13 +125,24 @@ quarkfold test readings.qfold
 quarkfold extract readings.qfold restored
 ```
 
-New archives use v2. This build reads both v1 and v2 archives, including early `.qf` files with a recognized signature. Older builds cannot open v2. Auto never selects this experimental format. Keep your original files. See the [format specification](QFOLD.md) and [benchmark results](BENCHMARKS.md).
+The default writer uses v2. This build reads v1, v2 and v3 archives, including early .qf files with a recognized signature. Auto never selects this experimental format. Keep your original files. See the [format specification](QFOLD.md) and [benchmark results](BENCHMARKS.md).
+
+### Store duplicate files once
+
+For folders containing repeated assets, select **Add → .qfold → Store duplicate files once**. The writer checks files of at least 64 KiB that share a size, then uses SHA-256 to identify copies regardless of filename. The extra reads can cost time on slower storage. Each copy extracts as an independent file. Editing one leaves the others unchanged.
+
+```sh
+quarkfold create projects.qfold folder-one folder-two --deduplicate
+quarkfold test projects.qfold
+```
+
+The writer uses v3 only when it stores a reference. A recipient needs a v3-capable build for those archives. Leave the box unchecked for v2 compatibility. **Compare formats** and the published comparison tables use standard v2. Deduplication does not re-encode video or modify original files.
 
 ## Formats
 
 | Extension | Method | Operations |
 |---|---|---|
-| .qfold | QuarkFold v2 (experimental) | Create, list, test, extract |
+| .qfold | QuarkFold v2 / v3 (experimental) | Create, list, test, extract |
 | .zip | Deflate or Store, chosen per file | Create, list, test, extract |
 | .7z | LZMA2 | Create, list, test, extract |
 | .tar.zst | Zstandard | Create, list, test, extract |

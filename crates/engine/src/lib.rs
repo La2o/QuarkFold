@@ -114,6 +114,7 @@ impl Preset {
 
 #[derive(Clone, Copy)]
 pub struct Options {
+    pub deduplicate: bool,
     pub preset: Preset,
     pub threads: usize,
     pub max_bytes: u64,
@@ -122,6 +123,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            deduplicate: false,
             preset: Preset::Balanced,
             threads: std::thread::available_parallelism().map_or(1, |n| n.get().min(8)),
             max_bytes: 256 << 30,

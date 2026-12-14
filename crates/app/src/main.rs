@@ -84,6 +84,7 @@ struct App {
     pending: Vec<PathBuf>,
     extract_prompt: Option<PathBuf>,
     format: Option<Format>,
+    deduplicate: bool,
     recommendation: Option<Recommendation>,
     preset: Preset,
     results: Vec<Measurement>,
@@ -122,6 +123,7 @@ impl App {
             pending: vec![],
             extract_prompt: None,
             format: Some(Format::Zip),
+            deduplicate: false,
             recommendation: None,
             preset: Preset::Balanced,
             results: vec![],
@@ -179,6 +181,9 @@ impl App {
         let mut job = Job::default();
         job.track_items();
         job.options.preset = self.preset;
+        job.options.deduplicate = self.deduplicate
+            && self.format == Some(Format::Qf)
+            && matches!(&task, Task::Create(_, path) if Format::detect(path).ok() == Some(Format::Qf));
         self.destination = None;
         self.running = Some(Running::start(ctx, task, job));
     }

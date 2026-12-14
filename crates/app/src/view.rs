@@ -636,7 +636,15 @@ impl App {
                 ui.label("Archive format");
                 let previous = (self.format, self.preset);
                 let auto = "QuarkFold Auto";
-                let label = |f: Format| format!(".{}    ·    {}", f.ext(), f.method());
+                let deduplicate = self.deduplicate;
+                let label = |f: Format| {
+                    let method = if f == Format::Qf && deduplicate {
+                        "QuarkFold v3 (experimental)"
+                    } else {
+                        f.method()
+                    };
+                    format!(".{}    ·    {method}", f.ext())
+                };
                 ComboBox::from_id_salt("format")
                     .width(400.)
                     .selected_text(self.format.map(label).unwrap_or_else(|| auto.to_owned()))
@@ -689,7 +697,17 @@ impl App {
                     }
                 }
                 if self.format == Some(Format::Qf) {
-                    ui.colored_label(c.amber, "Experimental. The recipient needs QuarkFold v2.");
+                    ui.add_space(8.);
+                    ui.checkbox(&mut self.deduplicate, "Store duplicate files once");
+                    ui.small("Checking for identical files of 64 KiB or larger takes extra time.");
+                    if self.deduplicate {
+                        ui.colored_label(c.amber, "Requires the latest QuarkFold v3 reader.");
+                        ui.small("Compare formats still tests standard v2 without this option.");
+                    } else {
+                        ui.colored_label(c.amber, "Experimental. The recipient needs QuarkFold v2.");
+                    }
+                } else {
+                    self.deduplicate = false;
                 }
                 ui.add_space(18.);
                 ui.horizontal(|ui| {
@@ -729,6 +747,9 @@ impl App {
             });
             if response.should_close() {
                 self.pending.clear();
+            }
+            if self.pending.is_empty() {
+                self.deduplicate = false;
             }
         } else if let Some(winner) = self.winner.clone() {
             let response = Modal::new("bench".into()).show(ctx, |ui| {

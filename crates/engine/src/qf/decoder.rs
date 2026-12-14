@@ -83,6 +83,7 @@ impl Block {
 pub(crate) struct Decoder<R> {
     input: R,
     legacy: bool,
+    v3: bool,
     pool: Option<rayon::ThreadPool>,
     pending: VecDeque<Receiver<io::Result<Block>>>,
     current: Option<Block>,
@@ -93,6 +94,9 @@ pub(crate) struct Decoder<R> {
 }
 
 impl<R: Read> Decoder<R> {
+    pub(crate) fn is_v3(&self) -> bool {
+        self.v3
+    }
     #[cfg(test)]
     pub(crate) fn new(input: R) -> io::Result<Self> {
         Self::with_threads(input, 1)
@@ -100,7 +104,7 @@ impl<R: Read> Decoder<R> {
 
     pub(crate) fn with_threads(mut input: R, threads: usize) -> io::Result<Self> {
         let magic = take::<8>(&mut input)?;
-        if &magic != MAGIC && &magic != V1 {
+        if &magic != MAGIC && &magic != V1 && &magic != V3 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Unrecognized QuarkFold signature or unsupported version",
@@ -119,6 +123,7 @@ impl<R: Read> Decoder<R> {
         Ok(Self {
             input,
             legacy: &magic == V1,
+            v3: &magic == V3,
             pool,
             pending: VecDeque::new(),
             current: None,
