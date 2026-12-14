@@ -17,6 +17,7 @@ $hybrid = 'target/hybrid/release/quarkfold.exe'
 & $hybrid list sample.q6lab
 & $hybrid test sample.q6lab
 & $hybrid extract sample.q6lab restored
+& $hybrid create compact.q6lab sample --preset small --threads 8 --memory-mib 256
 & $hybrid create private.q6lab sample --password
 & $hybrid list private.q6lab --password
 # Replace sample/notes.txt with a listed file or directory. Repeat --select for more paths.
@@ -31,21 +32,31 @@ For a selection, the reader seeks to the indexed ranges and walks backward throu
 
 The hybrid reuses the indexed directory and its SHA-256 digest, frame lengths, decoded CRC-32 checks and final size and checksum. These checks detect damage. They do not authenticate a sender.
 
+### Choosing a preset
+
+**Balanced** keeps the existing v6 byte format. The reader writes slices of a verified frame straight to each destination and limits queued decoded data to about 24 MiB. History, compressed input, indexes, output buffering and codec memory are additional. The writer queues fewer large frames. [See the paired extraction and memory measurements](benchmarks/v6-tuning/TABLES.md).
+
+**Small** favors archive size over speed. Choose **Small** in the hybrid desktop build or pass --preset small to the CLI. This build still reads the earlier v6 archives. Small can use new frame types that earlier builds cannot decode. Use the same or a newer compatible reader. Passwords and selected extraction work in both presets.
+
+Small keeps v5 file and section matching. It starts and ends a frame at files of at least 64 KiB, so unrelated larger files can use different codecs and selected reads need less surrounding data. Smaller files can share a frame. The maximum frame size is 4 MiB, reduced to 2 MiB when restricted to one encoding thread. Small skips rolling-window patches. Each worker tries LZMA, then PPMd for inputs of at least 4 KiB, and a reversible transform before LZMA when a probe suggests one. It keeps the shortest candidate or stores raw bytes. Uniformly high-entropy samples get a quick compression check first. A single archive can use several of these methods. Auto targets a 256 MiB worker budget for Small and limits parallel model allocations.
+
 ### How it selects work
 
 - Start with v5 whole-file and common-section detection. For groups of distinct, similarly matched files with very diverse sampled bytes, the rolling window can replace the full second scan. This shortcut only applies to files of 2 to 12 MiB with at least 16 MiB total and all files shortlisted. Thorough mode retains the full v5 scan.
-- Balanced uses 3 MiB frames from 96 MiB of input and 4 MiB frames from 256 MiB. Smaller jobs and other presets use the v5 frame planner. Workers compress independently. A block can refer to any of the preceding eight frames, up to 32 MiB of history. The encoder samples four areas for byte diversity. Eligible frames use FastCDC with 4, 16 and 64 KiB minimum, target and maximum chunk sizes. Anchor hits are extended both ways by byte comparison. A reference must cover at least 4 KiB. A patch must cover at least 1/16 of its frame with references.
+- Balanced uses 3 MiB frames from 96 MiB of input and 4 MiB frames from 256 MiB. Smaller Balanced jobs and Fast use the v5 frame planner. Workers compress independently. A block can refer to any of the preceding eight frames, up to 32 MiB of history. The encoder samples four areas for byte diversity. Eligible frames use FastCDC with 4, 16 and 64 KiB minimum, target and maximum chunk sizes. Anchor hits are extended both ways by byte comparison. A reference must cover at least 4 KiB. A patch must cover at least 1/16 of its frame with references.
 - Patches store only unmatched data plus copy instructions. The largest match identifies a potential dictionary. For compressible residuals, try the last 64 KiB of that source only if an 8 KiB probe predicts over 10% improvement. Keep the shared result only if it is smaller.
 - For diverse blocks without enough matches, a fast compression pass checks for local repeats before choosing storage. Numeric rows can skip the general compression pass when prediction saves enough space. Four aligned slices test whether a 16-bit delta or a fixed-width shuffle is worth applying before ordinary compression. A separate probe looks for dense four-symbol runs. Text and binary probes adjust Zstandard match settings. These choices can miss better encodings.
 - Workers decode independent frames in parallel. Ordered reconstruction applies the references before checking each decoded checksum. Only marked frames remain available as sources. The working set also includes worker buffers, pending tasks, indexes and compression contexts. Total process memory can exceed the requested worker memory target.
 
 ### Indexed stream layout
 
-Header `51 36 4c 41 42 0d 0a 02` distinguishes this variant from the single-stream lab below and v5. The hybrid uses v5 frame headers and the v5 directory trailer. The top bit of the kind byte marks a possible history source. The remaining bits give an ordinary v5 representation, a patch (5), compressed numeric rows (6), a four-symbol run (7) or normalized relative addresses (8). Compressed rows carry a little-endian 32-bit intermediate byte count followed by Zstandard data.
+Header `51 36 4c 41 42 0d 0a 02` distinguishes this variant from the single-stream lab below and v5. The hybrid uses v5 frame headers and the v5 directory trailer. The top bit of the kind byte marks a possible history source. The remaining bits give an ordinary v5 representation, a patch (5), compressed numeric rows (6), a four-symbol run (7) normalized relative addresses (8), or the Small encodings (9–13). Compressed rows carry a little-endian 32-bit intermediate byte count followed by Zstandard data.
 
 A four-symbol run starts with four alphabet bytes, then the prefix length and decoded run length as little-endian 32-bit integers. Each packed byte holds four alphabet indices, low bits first. The run length must be a positive multiple of four. If a prefix or suffix exists, a single Zstandard frame stores those bytes concatenated in that order.
 
 Kind 8 stores Zstandard-compressed bytes with a reversible transform. Scan left to right for byte E8 or E9 with four following bytes. Interpret those four bytes as a signed little-endian displacement. For values from −2²⁷ through 2²⁷−1, add the zero-based frame position of the first displacement byte modulo 2²⁸ and map the result back into that same signed interval. For other values, leave the word unchanged. In both cases advance past the marker and all four following bytes to prevent overlapping operands. Decoding subtracts the position instead. The interval stays closed, so both scans take identical steps even on arbitrary non-code data. Verify the CRC on the original bytes.
+
+Kinds 9–13 have no rolling dependencies. Kind 9 is a headerless LZMA stream with known output length, no end marker, properties byte 93 and dictionary size equal to the decoded frame length with a minimum of 4096 bytes. Kind 10 uses PPMd7, order 8, a 16 MiB model and the declared frame length instead of an end marker. Kinds 11, 12 and 13 use kind 9 after the relative address transform, v5 16-bit delta transform or v5 shuffle respectively. Kind 13 starts with a one-byte stride in the range 2–64 preceding the LZMA data. Reject unused compressed bytes and check the original bytes against the frame CRC.
 
 A patch begins with a little-endian 16-bit copy count. Each copy gives a one-byte frame distance followed by three little-endian 32-bit fields for output offset, source offset and length. Copies must be ordered, in bounds and disjoint. The remaining gaps determine the exact literal length. A one-byte mode before the literals selects raw (0), plain Zstandard (1) or a Zstandard dictionary at distance mode minus one. The decoder rejects unavailable history and inconsistent lengths.
 

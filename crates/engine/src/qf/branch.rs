@@ -4,7 +4,7 @@ use std::io;
 const BIAS: u32 = 1 << 27;
 const MASK: u32 = 2 * BIAS - 1;
 
-fn promising(raw: &[u8]) -> bool {
+pub(super) fn promising(raw: &[u8]) -> bool {
     if raw.len() < 256 << 10 {
         return false;
     }

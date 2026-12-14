@@ -576,7 +576,11 @@ impl App {
                     }
                 }
                 ui.label(
-                    RichText::new(format.setting(self.preset))
+                    RichText::new(if self.hybrid && self.preset == Preset::Small {
+                        "LZMA and PPMd per block. Smaller archives can take longer to create and extract.".to_owned()
+                    } else {
+                        format.setting(self.preset)
+                    })
                         .size(13.)
                         .color(c.muted),
                 );
@@ -632,7 +636,9 @@ impl App {
                 });
                 ui.colored_label(
                     c.amber,
-                    if self.hybrid {
+                    if self.hybrid && self.preset == Preset::Small {
+                        "Requires a v6 build with Small support. Compare formats uses v5."
+                    } else if self.hybrid {
                         "Requires a v6 hybrid build. Compare formats uses v5."
                     } else if self.protect {
                         "Encrypted v5 requires QuarkFold 0.2.1 or later."

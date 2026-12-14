@@ -219,3 +219,55 @@ fn branch_frames_restore_individually_and_in_full() -> Result<()> {
     assert_eq!(fs::read(all.join("bin/a"))?, bytes);
     Ok(())
 }
+
+#[cfg(feature = "hybrid-lab")]
+#[test]
+fn small_preset_supports_protected_selection_and_mixed_file_boundaries() -> Result<()> {
+    use quarkfold_engine::{Preset, extract, extract_selected, test};
+    let tmp = tempfile::tempdir()?;
+    let src = tmp.path().join("files");
+    fs::create_dir(&src)?;
+    let text = b"Varying file sizes and boundaries.\n".repeat(70001);
+    fs::write(src.join("a"), b"a tiny prefix")?;
+    fs::write(src.join("b"), &text)?;
+    fs::write(src.join("c"), b"between files")?;
+    fs::write(src.join("d"), &text)?;
+    fs::write(src.join("e"), [])?;
+    let mut job = Job::default();
+    job.options.preset = Preset::Small;
+    for budget in [64, 256] {
+        job.options.memory_mib = budget;
+        if budget == 256 {
+            job.set_password("local test only".into())?;
+        }
+        let file = tmp.path().join(format!("s{budget}.q6lab"));
+        let summary = create(&file, std::slice::from_ref(&src), &job)?;
+        assert_eq!(test(&file, &job)?, summary);
+        let dest = tmp.path().join(format!("all{budget}"));
+        extract(&file, &dest, &job)?;
+        for name in ["a", "b", "c", "d", "e"] {
+            assert_eq!(
+                fs::read(src.join(name))?,
+                fs::read(dest.join("files").join(name))?
+            );
+        }
+        let partial = tmp.path().join(format!("some{budget}"));
+        extract_selected(&file, &partial, &["files/c".into(), "files/d".into()], &job)?;
+        assert_eq!(fs::read(partial.join("files/d"))?, text);
+        assert_eq!(fs::read(partial.join("files/c"))?, b"between files");
+        assert_eq!(fs::read_dir(partial.join("files"))?.count(), 2);
+        if budget == 64 {
+            let data = fs::read(&file)?;
+            assert_eq!(&data[..8], b"Q6LAB\r\n\x02");
+            let second = 21 + u32::from_le_bytes(data[13..17].try_into()?) as usize;
+            assert!((9..=13).contains(&data[second]));
+            let mut broken = data;
+            broken[second + 13] ^= 0x80;
+            fs::write(&file, broken)?;
+            let failed = tmp.path().join("failed");
+            assert!(extract_selected(&file, &failed, &["files/b".into()], &job).is_err());
+            assert!(!failed.exists());
+        }
+    }
+    Ok(())
+}

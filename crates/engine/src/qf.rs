@@ -4,6 +4,8 @@ use std::io::{self, Read};
 #[cfg(feature = "hybrid-lab")]
 mod branch;
 mod delta;
+#[cfg(feature = "hybrid-lab")]
+mod dense;
 mod encoder;
 #[cfg(feature = "hybrid-lab")]
 mod four;
