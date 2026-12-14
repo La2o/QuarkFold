@@ -1,6 +1,7 @@
 """Benchmark the Sentinel-2B crop described in SENTINEL.md."""
 
 import argparse
+import csv
 import hashlib
 import zlib
 from pathlib import Path
@@ -73,7 +74,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("path", nargs="?", type=Path, default=DEFAULT)
     parser.add_argument("--fetch", action="store_true", help="download the crop if missing")
+    parser.add_argument("--csv", type=Path, help="write individual verified measurements")
     args = parser.parse_args()
+    zarr.config.set({"async.concurrency": 8})
     download = args.fetch and not args.path.exists()
     pixels = fetch() if download else np.load(args.path, allow_pickle=False)
     expected = pixels.tobytes()
@@ -85,22 +88,23 @@ def main():
         with args.path.open("xb") as output:
             np.save(output, pixels, allow_pickle=False)
 
-    codecs = [
-        ("QFold balanced", QFoldCodec(preset="balanced")),
-        ("QFold fast", QFoldCodec(preset="fast")),
-        ("Zstd 1", ZstdCodec(level=1)),
-        ("Zstd 3", ZstdCodec(level=3)),
-        ("Blosc Zstd 1 shuffle", BloscCodec(cname="zstd", clevel=1, shuffle="shuffle", typesize=2)),
-        ("Blosc Zstd 3 bitshuffle", BloscCodec(cname="zstd", clevel=3, shuffle="bitshuffle", typesize=2)),
-        ("Blosc Zstd 3 shuffle", BloscCodec(cname="zstd", clevel=3, shuffle="shuffle", typesize=2)),
-    ]
+    codecs = [(f"QFold {preset}", QFoldCodec(preset=preset))
+              for preset in ("fast", "balanced", "small")]
+    for level in (1, 3, 9):
+        codecs.append((f"Zstd {level}", ZstdCodec(level=level)))
+        for shuffle in ("shuffle", "bitshuffle"):
+            codecs.append((f"Blosc Zstd {level} {shuffle}",
+                           BloscCodec(cname="zstd", clevel=level, shuffle=shuffle, typesize=2)))
+    rows = []
     results = {name: [] for name, _ in codecs}
     print(f"Zarr {zarr.__version__} | Sentinel-2B B04 | {pixels.nbytes} bytes | 16 x 512 x 512")
     for _, codec in codecs:
         trial(codec, pixels, expected)
     for offset in range(len(codecs)):
-        for name, codec in codecs[offset:] + codecs[:offset]:
-            results[name].append(trial(codec, pixels, expected))
+        for position, (name, codec) in enumerate(codecs[offset:] + codecs[:offset], 1):
+            sample = trial(codec, pixels, expected)
+            results[name].append(sample)
+            rows.append((offset + 1, position, name, pixels.nbytes, *sample))
     print(f"{'Codec':24} {'Chunk bytes':>12} {'Ratio':>8} {'Write ms':>10} {'Read ms':>10}")
     for name, samples in results.items():
         sizes, writes, reads = zip(*samples)
@@ -108,6 +112,12 @@ def main():
             raise ValueError(f"Inconsistent stored sizes for {name}")
         print(f"{name:24} {sizes[0]:12d} {pixels.nbytes / sizes[0]:7.3f}x "
               f"{median(writes):10.2f} {median(reads):10.2f}")
+
+    if args.csv:
+        with args.csv.open("w", encoding="utf-8", newline="") as output:
+            writer = csv.writer(output, lineterminator="\n")
+            writer.writerow(["round", "position", "codec", "raw_bytes", "stored_bytes", "write_ms", "read_ms"])
+            writer.writerows(rows)
 
 
 if __name__ == "__main__":

@@ -50,7 +50,9 @@ cargo build --workspace --locked --release
 
 ## Share a benchmark
 
-Build the CLI, then use Python 3 to generate the [project versions dataset](BENCHMARKS.md#project-versions) once. Reuse it for every run.
+Use a [public corpus](BENCHMARKS.md#public-data) or describe a workload others can reproduce. Keep the inputs identical across runs and include settings where other tools do better. The [full procedure](BENCHMARKS.md#reproduce) measures creation, testing, extraction and memory.
+
+For a quick test of **repeated content**, generate the [synthetic project snapshots](BENCHMARKS.md#project-versions) once. These snapshots favor matching across files.
 
 ```sh
 cargo build --release --locked -p quarkfold

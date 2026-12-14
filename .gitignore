@@ -7,3 +7,4 @@ artifacts/
 .DS_Store
 .avalonia-build-tasks/
 target/
+__pycache__/
