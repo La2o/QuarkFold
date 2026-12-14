@@ -7,7 +7,7 @@ mod rows;
 mod shuffle;
 pub(super) use encoder::{COMPACT_LIMIT, encode, single};
 const V1: &[u8; 8] = b"QFAR\r\n\x1a\x01";
-const MAGIC: &[u8; 8] = b"QFAR\r\n\x1a\x02";
+pub(super) const MAGIC: &[u8; 8] = b"QFAR\r\n\x1a\x02";
 const V5: &[u8; 8] = b"QFAR\r\n\x1a\x05";
 const V4: &[u8; 8] = b"QFAR\r\n\x1a\x04";
 const V3: &[u8; 8] = b"QFAR\r\n\x1a\x03";
@@ -17,7 +17,7 @@ const ROWS: u8 = 1;
 const ZSTD: u8 = 2;
 const DELTA16: u8 = 3;
 const SHUFFLE: u8 = 4;
-const END: u8 = 255;
+pub(super) const END: u8 = 255;
 
 pub(super) fn has_signature(path: &std::path::Path) -> bool {
     path.is_file()

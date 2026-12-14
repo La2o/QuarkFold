@@ -21,6 +21,7 @@
   <a href="#try-it">Quick start</a> &nbsp;·&nbsp;
   <a href="#password-protection">Passwords</a> &nbsp;·&nbsp;
   <a href="#formats">Formats</a> &nbsp;·&nbsp;
+  <a href="zarr/README.md">Zarr</a> &nbsp;·&nbsp;
   <a href="#archive-benchmarks">Benchmarks</a> &nbsp;·&nbsp;
   <a href="QFOLD-PROOF.md">Proof</a> &nbsp;·&nbsp;
   <a href="CONTRIBUTING.md">Contribute</a> &nbsp;·&nbsp;
@@ -188,6 +189,12 @@ The current source writes 13 formats. Release 0.2.2 writes 11. The two additiona
 Detection uses the extension. TAR shortcuts include `.tgz`, `.txz`, `.tbz2`, `.tbz`, `.tzst`, `.tar.zstd`, `.tlz4` and `.tlz` (LZMA). Fast, Balanced and Small apply to QFold, ZIP, Zstandard, Gzip, Brotli, Bzip2, XZ, LZMA, Lzip and 7Z.
 
 Package support covers the files inside each container, subject to its reader's limits. QuarkFold does not install apps, validate package signatures or unlock protected books.
+
+## Zarr for scientific data
+
+The experimental [Python plugin](zarr/README.md) compresses Zarr chunks independently. Read one tile of a satellite image without unpacking the rest. It supports Zarr storage formats 2 and 3 through Zarr-Python 3. Each reader needs the plugin installed.
+
+On one [8 MiB Sentinel-2B crop](zarr/SENTINEL.md), QFold Fast used 4,794,253 bytes, 22.8% less than Zstandard level 3. Zstandard read and wrote the array faster. The plugin is available from source separately from the desktop app.
 
 ## Experimental QuarkFold archives
 

@@ -1,0 +1,19 @@
+[package]
+name = "quarkfold-zarr"
+version = "0.1.0-dev.1"
+edition = "2024"
+publish = false
+
+[workspace]
+resolver = "3"
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+quarkfold-engine = { path = "../crates/engine" }
+pyo3 = { version = "0.30", features = ["abi3-py311"] }
+
+[profile.release]
+strip = true
