@@ -43,7 +43,7 @@ Sampling skips archive headers and may miss unusual files. Use an explicit exten
 
 ## Experimental QuarkFold archives
 
-Choose **.qfold** in the format menu to try QuarkFold's numeric compression on logs, CSV files and telemetry. The encoder looks for repeated rows, stores the shared text once and predicts the numbers in each column. It can also predict a field from the one to its left. Each block uses whichever is smallest among this encoding, Zstandard and the original bytes.
+Choose **.qfold** in the format menu to try QuarkFold's experimental compression. The encoder processes independent blocks in parallel. It samples each block to look for predictable numeric rows, correlated 16-bit samples or fixed-width binary records. For logs and CSV files, it can store repeated text once and predict numbers from earlier rows or the field to the left. For binary data, it can separate differences or record fields into byte streams before Zstandard compression. Each block keeps the smallest representation tried, including plain Zstandard and the original bytes.
 
 ```sh
 quarkfold create readings.qfold sensors.csv
@@ -51,13 +51,13 @@ quarkfold test readings.qfold
 quarkfold extract readings.qfold restored
 ```
 
-Auto never selects this experimental format. Use QuarkFold to open it and keep your original files. Early local `.qf` files are accepted for reading only when the QuarkFold v1 signature matches. See the [format specification](QFOLD.md) and [benchmark results](BENCHMARKS.md).
+New archives use v2. This build reads both v1 and v2 archives, including early `.qf` files with a recognized signature. Older builds cannot open v2. Auto never selects this experimental format. Keep your original files. See the [format specification](QFOLD.md) and [benchmark results](BENCHMARKS.md).
 
 ## Formats
 
 | Extension | Method | Operations |
 |---|---|---|
-| .qfold | QuarkFold v1 (experimental) | Create, list, test, extract |
+| .qfold | QuarkFold v2 (experimental) | Create, list, test, extract |
 | .zip | Deflate or Store, chosen per file | Create, list, test, extract |
 | .7z | LZMA2 | Create, list, test, extract |
 | .tar.zst | Zstandard | Create, list, test, extract |
@@ -70,7 +70,7 @@ Auto never selects this experimental format. Use QuarkFold to open it and keep y
 | .tar | Uncompressed | Create, list, test, extract |
 | .rar | A subset of RAR 4 and 5 via [rar-reader](https://crates.io/crates/rar-reader) | List, test, extract |
 
-Detection uses the extension. Gzip, XZ and Bzip2 wrapped TARs also accept .tgz, .txz and .tbz2. Fast, balanced and small settings apply to ZIP, Zstandard, Gzip, Brotli, Bzip2 and XZ. ZIP workers process up to 64 MiB of source files in a batch. Files over 16 MiB stream sequentially. That cap excludes codec workspaces and output buffers. Zstandard can use multiple workers at 8 MiB or larger. See [measurements](BENCHMARKS.md).
+Detection uses the extension. Gzip, XZ and Bzip2 wrapped TARs also accept .tgz, .txz and .tbz2. Fast, balanced and small settings apply to QuarkFold, ZIP, Zstandard, Gzip, Brotli, Bzip2 and XZ. ZIP workers process up to 64 MiB of source files in a batch. Files over 16 MiB stream sequentially. That cap excludes codec workspaces and output buffers. Streaming Zstandard can use multiple workers at 8 MiB or larger. See [measurements](BENCHMARKS.md).
 
 ## Current limits
 

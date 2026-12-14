@@ -267,7 +267,7 @@ fn encode(
     let p = options.preset;
     match format {
         Tar => fill(out)?,
-        Qf => qf::encode(out, p.level(1, 3, 12) as i32, fill)?,
+        Qf => qf::encode(out, p.level(1, 3, 12) as i32, options.threads, bytes, fill)?,
         Zstd => {
             let mut encoder = zstd::Encoder::new(out, p.level(1, 3, 12) as i32)?;
             encoder.include_checksum(true)?;
@@ -341,4 +341,64 @@ impl<W: Write> Write for CheckedWriter<W> {
         self.failed |= result.is_err();
         result
     }
+}
+
+/// Compare the production encoders on identical bytes, excluding source I/O,
+/// TAR creation, output allocation, verification and process startup.
+#[test]
+#[ignore = "set QF_BENCH_INPUT to the absolute path of a file that fits in memory"]
+fn compare_in_memory() -> Result<()> {
+    let input = std::fs::read(std::env::var_os("QF_BENCH_INPUT").context("Set QF_BENCH_INPUT")?)?;
+    let mut output = Vec::with_capacity(input.len() + input.len() / 16 + 4096);
+    let mut methods = [Qf, Zstd];
+    for threads in [1, 8] {
+        for preset in [Preset::Fast, Preset::Balanced] {
+            let options = Options {
+                threads,
+                preset,
+                ..Options::default()
+            };
+            let mut times = [Vec::new(), Vec::new()];
+            let mut sizes = [0; 2];
+            for round in 0..8 {
+                for method in methods {
+                    let index = usize::from(method == Zstd);
+                    output.clear();
+                    let start = std::time::Instant::now();
+                    encode(&mut output, method, options, input.len() as u64, |out| {
+                        for chunk in input.chunks(128 << 10) {
+                            out.write_all(chunk)?;
+                        }
+                        out.flush()?;
+                        Ok(())
+                    })?;
+                    let elapsed = start.elapsed();
+                    if round == 0 {
+                        let mut restored = Vec::with_capacity(input.len());
+                        if method == Qf {
+                            qf::Decoder::new(output.as_slice())?.read_to_end(&mut restored)?;
+                        } else {
+                            zstd::stream::copy_decode(output.as_slice(), &mut restored)?;
+                        }
+                        ensure!(restored == input, "Compression round trip failed");
+                    } else {
+                        times[index].push(elapsed);
+                    }
+                    sizes[index] = output.len();
+                }
+                methods.reverse();
+            }
+            for (i, method) in [Qf, Zstd].into_iter().enumerate() {
+                times[i].sort_unstable();
+                let seconds = times[i][3].as_secs_f64();
+                println!(
+                    "{threads} {preset:?} {method:?} {} bytes {:.2} ms {:.1} MB/s",
+                    sizes[i],
+                    seconds * 1000.0,
+                    input.len() as f64 / seconds / 1e6
+                );
+            }
+        }
+    }
+    Ok(())
 }

@@ -1,0 +1,3 @@
+input,bytes,method,packed,median_ms,run_1_ms,run_2_ms,run_3_ms,run_4_ms,run_5_ms
+silesia,211938580,qfold,63588768,620.49,612.05,620.49,615.18,663.99,626.16
+silesia,211938580,zstd,66497469,661.62,672.67,652.28,642.37,670.39,661.62

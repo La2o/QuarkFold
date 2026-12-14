@@ -19,10 +19,10 @@ def run(*cmd):
 
 
 def count_blocks(path):
-    counts = [0, 0, 0]
+    counts = [0, 0, 0, 0, 0]
     with path.open("rb") as f:
-        if f.read(8) != b"QFAR\r\n\x1a\x01":
-            raise ValueError("Expected QF v1")
+        if f.read(8) not in (b"QFAR\r\n\x1a\x01", b"QFAR\r\n\x1a\x02"):
+            raise ValueError("Expected QF v1 or v2")
         while (kind := f.read(1)) != b"\xff":
             counts[kind[0]] += 1
             header = f.read(12)
@@ -50,7 +50,7 @@ def compare(name, data):
                     if (restored / name).read_bytes() != data:
                         raise ValueError("Round trip failed")
                     if path.suffix == ".qfold":
-                        print("  blocks [raw, rows, zstd]", count_blocks(path))
+                        print("  blocks [raw, rows, zstd, delta16, shuffle]", count_blocks(path))
                 if i < 5:
                     path.unlink()
             outputs.reverse()

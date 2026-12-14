@@ -1,4 +1,4 @@
-# QuarkFold v1 experimental file format
+# QuarkFold v2 experimental file format
 
 The `.qfold` extension identifies a QuarkFold archive. The uncompressed payload is one TAR stream. All fixed-width integers are little-endian and unsigned. The decoder rejects unknown versions. This is an experimental format and future revisions may differ.
 
@@ -6,11 +6,31 @@ The `.qfold` extension identifies a QuarkFold archive. The uncompressed payload 
 
 | Part | Layout |
 |---|---|
-| Signature | Eight bytes, hex `51 46 41 52 0d 0a 1a 01`. The last byte is the version. |
+| Signature | Eight bytes, hex `51 46 41 52 0d 0a 1a 02`. The last byte is the version. |
 | Block | Kind (u8), original size (u32), encoded size (u32), CRC-32 (u32), encoded payload |
 | End | `ff`, total original byte count (u64), CRC-32 (u32), end of file |
 
-A block expands to 1–262144 bytes. Its stored size must be positive and at most its original size. Kind 0 stores raw bytes. Kind 1 uses the row encoding below. Kind 2 contains a Zstandard frame. Blocks are independent. A decoder must check each original length and CRC before returning the block. The final CRC covers the concatenated original bytes, including TAR padding. Both CRCs use the IEEE CRC-32 implemented by `crc32fast`. They detect accidental changes and do not authenticate the sender.
+A v2 block expands to 1–2,097,152 bytes. Its stored size must be positive and at most its original size. The reader also accepts v1 (last signature byte `01`), which allows only kinds 0–2 and at most 262,144 original bytes per block. The writer always emits v2.
+
+| Kind | Payload |
+|---|---|
+| 0 | Original bytes |
+| 1 | Numeric row records described below |
+| 2 | Zstandard frame |
+| 3 | Zstandard frame of split 16-bit differences |
+| 4 | One stride byte, then a Zstandard frame of transposed data |
+
+Blocks are independent. For kinds 2–4 the Zstandard output length must equal the original block length. A decoder must check each reconstructed length and CRC before returning the block. The final CRC covers the concatenated original bytes, including TAR padding. Both CRCs use the IEEE CRC-32 implemented by `crc32fast`. They detect accidental changes and do not authenticate the sender.
+
+## Binary transforms
+
+**Kind 3** interprets each pair of original bytes as a little-endian u16. Subtract the preceding sample modulo 2^16, starting with zero. Interpret the result as a signed 16-bit value and zigzag encode it. Store all low bytes in order, then all high bytes, then the original trailing byte if the length is odd. To decode, pair the two planes, undo zigzag and accumulate the differences modulo 2^16. Append the trailing byte unchanged.
+
+**Kind 4** uses a stride from 2 through 64, no larger than the original block length. For each column index `i` from 0 to stride minus one, concatenate original bytes at offsets `i`, `i + stride` and so on until the block ends. To decode, fill the output at those offsets in the same order. The last record can be incomplete. The stride byte counts towards the stored length.
+
+## Writer choices
+
+The current writer targets eight blocks, rounding up to multiples of 64 KiB and clamping the block size to 256 KiB–2 MiB. It limits outstanding blocks to twice the number of workers and writes them in input order. Fast uses Zstandard level 1. Balanced uses level 3, increasing to 4 or 5 when at least four workers can cover the input in four or two batches respectively. Small uses level 12 with up to four workers. The other presets allow up to 16 workers. These choices affect compression time, memory and size. Decoding needs only the block header and payload.
 
 ## Row encoding
 

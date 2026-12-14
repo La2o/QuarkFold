@@ -12,7 +12,7 @@ struct Args {
     action: Action,
     #[arg(long, global = true, value_enum, default_value = "balanced")]
     preset: Level,
-    /// Maximum worker count for ZIP and Zstandard creation
+    /// Maximum worker count for QuarkFold, ZIP and Zstandard creation
     #[arg(long,global=true,value_parser=clap::value_parser!(u32).range(1..=64))]
     threads: Option<u32>,
 }

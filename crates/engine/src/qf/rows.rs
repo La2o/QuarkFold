@@ -74,6 +74,46 @@ fn compatible(widths: &[u8], columns: &[Vec<u64>], next: &Row<'_>) -> bool {
     })
 }
 
+// Look for a repeated numeric layout before scanning the entire block.
+pub(super) fn promising(data: &[u8], best: usize) -> bool {
+    if data.len() < 32768 {
+        return true;
+    }
+    let mut first = Row::default();
+    let mut next = Row::default();
+    for part in data.chunks(data.len().div_ceil(3)) {
+        let s = &part[..part.len().min(8192)];
+        if s.iter().filter(|b| b.is_ascii_digit()).count() < s.len() / 12 {
+            continue;
+        }
+        let mut run = 0;
+        for line in s.split_inclusive(|&b| b == b'\n').take(32) {
+            if !next.parse(line) {
+                run = 0;
+                continue;
+            }
+            if run > 0 && first.literals == next.literals {
+                run += 1;
+                if run >= MIN_ROWS {
+                    // Repeating punctuation alone is not enough. Skip a full
+                    // row pass if the probe cannot approach the existing ratio.
+                    if let Some(sample) = encode(s)
+                        && sample.len() as u64 * (data.len() as u64)
+                            < best as u64 * s.len() as u64 * 2
+                    {
+                        return true;
+                    }
+                    break;
+                }
+            } else {
+                run = 1;
+                std::mem::swap(&mut first, &mut next);
+            }
+        }
+    }
+    false
+}
+
 pub(super) fn encode(data: &[u8]) -> Option<Vec<u8>> {
     // Cheap rejection for binary files and data without substantial records.
     let probe = &data[..data.len().min(8192)];

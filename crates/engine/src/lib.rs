@@ -67,7 +67,7 @@ impl Format {
             Xz => "XZ",
             Snappy => "Snappy",
             Tar => "Store",
-            Qf => "QuarkFold v1 (experimental)",
+            Qf => "QuarkFold v2 (experimental)",
             Rar => "RAR (read only)",
         }
     }
