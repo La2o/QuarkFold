@@ -31,6 +31,7 @@ def compare(folder):
     expected = digest(folder)
     print(folder.name, sum(p.stat().st_size for p in folder.iterdir()), "bytes", flush=True)
     methods = {
+        "QuarkFold QFOLD": ("qfold", [quarkfold, "create"]),
         "QuarkFold ZIP": ("zip", [quarkfold, "create"]),
         "7-Zip ZIP": ("zip", [seven, "a", "-tzip"]),
         "QuarkFold TAR.ZST": ("tar.zst", [quarkfold, "create"]),

@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod drives;
 mod icons;
 mod tasks;
+mod theme;
 mod view;
 
 use eframe::egui::*;
@@ -15,12 +17,7 @@ use std::{
 };
 use tasks::*;
 
-const BLUE: Color32 = Color32::from_rgb(31, 96, 204);
-const INK: Color32 = Color32::from_rgb(28, 42, 64);
-const MUTED: Color32 = Color32::from_rgb(85, 101, 125);
-const LINE: Color32 = Color32::from_rgb(220, 226, 235);
-const PALE: Color32 = Color32::from_rgb(232, 241, 255);
-const PAPER: Color32 = Color32::from_rgb(247, 249, 252);
+use theme::{ACCENT, Palette};
 
 fn size(n: u64) -> String {
     if n < 1024 {
@@ -46,6 +43,8 @@ fn home() -> PathBuf {
 }
 
 struct App {
+    dark: bool,
+    drives: Vec<PathBuf>,
     folder: PathBuf,
     archive: Option<PathBuf>,
     rows: Vec<Entry>,
@@ -66,25 +65,15 @@ struct App {
 
 impl App {
     fn new(ctx: &Context) -> Self {
-        let mut style = (*ctx.style()).clone();
-        style.visuals = Visuals::light();
-        style.visuals.override_text_color = Some(INK);
-        style.visuals.panel_fill = Color32::WHITE;
-        style.visuals.window_fill = Color32::WHITE;
-        style.visuals.selection.bg_fill = BLUE;
-        style.visuals.widgets.inactive.bg_fill = PAPER;
-        style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, LINE);
-        style.spacing.button_padding = vec2(12., 8.);
-        style.spacing.interact_size.y = 30.;
-        for kind in [TextStyle::Body, TextStyle::Button] {
-            style.text_styles.insert(kind, FontId::proportional(14.));
-        }
-        ctx.set_style(style);
+        let dark = theme::load();
+        theme::apply(ctx, dark);
         let start = std::env::args_os()
             .nth(1)
             .map(PathBuf::from)
             .unwrap_or_else(home);
         let mut app = Self {
+            dark,
+            drives: drives::roots(),
             folder: home(),
             archive: None,
             rows: vec![],
@@ -282,6 +271,14 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
+        if ctx.input(|i| {
+            i.viewport().focused == Some(true)
+                && i.events
+                    .iter()
+                    .any(|e| matches!(e, Event::WindowFocused(true)))
+        }) {
+            self.drives = drives::roots();
+        }
         if self.running.is_none()
             && self.pending.is_empty()
             && self.error.is_none()

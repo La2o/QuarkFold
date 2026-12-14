@@ -2,9 +2,35 @@
 
 QuarkFold is a desktop archiver and command-line utility written in Rust. The desktop and CLI use the same engine. The layout follows the shared-engine approach of [Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager). The project has no external archiver dependency at runtime.
 
+## Archive benchmarks
+
+Each writer archived the same **211.94 MB** [Silesia corpus](https://github.com/MiloszKrajewski/SilesiaCorpus) on Windows x64 with a Ryzen 7 9800X3D. Lower is better in every numeric column. Bold numbers mark the best result among compressed formats. The `.qfold` and `.tar.zst` timing ranges overlapped. TAR shows the cost of storing the files without compression.
+
+| Writer | Format | Archive (MB) | % of input | Create (ms) | Test (ms) | Extract (ms) |
+|---|---|---:|---:|---:|---:|---:|
+| QuarkFold | `.tar` (store) | 211.95 | 100.00% | 94.2 | 33.9 | 93.8 |
+| QuarkFold | **.qfold v2** | 63.59 | 30.00% | **126.5** | 180.6 | 239.5 |
+| QuarkFold | `.tar.zst` | 66.22 | 31.24% | 130.5 | 189.8 | 251.7 |
+| QuarkFold | `.tar.sz` | 103.11 | 48.65% | 343.9 | 135.7 | 192.0 |
+| QuarkFold | `.tar.lz4` | 101.81 | 48.04% | 362.3 | **85.8** | **152.6** |
+| QuarkFold | `.tar.gz` | 68.92 | 32.52% | 1,986.2 | 284.7 | 350.7 |
+| QuarkFold | `.zip` | 68.90 | 32.51% | 2,021.9 | 300.2 | 364.4 |
+| QuarkFold | `.tar.br` | 69.43 | 32.76% | 4,233.3 | 404.1 | 423.8 |
+| 7-Zip | `.zip` | 65.64 | 30.97% | 4,258.4 | 625.1 | 692.8 |
+| QuarkFold | `.tar.bz2` | 55.38 | 26.13% | 9,199.4 | 3,237.0 | 3,339.2 |
+| 7-Zip | `.7z` | 49.60 | 23.40% | 15,675.8 | 737.9 | 829.5 |
+| QuarkFold | `.tar.xz` | 49.96 | 23.58% | 42,205.8 | 1,808.3 | 1,899.5 |
+| QuarkFold | `.7z` | **49.21** | 23.22% | 51,469.7 | 1,528.3 | 1,573.4 |
+
+Times are medians of three runs including startup and disk I/O. QuarkFold used Balanced and 7-Zip used its default compression settings, both with a limit of eight compression workers. Each writer tested and extracted its own archives. Every extracted file matched the original SHA-256. Results depend on the files, hardware and settings. RAR is read-only.
+
+[See the Canterbury comparison, per-file results and test commands](BENCHMARKS.md) · [Raw Silesia measurements](benchmarks/formats-silesia.csv)
+
 ## Try it
 
 Run `quarkfold-desktop` and select files or folders, then choose **Add**. Use Ctrl/Cmd or Shift for multiple selections. Dropping files into the window also opens the creation dialog. Choose the format and destination. Existing destinations won't be replaced.
+
+Use **Dark mode** or **Light mode** in the toolbar to switch themes. QuarkFold remembers the setting. Under **Drives**, click a drive letter to browse its root. Refresh updates the drive list. On macOS and Linux, this section shows the file system root and folders in common mount locations.
 
 Double-click an archive to browse its entries. **Test** reads the contents, checks declared sizes and verifies checksums where supported. **Extract all** asks for a new directory name. The up arrow returns to the file browser. **Benchmark** compares seven formats using the selected files and temporary storage. Compression and decompression run on a worker thread.
 

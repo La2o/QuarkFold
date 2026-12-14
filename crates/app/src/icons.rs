@@ -17,6 +17,9 @@ pub enum Icon {
     Download,
     Screen,
     Photo,
+    Drive,
+    Sun,
+    Moon,
 }
 
 pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
@@ -146,6 +149,37 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
             rect(2., 3., 22., 17.);
             line(12., 17., 12., 21.);
             line(6., 21., 18., 21.);
+        }
+        Drive => {
+            path(&[(2., 14.), (5., 5.), (19., 5.), (22., 14.)]);
+            rect(2., 14., 22., 20.);
+            line(16., 17., 18., 17.);
+        }
+        Sun => {
+            p.circle_stroke(center, size * 0.21, stroke);
+            for i in 0..8 {
+                let a = std::f32::consts::FRAC_PI_4 * i as f32;
+                let ray = Vec2::angled(a) * size;
+                p.line_segment([center + ray * 0.34, center + ray * 0.46], stroke);
+            }
+        }
+        Moon => {
+            path(&[
+                (10., 2.),
+                (6., 4.),
+                (3., 8.),
+                (2.5, 12.),
+                (4., 17.),
+                (8., 20.5),
+                (13., 21.5),
+                (18., 20.),
+                (21.5, 16.),
+                (17., 16.5),
+                (13., 15.),
+                (10., 12.),
+                (8.8, 8.),
+                (10., 2.),
+            ]);
         }
         Photo => {
             rect(2., 3., 22., 21.);

@@ -1,21 +1,82 @@
-# Local creation benchmarks
+# QuarkFold benchmarks
+
+## All writable formats
+
+These tables compare the [QuarkFold v2 build](https://github.com/La2o/QuarkFold/commit/f6b5d2402ba6e59ccfdcd9e3d3a9062577219ebf) with [7-Zip Extra 26.06 x64](https://www.7-zip.org/download.html) on Windows x64, Ryzen 7 9800X3D, 16 logical processors. The QuarkFold rows use the release CLI's balanced preset. The external 7-Zip rows use `7za` at its default compression levels. Both tools were given an eight-worker limit for creation. Some codecs are single-threaded. RAR is read-only in QuarkFold.
+
+The script hashes the input files once to warm the file cache. It rotates method order over three passes with no discarded runs. Each pass uses a new destination and times creation, testing and extraction separately with the same tool. Times include process startup and file I/O. After extraction the script compares every file path and SHA-256 with the source outside the timed section. Each column reports its own median. **Bold numbers** mark the smallest or fastest compressed result. TAR is an uncompressed reference. Percentage of input includes all archive headers. The computer was in normal use and a desktop build overlapped part of the third Silesia pass. Small timing gaps can reverse. The raw files show all individual timings.
+
+### Silesia
+
+12 files, 211,938,580 bytes. [Raw runs](benchmarks/formats-silesia.csv)
+
+| Writer | Format | Archive (bytes) | % of input | Create (ms) | Test (ms) | Extract (ms) |
+|---|---|---:|---:|---:|---:|---:|
+| QuarkFold | `.tar` (store) | 211,948,544 | 100.00% | 94.22 | 33.90 | 93.76 |
+| QuarkFold | **.qfold v2** | 63,588,768 | 30.00% | **126.50** | 180.63 | 239.50 |
+| QuarkFold | `.tar.zst` | 66,217,133 | 31.24% | 130.51 | 189.77 | 251.69 |
+| QuarkFold | `.tar.sz` | 103,114,145 | 48.65% | 343.92 | 135.71 | 191.97 |
+| QuarkFold | `.tar.lz4` | 101,809,576 | 48.04% | 362.31 | **85.78** | **152.57** |
+| QuarkFold | `.tar.gz` | 68,915,321 | 32.52% | 1,986.23 | 284.72 | 350.67 |
+| QuarkFold | `.zip` | 68,896,184 | 32.51% | 2,021.91 | 300.22 | 364.38 |
+| QuarkFold | `.tar.br` | 69,433,357 | 32.76% | 4,233.32 | 404.15 | 423.84 |
+| 7-Zip | `.zip` | 65,636,396 | 30.97% | 4,258.41 | 625.12 | 692.76 |
+| QuarkFold | `.tar.bz2` | 55,375,713 | 26.13% | 9,199.36 | 3,236.98 | 3,339.19 |
+| 7-Zip | `.7z` | 49,597,377 | 23.40% | 15,675.82 | 737.86 | 829.51 |
+| QuarkFold | `.tar.xz` | 49,964,932 | 23.58% | 42,205.78 | 1,808.26 | 1,899.45 |
+| QuarkFold | `.7z` | **49,207,166** | 23.22% | 51,469.70 | 1,528.34 | 1,573.42 |
+
+### Canterbury
+
+11 files, 2,810,784 bytes. [Raw runs](benchmarks/formats-canterbury.csv)
+
+| Writer | Format | Archive (bytes) | % of input | Create (ms) | Test (ms) | Extract (ms) |
+|---|---|---:|---:|---:|---:|---:|
+| QuarkFold | `.tar` (store) | 2,821,632 | 100.39% | 13.69 | 11.05 | 17.54 |
+| QuarkFold | `.tar.lz4` | 1,234,343 | 43.91% | **17.26** | **11.75** | 19.08 |
+| QuarkFold | `.tar.sz` | 1,279,943 | 45.54% | 17.30 | 12.55 | **18.42** |
+| QuarkFold | **.qfold v2** | 629,760 | 22.41% | 17.63 | 13.14 | 20.01 |
+| QuarkFold | `.zip` | 745,585 | 26.53% | 21.22 | 14.95 | 21.44 |
+| QuarkFold | `.tar.zst` | 632,879 | 22.52% | 21.50 | 13.90 | 20.46 |
+| QuarkFold | `.tar.gz` | 746,541 | 26.56% | 39.24 | 15.37 | 24.44 |
+| QuarkFold | `.tar.br` | 568,791 | 20.24% | 73.45 | 15.69 | 21.51 |
+| 7-Zip | `.zip` | 681,407 | 24.24% | 74.43 | 22.90 | 29.05 |
+| QuarkFold | `.tar.bz2` | 557,701 | 19.84% | 100.47 | 44.72 | 53.56 |
+| 7-Zip | `.7z` | **485,804** | 17.28% | 279.04 | 28.85 | 34.87 |
+| QuarkFold | `.tar.xz` | 487,028 | 17.33% | 567.08 | 34.26 | 41.42 |
+| QuarkFold | `.7z` | 493,167 | 17.55% | 623.26 | 30.68 | 37.65 |
+
+### Reproduce the tables
+
+See [public data](#public-data) below for corpus preparation. Use Python 3.10 or newer. Omit `--seven` to run just the 11 QuarkFold formats. Substitute `canterbury` for `silesia` for the second table. The separate two-format comparison below uses a different run order, a discarded warm-up and more repetitions, so its timing medians will differ.
+
+```sh
+cargo build --release --locked -p quarkfold
+python scripts/format_benchmark.py target/release/quarkfold.exe artifacts/silesia --seven /path/to/7za.exe --runs 3 > silesia.csv
+python scripts/format_table.py silesia.csv --detailed
+```
+
+## Synthetic ZIP and 7Z comparison
+
 
 Windows x64, Ryzen 7 9800X3D, 16 logical processors. Rust release builds used the balanced preset and up to eight workers. [7-Zip Extra 26.06 x64](https://www.7-zip.org/download.html) used its command-line defaults with the format specified. Times are median wall-clock seconds over three runs after a warm-up. They include process startup and local file I/O. The order alternates each round. The warm-up checks SHA-256 after extraction and uses 7-Zip to test ZIP and 7Z archives.
 
 | 32 MiB input | Writer | Seconds | Output bytes |
 |---|---|---:|---:|
-| Logs | QuarkFold ZIP | 0.054 | 4,250,998 |
-| Logs | 7-Zip ZIP | 0.317 | 3,816,111 |
-| Mixed | QuarkFold ZIP | 0.081 | 18,903,457 |
-| Mixed | 7-Zip ZIP | 0.401 | 18,685,836 |
-| Logs | QuarkFold TAR.ZST | 0.035 | 4,214,264 |
-| Logs | 7-Zip 7Z | 3.246 | 2,425,320 |
-| Mixed | QuarkFold TAR.ZST | 0.059 | 18,887,881 |
-| Mixed | 7-Zip 7Z | 2.263 | 17,988,325 |
+| Logs | QuarkFold QFOLD | 0.045 | 1,392,740 |
+| Logs | QuarkFold ZIP | 0.051 | 4,250,998 |
+| Logs | 7-Zip ZIP | 0.292 | 3,816,111 |
+| Mixed | QuarkFold QFOLD | 0.036 | 17,475,813 |
+| Mixed | QuarkFold ZIP | 0.041 | 18,903,457 |
+| Mixed | 7-Zip ZIP | 0.260 | 18,685,836 |
+| Logs | QuarkFold TAR.ZST | 0.034 | 4,214,248 |
+| Logs | 7-Zip 7Z | 3.106 | 2,425,322 |
+| Mixed | QuarkFold TAR.ZST | 0.033 | 18,887,873 |
+| Mixed | 7-Zip 7Z | 2.102 | 17,988,324 |
 
 The initial .NET prototype took 0.265 s and 0.154 s to write the two ZIPs in a separate run. It compressed entries serially. The Rust implementation also changed the compression library and concurrency, so language alone cannot explain the difference.
 
-Each workload has eight 4 MiB files. The first uses synthetic event logs. The second replaces four files with seeded random bytes. QuarkFold ZIP was faster on both and wrote larger files. TAR.ZST and 7Z use different formats and represent different speed and size choices. These samples favor parallel entry compression. Large single files, directory trees with many small files, memory consumption, extraction performance, other operating systems and WinRAR need separate measurements.
+Each workload has eight 4 MiB files. The first uses synthetic event logs. The second replaces four files with seeded random bytes. QuarkFold ZIP was faster on both and wrote larger files. TAR.ZST and 7Z use different formats and represent different speed and size choices. These samples favor parallel entry compression. The .qfold writer made the smallest archives in this synthetic comparison. Streaming Zstandard was faster. Performance on other operating systems and memory consumption need separate measurements.
 
 Run with Python 3.10 or newer after building the release binaries. Supply your own 7za executable.
 

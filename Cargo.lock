@@ -2502,6 +2502,7 @@ dependencies = [
  "eframe",
  "quarkfold-engine",
  "rfd",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
