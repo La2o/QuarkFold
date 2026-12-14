@@ -28,12 +28,24 @@ foreach ($key in $keys) {
     $command = (Get-Item -LiteralPath "$key\command").GetValue('')
     $expected = '"{0}\quarkfold-desktop.exe" --{1} "%1"' -f $dir, $verb
     if ($command -ne $expected) { throw "Incorrect command $command" }
+    if ($key -match '\\\.(zst|gz|bz2|xz|sz|br|lz4)\\shell') {
+        $filter = 'System.FileName:~>".tar.{0}"' -f $Matches[1]
+        if ((Get-Item -LiteralPath $key).GetValue('AppliesTo') -ne $filter) { throw "Wrong archive filter for $key" }
+    }
 }
 foreach ($exe in 'quarkfold.exe','quarkfold-desktop.exe') {
     if ((Get-FileHash "$dir\$exe").Hash -ne (Get-FileHash "target\release\$exe").Hash) { throw "Wrong payload for $exe" }
 }
 & "$dir\quarkfold.exe" formats
 if ($LASTEXITCODE) { throw 'Installed CLI did not run' }
+# Reinstall with the stored opt-out, then opt back in.
+foreach ($enabled in 0, 1) {
+    Set-ItemProperty -LiteralPath $arp -Name ExplorerMenus -Value $enabled
+    Invoke-SetupCheck $installer.FullName
+    foreach ($key in $keys) {
+        if ((Test-Path -LiteralPath $key) -ne [bool]$enabled) { throw "Unexpected Explorer registration for $key" }
+    }
+}
 Invoke-SetupCheck "$dir\Uninstall.exe"
 foreach ($path in $owned) {
     if (Test-Path -LiteralPath $path) { throw "Uninstall left $path" }

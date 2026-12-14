@@ -530,9 +530,12 @@ impl App {
                 let done = r.job.done.load(std::sync::atomic::Ordering::Relaxed);
                 let total = r.job.total.load(std::sync::atomic::Ordering::Relaxed);
                 if let Some(p) = r.job.progress()
-                    && let Some(format) = p.format
+                    && !p.phase.is_empty()
                 {
-                    let mut status = format!("{}   ·   .{}", p.phase, format.ext());
+                    let mut status = p.phase.to_owned();
+                    if let Some(format) = p.format {
+                        status.push_str(&format!("   ·   .{}", format.ext()));
+                    }
                     if let Some((index, name)) = p.active.first() {
                         status.push_str(&format!("   ·   Item {index}"));
                         if p.items > 0 {

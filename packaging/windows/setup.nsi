@@ -128,10 +128,19 @@ FunctionEnd
 Section "Uninstall"
   SetRegView 64
   SetShellVarContext current
+  retry:
+  ClearErrors
+  Delete "$INSTDIR\${APP}"
+  IfErrors locked
+  Delete "$INSTDIR\quarkfold.exe"
+  IfErrors locked removed
+  locked:
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Close QuarkFold and any running command-line jobs, then retry." /SD IDCANCEL IDRETRY retry
+  SetErrorLevel 1
+  Abort
+  removed:
   !insertmacro ExplorerMenus remove
   Delete "$SMPROGRAMS\QuarkFold.lnk"
-  Delete "$INSTDIR\${APP}"
-  Delete "$INSTDIR\quarkfold.exe"
   Delete "$INSTDIR\Uninstall.exe"
   DeleteRegKey HKCU "${ARP}"
   RMDir "$INSTDIR"

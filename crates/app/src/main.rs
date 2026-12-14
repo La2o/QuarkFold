@@ -43,6 +43,32 @@ fn home() -> PathBuf {
     std::env::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
+fn extraction_name(name: &str, format: Format) -> String {
+    let lower = name.to_ascii_lowercase();
+    let suffix = [".tgz", ".txz", ".tbz2", ".qf"]
+        .into_iter()
+        .find(|ext| lower.ends_with(ext))
+        .map_or(format.ext().len() + 1, str::len);
+    match name.get(..name.len().saturating_sub(suffix)) {
+        Some(stem) if !stem.is_empty() => format!("{stem} - extracted"),
+        _ => "Extracted".into(),
+    }
+}
+
+#[test]
+fn suggested_folder_handles_aliases_and_extension_only_files() {
+    assert_eq!(extraction_name(".tgz", Format::Gzip), "Extracted");
+    assert_eq!(extraction_name(".qf", Format::Qf), "Extracted");
+    assert_eq!(
+        extraction_name("docs.TBZ2", Format::Bzip2),
+        "docs - extracted"
+    );
+    assert_eq!(
+        extraction_name("صور.tar.zst", Format::Zstd),
+        "صور - extracted"
+    );
+}
+
 struct App {
     dark: bool,
     drives: Vec<PathBuf>,
@@ -248,22 +274,10 @@ impl App {
     fn extract_dialog(&mut self, ctx: &Context, p: PathBuf) {
         let Ok(f) = Format::detect(&p) else { return };
         let name = filename(&p);
-        let suffix = if [".tgz", ".txz", ".tbz2", ".qf"]
-            .iter()
-            .any(|ext| name.to_lowercase().ends_with(ext))
-        {
-            p.extension().unwrap().len()
-        } else {
-            f.ext().len()
-        };
-        let stem = name
-            .get(..name.len().saturating_sub(suffix + 1))
-            .filter(|x| !x.is_empty())
-            .unwrap_or("Extracted");
         if let Some(out) = FileDialog::new()
             .set_directory(p.parent().unwrap_or(&self.folder))
             .set_title("Extract into a new folder")
-            .set_file_name(format!("{stem} - extracted"))
+            .set_file_name(extraction_name(&name, f))
             .save_file()
         {
             self.start(ctx, Task::Extract(p, out));

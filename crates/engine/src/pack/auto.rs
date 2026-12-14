@@ -23,6 +23,7 @@ impl Recommendation {
 
 /// Inspect the same validated inputs accepted by create, without writing a file.
 pub fn recommend(inputs: &[PathBuf], job: &Job) -> Result<Recommendation> {
+    job.phase("Scanning", 0);
     let (sources, index) = collect(inputs, None, job)?;
     if index.bytes == 0 || (index.bytes < 16 * 1024 && sources.len() <= 16) {
         return Ok(Recommendation {
@@ -31,7 +32,9 @@ pub fn recommend(inputs: &[PathBuf], job: &Job) -> Result<Recommendation> {
             reason: "ZIP keeps small or empty selections easy to share.",
         });
     }
+    job.phase("Sampling files", sources.len());
     let sample = sample(&sources, index.bytes, job)?;
+    job.phase("Comparing compression methods", 0);
     choose(&sample, job)
 }
 
@@ -41,7 +44,8 @@ pub fn recommend(inputs: &[PathBuf], job: &Job) -> Result<Recommendation> {
 fn sample(sources: &[Source], total: u64, job: &Job) -> Result<Vec<u8>> {
     let mut data = Vec::with_capacity((WINDOW * WINDOWS) as usize);
     if total <= WINDOW * WINDOWS && sources.len() <= WINDOWS as usize {
-        for s in sources.iter().filter(|s| s.entry.size > 0) {
+        for (i, s) in sources.iter().enumerate().filter(|(_, s)| s.entry.size > 0) {
+            job.item(i, &s.entry.name);
             job.check()?;
             let from = data.len();
             data.resize(from + s.entry.size as usize, 0);
@@ -52,7 +56,7 @@ fn sample(sources: &[Source], total: u64, job: &Job) -> Result<Vec<u8>> {
     let mut cursor = 0;
     let mut region = 0;
     let width = total.div_ceil(WINDOWS);
-    for source in sources {
+    for (i, source) in sources.iter().enumerate() {
         job.check()?;
         let end = cursor + source.entry.size;
         if end == cursor {
@@ -60,6 +64,7 @@ fn sample(sources: &[Source], total: u64, job: &Job) -> Result<Vec<u8>> {
         }
         let mut file = None;
         while region < total {
+            job.item(i, &source.entry.name);
             let next = region.saturating_add(width).min(total);
             let mid = region + (next - region) / 2;
             if mid >= end {
