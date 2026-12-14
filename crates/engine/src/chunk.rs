@@ -14,6 +14,7 @@ pub fn encode(data: &[u8], preset: Preset) -> Result<Vec<u8>> {
     let mut encoded = Vec::new();
     let level = crate::Format::Qf.compression_level(preset).unwrap() as i32;
     qf::encode(&mut encoded, level, 1, data.len() as u64, 2, |out| {
+        use std::io::Write;
         out.write_all(data)?;
         Ok(())
     })?;

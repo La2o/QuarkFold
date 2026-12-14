@@ -378,7 +378,8 @@ impl<'a> Scan<'a> {
                     1
                 };
                 let mut input = BufReader::new(protection::reader(buffered(file), self.job)?);
-                if io::BufRead::fill_buf(&mut input)?.starts_with(indexed::MAGIC) {
+                let prefix = io::BufRead::fill_buf(&mut input)?;
+                if indexed::signature(prefix) {
                     self.indexed = true;
                     return self.v5(input.into_inner(), packed);
                 }

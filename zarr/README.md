@@ -4,7 +4,7 @@ QuarkFold and QFold were created by [La2o](https://github.com/La2o/QuarkFold). S
 
 Use the Rust QFold engine to compress each chunk of a [Zarr array](https://zarr.dev/) independently. A reader can load a small region without downloading an entire image. A chunk may use spatial prediction for 16-bit grids. Each chunk contains all the information needed to undo its own transforms.
 
-**Experimental Python plugin.** The identifier `quarkfold.qfzc` is specific to this project. It has no registration in the [Zarr extension registry](https://extensions.zarr.dev/). Anyone opening these stores needs the plugin or a compatible decoder. Keep an original copy when trying it. The desktop app and CLI operate on whole files and archives. They do not interpret the pixels in a Zarr store.
+**Python plugin.** The identifier `quarkfold.qfzc` is specific to this project. It has no registration in the [Zarr extension registry](https://extensions.zarr.dev/). Anyone opening these stores needs the plugin or a compatible decoder. Keep an original copy when trying it. The desktop app and CLI operate on whole files and archives. They do not interpret the pixels in a Zarr store.
 
 ## Install from source
 

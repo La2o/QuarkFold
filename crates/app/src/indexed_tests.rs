@@ -145,12 +145,60 @@ fn live_statistics_fit_the_minimum_window() -> anyhow::Result<()> {
 
 #[test]
 fn encrypted_selection_preserves_requested_paths_when_prompting() -> anyhow::Result<()> {
+    encrypted_selection("protected.qfold")
+}
+
+#[cfg(feature = "hybrid-lab")]
+#[test]
+fn hybrid_password_and_selection() -> anyhow::Result<()> {
+    let mut app = App::new(&Context::default());
+    assert_eq!(app.output_ext(Format::Qf), "qfold");
+    app.hybrid = true;
+    assert_eq!(app.output_ext(Format::Qf), "q6lab");
+    assert_eq!(app.output_ext(Format::Zip), "zip");
+    let ctx = Context::default();
+    app.pending = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR"))];
+    app.format = Some(Format::Qf);
+    app.protect = true;
+    let viewport = Rect::from_min_size(Pos2::ZERO, vec2(830., 480.));
+    let mut render = || {
+        ctx.run(
+            RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            },
+            |ctx| app.dialogs(ctx),
+        )
+    };
+    let _ = render();
+    let _ = render();
+    let out = render();
+    for label in [".q6lab", "Protect with password", "Choose destination…"] {
+        assert!(
+            out.shapes.iter().any(|s| matches!(&s.shape,
+                Shape::Text(t) if t.galley.text().contains(label)
+                    && viewport.contains(t.pos)
+                    && viewport.contains(t.pos + t.galley.size())
+            )),
+            "{label} must remain visible"
+        );
+    }
+    app.start(
+        &ctx,
+        Task::Create(app.pending.clone(), "protected.q6lab".into()),
+    );
+    assert!(app.password_prompt.is_some());
+    assert!(app.running.is_none() && app.error.is_none());
+    encrypted_selection("protected.q6lab")
+}
+
+fn encrypted_selection(name: &str) -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let ctx = Context::default();
     let app = App::with_args(&ctx, std::iter::once(tmp.path().to_owned()));
     let output = tmp.path().join("out");
     let input = tmp.path().join("notes");
-    let archive = tmp.path().join("protected.qfold");
+    let archive = tmp.path().join(name);
     fs::write(&input, b"selected bytes")?;
     let mut job = Job::default();
     job.set_password("test password".into())?;
@@ -159,7 +207,7 @@ fn encrypted_selection_preserves_requested_paths_when_prompting() -> anyhow::Res
         .rx
         .recv_timeout(Duration::from_secs(60))??
     else {
-        panic!("Encrypted v5 should support selection");
+        panic!("Encrypted indexed archives should support selection");
     };
     let task = Task::ExtractSelected(archive, output.clone(), vec!["notes".into()]);
     let Done::PasswordNeeded(task, false) = run(&app, &ctx, task)? else {

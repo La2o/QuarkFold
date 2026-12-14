@@ -86,7 +86,7 @@ impl Format {
             Lzip => "Lzip",
             Snappy => "Snappy",
             Tar => "Store",
-            Qf => "QuarkFold v5 · Indexed (experimental)",
+            Qf => "QuarkFold v5 · Indexed",
             Rar => "RAR (read only)",
             Cab => "Microsoft Cabinet (read only)",
         }
@@ -188,6 +188,10 @@ impl Format {
             return Ok(format);
         }
         let name = path.to_string_lossy().to_ascii_lowercase();
+        #[cfg(feature = "hybrid-lab")]
+        if name.ends_with(".q6lab") {
+            return Ok(Qf);
+        }
         // Early local builds used .qf. Other applications use it too, so
         // require the full signature before treating it as a QuarkFold file.
         if name.ends_with(".qf") && qf::has_signature(path) {

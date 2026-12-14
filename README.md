@@ -31,7 +31,7 @@
 </p>
 <p align="center">
   <a href="#archive-benchmarks"><strong>Compare size, creation time and extraction time on five public datasets</strong></a><br>
-  <a href="benchmarks/3b886d9/RESULTS.md">Development results on Windows, Linux and macOS</a> &nbsp;·&nbsp; <a href="benchmarks/3b886d9/PAIRED.md">v5 and v6 trials</a><br>
+  <a href="benchmarks/3b886d9/RESULTS.md">Development results on Windows, Linux and macOS</a> &nbsp;·&nbsp; <a href="benchmarks/hybrid/README.md">QFold v5 and v6 trials</a><br>
   <sub>QuarkFold 0.3.0 · Windows x64 · <a href="benchmarks/v0.3.0/README.md">All settings and raw data</a></sub>
 </p>
 
@@ -50,7 +50,7 @@ Every package includes the [CLI](#command-line). No external archiver is require
 > [!NOTE]
 > **New in 0.4.0** - Track time remaining and compression ratio, choose [Max CPU](#desktop-changes-in-040), and try [format-specific presets](#recommended-creation-settings). QFold v5 adds [adaptive and thorough matching](#qfold-v5-options).
 
-> **New in 0.3.0** - Create LZMA and Lzip TAR archives, open Microsoft Cabinet files, and browse app packages and comics. See [supported formats](#formats), the separate [experimental Zarr plugin](zarr/README.md) and the [new license](#licensing).
+> **New in 0.3.0** - Create LZMA and Lzip TAR archives, open Microsoft Cabinet files, and browse app packages and comics. See [supported formats](#formats), the separate [Zarr plugin](zarr/README.md) and the [new license](#licensing).
 >
 > **New in 0.2.2** · Select files and folders together in Windows Explorer and open one Create archive dialog. An optional [Windows 11 menu preview](#install-on-windows) is available separately.
 >
@@ -172,7 +172,7 @@ Small selections use ZIP, which can store individual files unchanged. Fast and B
 - **Balanced** tries Gzip and Brotli, choosing the smaller of the two if it saves at least 12% over Zstandard on the sample.
 - **Small** compares Zstandard, Brotli, Gzip, Bzip2 and XZ and picks the smallest sample. It uses ZIP if none saves more than 1%.
 
-Sampling skips archive headers and can miss unusual files. Choose an explicit extension if the recipient needs a particular format. Auto never selects experimental `.qfold`.
+Sampling skips archive headers and can miss unusual files. Choose an explicit extension if the recipient needs a particular format. Auto never selects `.qfold`.
 
 </details>
 
@@ -205,7 +205,7 @@ QuarkFold 0.4.0 writes 13 formats. CAB files, software packages and comic archiv
 
 | Extension | Method | Operations |
 |---|---|---|
-| .qfold | QuarkFold v2 / v3 / v4 / v5 (experimental) | Create, list, test, extract |
+| .qfold | QuarkFold v2 / v3 / v4 / v5 | Create, list, test, extract |
 | .zip | Deflate or Store, chosen per file | Create, list, test, extract |
 | .7z | LZMA2, optional solid groups | Create, list, test, extract |
 | .tar.zst | Zstandard | Create, list, test, extract |
@@ -229,17 +229,17 @@ Package support covers the files inside each container, subject to its reader's 
 
 ## Zarr for scientific data
 
-The experimental [Python plugin](zarr/README.md) compresses Zarr chunks independently. Read one tile of a satellite image without unpacking the rest. It supports Zarr storage formats 2 and 3 through Zarr-Python 3. Each reader needs the plugin installed.
+The [Python plugin](zarr/README.md) compresses Zarr chunks independently. Read one tile of a satellite image without unpacking the rest. It supports Zarr storage formats 2 and 3 through Zarr-Python 3. Each reader needs the plugin installed.
 
 In a source build, [convert an existing local array](zarr/README.md#convert-an-existing-local-array) with `python -m quarkfold_zarr convert input.zarr output.zarr`. The converter checks the metadata and compares each restored chunk with its source before publishing a new store.
 
 On one [8 MiB Sentinel-2B crop](zarr/SENTINEL.md) used in development, QFold Fast made the smallest lossless uint16 chunks. Zstd 1 was fastest to write and read. Blosc Zstd 3 with bitshuffle produced the smallest lossless output when we converted the same pixels to float32. The [raw results](zarr/results/) include memory measurements and a separate lossy BitRound experiment.
 
-## Experimental QuarkFold archives
+## QuarkFold archives
 
 [Why QFold v5 can recover the original bytes](QFOLD-PROOF.md) explains the matching assumption, proves the block transforms are reversible and derives the exact archive size formula.
 
-QFold v5 is the default for new QFold archives. The experimental label means the archive format may evolve. Keep a separate backup of important files. Choose **Add → .qfold** to use QFold. It compresses independent blocks in parallel. It can predict numbers in logs and CSV files, separate correlated binary fields before Zstandard compression or store bytes unchanged. Each block keeps the smallest representation tried.
+QFold v5 is the default for new QFold archives. Keep a separate backup of important files. Choose **Add → .qfold** to use QFold. It compresses independent blocks in parallel. It can predict numbers in logs and CSV files, separate correlated binary fields before Zstandard compression or store bytes unchanged. Each block keeps the smallest representation tried.
 
 | Archive version | When QuarkFold uses it | Reader |
 |---|---|---|
@@ -278,7 +278,7 @@ quarkfold extract backup.qfold restored --memory-mib 128
 
 **Worker memory** is a session setting in the creation dialog. The CLI accepts a QFold target of 64–65,536 MiB. It reduces worker counts and matching table sizes. Directory metadata, codec allocations and other buffers can raise total RAM above the target. Compare results can be sorted by size, creation time or test time. **Copy results** copies tab-separated measurements without paths.
 
-The separate [v6 research lab](QFOLD-V6.md) tests byte-stream strategies. It has no production archive extension. Keep backups in an established format.
+The separate [v6 research lab](QFOLD-V6.md) compares a single-stream codec with an [indexed hybrid](QFOLD-V6.md#indexed-hybrid). The hybrid supports password protection and extraction of selected files and folders. Its `.q6lab` archives require the dedicated CLI or desktop build. Use `.qfold` for ordinary archives. [View the comparisons](benchmarks/hybrid/README.md).
 
 ### Recovery records
 
@@ -312,6 +312,24 @@ quarkfold extract revisions.qfold restored-revisions
 
 ## Archive benchmarks
 
+### QFold v6 compared with v5 and other formats
+
+[Seven settings on two datasets](benchmarks/hybrid/FORMATS.md) · [V5 and v6 on larger files](benchmarks/hybrid/README.md) · [Memory, ranges and raw results](benchmarks/hybrid/TABLES.md)
+
+**Silesia · 211,938,580 bytes.** V6 created the archive fastest. V5 restored it fastest. 7-Zip produced the smallest archive. On Canterbury, TAR + LZ4 created fastest and v6 extracted fastest.
+
+✅ marks the smallest archive and fastest times among these seven settings. Each number is the median of three runs on Windows. All extracted bytes matched. The ZIP and TAR rows use QuarkFold 0.4.0 Balanced. V6 requires the [separate hybrid build](QFOLD-V6.md#indexed-hybrid).
+
+| Method | Archive bytes | Create ms | Extract ms |
+|---|---:|---:|---:|
+| QFold v5 | 63,591,101 | 128.38 | ✅ 80.66 |
+| QFold v6 | 62,961,387 | ✅ 108.62 | 85.94 |
+| TAR + Zstandard | 66,217,133 | 140.94 | 202.49 |
+| TAR + LZ4 | 101,809,576 | 337.32 | 139.64 |
+| ZIP | 68,896,184 | 1,822.60 | 334.13 |
+| 7-Zip 7z -mx5 | ✅ 49,597,377 | 15,331.01 | 804.36 |
+| RAR -m3 | 54,211,743 | 2,178.24 | 392.90 |
+
 ### Development builds
 
 [Full comparison](benchmarks/3b886d9/RESULTS.md) · [Paired measurements and v6 lab](benchmarks/3b886d9/PAIRED.md) · [All writers and raw CSVs](benchmarks/3b886d9/README.md)
@@ -326,25 +344,25 @@ On Calgary, QuarkFold created a ZIP in 19.98 ms versus 98.01 ms with 7-Zip defau
 
 [All configurations and raw CSVs](benchmarks/v0.3.0/README.md) · [How to reproduce](BENCHMARKS.md#reproduce) · [Individual files](benchmarks/v0.3.0/README.md#individual-files) · [Synthetic tests](BENCHMARKS.md#project-versions)
 
-**QuarkFold 0.3.0 on Windows x64.** The table compares the two built-in Balanced writers with GNU tar piped to XZ Extreme. These are different speed and size choices. The full tables include faster XZ levels, standalone Zstandard, 7-Zip, RAR and other writers.
+**QuarkFold 0.3.0 on Windows x64.** Checks compare the three rows shown for each input. The table compares the two built-in Balanced writers with GNU tar piped to XZ Extreme. These are different speed and size choices. The full tables include faster XZ levels, standalone Zstandard, 7-Zip, RAR and other writers.
 
 | Input | Setting | Archive bytes | Create (ms) | Extract (ms) |
 |---|---|---:|---:|---:|
-| [Calgary](benchmarks/v0.3.0/README.md#calgary) | QFold v5 | 1,045,720 | 14.21 | 11.58 |
+| [Calgary](benchmarks/v0.3.0/README.md#calgary) | QFold v5 | 1,045,720 | ✅ 14.21 | ✅ 11.58 |
 |  | tar.zst | 1,052,632 | 17.42 | 13.24 |
-|  | tar + XZ -9e | 851,820 | 647.08 | 25.93 |
-| [Canterbury](benchmarks/v0.3.0/README.md#canterbury) | QFold v5 | 630,019 | 13.87 | 9.95 |
+|  | tar + XZ -9e | ✅ 851,820 | 647.08 | 25.93 |
+| [Canterbury](benchmarks/v0.3.0/README.md#canterbury) | QFold v5 | 630,019 | ✅ 13.87 | ✅ 9.95 |
 |  | tar.zst | 632,879 | 14.88 | 11.57 |
-|  | tar + XZ -9e | 486,088 | 853.60 | 22.96 |
-| [Large Corpus](benchmarks/v0.3.0/README.md#large-corpus) | QFold v5 | 3,111,675 | 31.10 | 12.53 |
+|  | tar + XZ -9e | ✅ 486,088 | 853.60 | 22.96 |
+| [Large Corpus](benchmarks/v0.3.0/README.md#large-corpus) | QFold v5 | 3,111,675 | ✅ 31.10 | ✅ 12.53 |
 |  | tar.zst | 3,221,116 | 33.66 | 16.89 |
-|  | tar + XZ -9e | 2,555,756 | 2,946.62 | 60.27 |
-| [Silesia](benchmarks/v0.3.0/README.md#silesia) | QFold v5 | 63,591,101 | 306.56 | 86.59 |
-|  | tar.zst | 66,217,133 | 130.27 | 207.71 |
-|  | tar + XZ -9e | 48,447,820 | 56,884.14 | 1,050.35 |
-| [enwik9](benchmarks/v0.3.0/README.md#enwik9) | QFold v5 | 314,934,246 | 511.42 | 383.44 |
+|  | tar + XZ -9e | ✅ 2,555,756 | 2,946.62 | 60.27 |
+| [Silesia](benchmarks/v0.3.0/README.md#silesia) | QFold v5 | 63,591,101 | 306.56 | ✅ 86.59 |
+|  | tar.zst | 66,217,133 | ✅ 130.27 | 207.71 |
+|  | tar + XZ -9e | ✅ 48,447,820 | 56,884.14 | 1,050.35 |
+| [enwik9](benchmarks/v0.3.0/README.md#enwik9) | QFold v5 | 314,934,246 | ✅ 511.42 | ✅ 383.44 |
 |  | tar.zst | 312,103,265 | 551.29 | 956.59 |
-|  | tar + XZ -9e | 214,153,760 | 126,055.44 | 2,887.53 |
+|  | tar + XZ -9e | ✅ 214,153,760 | 126,055.44 | 2,887.53 |
 
 **Smallest archives.** Across [all tested settings](BENCHMARKS.md#smallest-archives), standalone 7-Zip at `-mx=9` made the smallest Canterbury archive (483,668 bytes). GNU tar with XZ Extreme made the smallest archives on the other four datasets. The settings tested vary by dataset.
 

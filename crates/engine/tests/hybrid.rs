@@ -1,0 +1,221 @@
+#[cfg(feature = "hybrid-lab")]
+use anyhow::Result;
+use quarkfold_engine::{Format, Job, create};
+use std::fs;
+
+#[cfg(not(feature = "hybrid-lab"))]
+#[test]
+fn standard_build_does_not_offer_lab_streams() {
+    assert!(Format::detect(std::path::Path::new("a.q6lab")).is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("x");
+    fs::write(&file, b"data").unwrap();
+    assert!(create(&dir.path().join("x.q6lab"), &[file], &Job::default()).is_err());
+}
+
+#[cfg(feature = "hybrid-lab")]
+#[test]
+fn hybrid_repeats_cross_frame_boundaries_and_restore_in_order() -> Result<()> {
+    use quarkfold_engine::{QfoldMode, extract, extract_selected, list, test};
+    let root = tempfile::tempdir()?;
+    let src = root.path().join("tree");
+    fs::create_dir_all(src.join("empty"))?;
+    let mut seed = 131u32;
+    let bytes: Vec<u8> = (0..(768 << 10))
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        })
+        .collect();
+    let mut data = Vec::new();
+    for i in 0..12 {
+        data.extend_from_slice(&bytes);
+        data.extend(std::iter::repeat_n(i, i as usize + 1));
+    }
+    fs::write(src.join("a"), &data)?;
+    fs::write(src.join("copy"), &data)?;
+    fs::write(src.join("zero"), [])?;
+    let packed = root.path().join("test.Q6LAB");
+    let mut job = Job::default();
+    assert_eq!(Format::detect(&packed)?, Format::Qf);
+    let summary = create(&packed, std::slice::from_ref(&src), &job)?;
+    assert!(summary.packed < 3 << 20);
+    assert_eq!(&fs::read(&packed)?[..8], b"Q6LAB\r\n\x02");
+    assert_eq!(list(&packed, &job)?.len(), 5);
+    for workers in [1, 4] {
+        let out = root.path().join(format!("restore-{workers}"));
+        job.options.threads = workers;
+        assert_eq!(test(&packed, &job)?, summary);
+        extract(&packed, &out, &job)?;
+        assert_eq!(fs::read(out.join("tree/a"))?, data);
+        assert_eq!(fs::read(out.join("tree/copy"))?, data);
+        assert!(out.join("tree/empty").is_dir());
+        assert_eq!(fs::metadata(out.join("tree/zero"))?.len(), 0);
+    }
+    let out = root.path().join("partial");
+    let partial = extract_selected(&packed, &out, &["tree/copy".into()], &job)?;
+    assert_eq!(partial.count, 1);
+    assert_eq!(fs::read(out.join("tree/copy"))?, data);
+    assert!(!out.join("tree/a").exists());
+    let out = root.path().join("failed");
+    let mut damaged = fs::read(&packed)?;
+    damaged[32] ^= 1;
+    fs::write(&packed, damaged)?;
+    assert!(extract(&packed, &out, &job).is_err());
+    assert!(!out.exists());
+    let invalid = root.path().join("invalid.q6lab");
+    job.options.qfold_mode = QfoldMode::Legacy;
+    assert!(create(&invalid, std::slice::from_ref(&src), &job).is_err());
+    assert!(!invalid.exists());
+    Ok(())
+}
+
+#[cfg(feature = "hybrid-lab")]
+#[test]
+fn hybrid_selection_follows_only_required_frames() -> Result<()> {
+    use quarkfold_engine::{
+        PasswordRejected, PasswordRequired, extract_selected, is_indexed, list_with_index, test,
+    };
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("files");
+    fs::create_dir_all(dir.join("selected"))?;
+    let mut state = 0x31415926u32;
+    let mut generate = || -> Vec<u8> {
+        (0..1 << 20)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect()
+    };
+    let a = generate();
+    let mut d = generate();
+    let mut e = generate();
+    // Unshared margins and middles keep the file-level shortlist empty.
+    d[150000..450000].copy_from_slice(&a[150000..450000]);
+    e[600000..900000].copy_from_slice(&d[600000..900000]);
+    fs::write(dir.join("a"), a)?;
+    for name in ["b", "c", "f", "g", "h"] {
+        fs::write(dir.join(name), generate())?;
+    }
+    fs::write(dir.join("d"), d)?;
+    fs::write(dir.join("selected/private-entry.bin"), &e)?;
+    let job = Job::default();
+    let file = root.path().join("test.q6lab");
+    create(&file, std::slice::from_ref(&dir), &job)?;
+    assert!(is_indexed(&file));
+    let raw = fs::read(&file)?;
+    let mut cursor = 8;
+    let mut offsets = vec![];
+    for _ in 0..8 {
+        offsets.push(cursor);
+        let size = u32::from_le_bytes(raw[cursor + 5..cursor + 9].try_into()?) as usize;
+        cursor += 13 + size;
+    }
+    assert_eq!(raw[offsets[3]] & 127, 5);
+    assert_eq!(raw[offsets[7]] & 127, 5);
+    let wanted = ["files/selected/".to_string()];
+    let entry = "files/selected/private-entry.bin";
+    let mut changed = raw.clone();
+    changed[offsets[1] + 70] ^= 1;
+    fs::write(&file, changed)?;
+    assert!(test(&file, &job).is_err());
+    let chosen = root.path().join("chosen");
+    extract_selected(&file, &chosen, &wanted, &job)?;
+    assert_eq!(fs::read(chosen.join(entry))?, e);
+    assert_eq!(fs::read_dir(chosen.join("files"))?.count(), 1);
+    let failed = root.path().join("failed");
+    for pos in [offsets[0] + 128, offsets[3], offsets[7] + 15] {
+        let mut changed = raw.clone();
+        changed[pos] ^= 128;
+        fs::write(&file, changed)?;
+        assert!(extract_selected(&file, &failed, &wanted, &job).is_err());
+        assert!(!failed.exists());
+    }
+    let protected = root.path().join("protected.q6lab");
+    let mut secure = Job::default();
+    secure.set_password("hybrid test".into())?;
+    let summary = create(&protected, &[dir], &secure)?;
+    let ciphertext = fs::read(&protected)?;
+    assert!(ciphertext.starts_with(b"age-encryption.org/v1\n"));
+    assert!(
+        !ciphertext
+            .windows(entry.len())
+            .any(|w| w == entry.as_bytes())
+    );
+    assert!(
+        list_with_index(&protected, &job)
+            .unwrap_err()
+            .is::<PasswordRequired>()
+    );
+    assert!(list_with_index(&protected, &secure)?.1);
+    assert_eq!(test(&protected, &secure)?, summary);
+    let full = root.path().join("full");
+    quarkfold_engine::extract(&protected, &full, &secure)?;
+    assert_eq!(fs::read(full.join(entry))?, e);
+    assert_eq!(fs::read_dir(full.join("files"))?.count(), 8);
+    let mut wrong = Job::default();
+    wrong.set_password("wrong".into())?;
+    assert!(
+        extract_selected(&protected, &failed, &wanted, &wrong)
+            .unwrap_err()
+            .is::<PasswordRejected>()
+    );
+    assert!(!failed.exists());
+    let out = root.path().join("decrypted");
+    let single = [entry.to_owned()];
+    assert_eq!(
+        extract_selected(&protected, &out, &single, &secure)?.count,
+        1
+    );
+    assert_eq!(fs::read(out.join(entry))?, e);
+    assert!(!out.join("files/a").exists());
+    let mut broken = ciphertext.clone();
+    broken[128 << 10] ^= 1;
+    fs::write(&protected, broken)?;
+    assert!(extract_selected(&protected, &failed, &single, &secure).is_err());
+    assert!(!failed.exists());
+    fs::write(&protected, &ciphertext[..ciphertext.len() - 1])?;
+    assert!(list_with_index(&protected, &secure).is_err());
+    Ok(())
+}
+
+#[cfg(feature = "hybrid-lab")]
+#[test]
+fn branch_frames_restore_individually_and_in_full() -> Result<()> {
+    use quarkfold_engine::{extract, extract_selected};
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("bin");
+    fs::create_dir(&dir)?;
+    let mut bytes = Vec::new();
+    while bytes.len() < (3 << 20) {
+        // Vary spacing so the fixed-stride shuffle doesn't win the probe.
+        let pos = bytes.len() as u32;
+        let gap = ((pos.wrapping_mul(2654435761)) >> 28) as usize;
+        bytes.extend(std::iter::repeat_n(0x90, gap));
+        bytes.extend([0x90, 0x48, 0x83, 0xc4, 0x28, 0xe8]);
+        bytes.extend(12345678u32.wrapping_sub(pos).to_le_bytes());
+        bytes.extend([0x45, 0x33, 0xc0, 0xff, 0xe9]);
+        bytes.extend(1200000u32.wrapping_sub(pos).to_le_bytes());
+    }
+    fs::write(dir.join("a"), &bytes)?;
+    fs::write(dir.join("b"), &bytes)?;
+    fs::write(dir.join("c"), b"other")?;
+    let file = root.path().join("code.q6lab");
+    let job = Job::default();
+    create(&file, &[dir], &job)?;
+    assert_eq!(fs::read(&file)?[8] & 127, 8);
+    let out = root.path().join("out");
+    extract_selected(&file, &out, &["bin/b".into(), "bin/c".into()], &job)?;
+    assert_eq!(fs::read(out.join("bin/b"))?, bytes);
+    assert_eq!(fs::read(out.join("bin/c"))?, b"other");
+    assert!(!out.join("bin/a").exists());
+    let all = root.path().join("full");
+    extract(&file, &all, &job)?;
+    assert_eq!(fs::read(all.join("bin/a"))?, bytes);
+    Ok(())
+}

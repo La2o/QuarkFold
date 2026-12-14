@@ -40,7 +40,7 @@ The chart and [full tables](README.md) use a separate run with three passes for 
 
 ## V6 lab
 
-The [experimental stream](../../QFOLD-V6.md) saved about 3.0% against the independent-block control on Silesia. Encoding took 386 ms versus 165 ms. It produced larger streams on Calgary, Canterbury, Large Corpus and enwik9. The largest savings were on synthetic project snapshots and shifted snapshots, where repeats are common. The experiment stays separate from the v5 writer. [See every timing and block choice](v6.csv).
+The [v6 lab stream](../../QFOLD-V6.md) saved about 3.0% against the independent-block control on Silesia. Encoding took 386 ms versus 165 ms. It produced larger streams on Calgary, Canterbury, Large Corpus and enwik9. The largest savings were on synthetic project snapshots and shifted snapshots, where repeats are common. The experiment stays separate from the v5 writer. [See every timing and block choice](v6.csv).
 
 ## Additional measurements
 

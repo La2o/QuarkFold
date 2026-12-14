@@ -1,5 +1,9 @@
 """Fast offline checks. Run with python scripts/test_archive_trials.py."""
 import csv
+from contextlib import redirect_stdout
+from io import StringIO
+import hybrid_formats
+import hybrid_report
 from pathlib import Path
 import shutil
 import tempfile
@@ -41,6 +45,40 @@ class ArchiveTests(unittest.TestCase):
                 verify(src, dest, False)
             (src / "a").rename(src / "c")
             self.assertNotEqual(digest, identity(src))
+
+    def test_format_winners(self):
+        folder = Path(__file__).resolve().parents[1] / "benchmarks/hybrid"
+        output = StringIO()
+        with redirect_stdout(output):
+            hybrid_formats.report(folder / "formats.csv")
+        tables = output.getvalue().strip()
+        self.assertIn(tables, (folder / "FORMATS.md").read_text(encoding="utf-8"))
+        self.assertIn(tables.split("### Silesia")[1].strip(),
+                      (folder.parents[1] / "README.md").read_text(encoding="utf-8"))
+        first = [{"create_ms": "101", "archive_bytes": "200"}]
+        second = [{"create_ms": "100", "archive_bytes": "199"}]
+        self.assertEqual(hybrid_report.marked((first, second), "create_ms"), ["101.00", "100.00"])
+        self.assertEqual(hybrid_report.marked((first, second), "archive_bytes"), ["200", "✅ 199"])
+
+    def test_hybrid_results(self):
+        folder = Path(__file__).resolve().parents[1] / "benchmarks/hybrid"
+        output = StringIO()
+        with redirect_stdout(output):
+            hybrid_report.render(folder)
+        self.assertEqual(output.getvalue().strip(),
+                         (folder / "TABLES.md").read_text(encoding="utf-8").strip())
+        self.assertEqual(len(hybrid_report.load(folder / "paired.csv")), 20)
+        self.assertEqual(len(hybrid_report.load(folder / "individual.csv")), 12)
+        self.assertEqual(len(hybrid_report.load(folder / "binaries.csv")), 2)
+        self.assertEqual(len(hybrid_report.load(folder / "large-check.csv")), 4)
+        rows = (folder / "individual.csv").read_text(encoding="utf-8").splitlines()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "invalid.csv"
+            for invalid in [rows[:-1], rows + [rows[1]],
+                            [row.replace(",yes", ",no") for row in rows]]:
+                path.write_text("\n".join(invalid), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    hybrid_report.load(path)
 
     def test_program_defaults(self):
         folder = Path(__file__).resolve().parents[1] / "benchmarks/43321a8"

@@ -1,5 +1,10 @@
 use super::*;
 use crate::indexed::Frame;
+#[cfg(feature = "hybrid-lab")]
+#[path = "decoder_selection.rs"]
+mod selection;
+#[cfg(feature = "hybrid-lab")]
+pub(crate) use selection::Selection;
 use std::{
     collections::VecDeque,
     sync::mpsc::{self, Receiver},
@@ -8,6 +13,8 @@ use std::{
 /// The payload and its output buffer move together to a worker and back.
 /// No output becomes visible to the TAR reader until its CRC passes.
 struct Block {
+    #[cfg(feature = "hybrid-lab")]
+    retain: bool,
     kind: u8,
     len: usize,
     crc: u32,
@@ -19,6 +26,8 @@ struct Block {
 impl Block {
     fn new() -> io::Result<Self> {
         Ok(Self {
+            #[cfg(feature = "hybrid-lab")]
+            retain: false,
             kind: RAW,
             len: 0,
             crc: 0,
@@ -28,8 +37,18 @@ impl Block {
         })
     }
 
-    fn load(&mut self, input: &mut impl Read, kind: u8, legacy: bool) -> io::Result<()> {
-        if kind > if legacy { ZSTD } else { SHUFFLE } {
+    fn load(&mut self, input: &mut impl Read, kind: u8, legacy: bool, lab: bool) -> io::Result<()> {
+        let limit = if legacy { ZSTD } else { SHUFFLE };
+        #[cfg(feature = "hybrid-lab")]
+        let (kind, limit) = if lab {
+            self.retain = kind & super::hybrid::RETAIN != 0;
+            (kind & !super::hybrid::RETAIN, super::hybrid::BRANCH)
+        } else {
+            (kind, limit)
+        };
+        #[cfg(not(feature = "hybrid-lab"))]
+        debug_assert!(!lab);
+        if kind > limit {
             return Err(invalid());
         }
         self.kind = kind;
@@ -37,6 +56,8 @@ impl Block {
         let packed = u32::from_le_bytes(take(input)?) as usize;
         self.crc = u32::from_le_bytes(take(input)?);
         let limit = if legacy { 256 << 10 } else { BLOCK };
+        #[cfg(feature = "hybrid-lab")]
+        let limit = if lab { LARGE } else { limit };
         if !(1..=limit).contains(&self.len) || !(1..=self.len).contains(&packed) {
             return Err(invalid());
         }
@@ -78,6 +99,28 @@ impl Block {
                     self.bytes = shuffle::inverse(&self.bytes, stride);
                 }
             }
+            #[cfg(feature = "hybrid-lab")]
+            super::hybrid::PATCH => {
+                return Ok(self);
+            }
+            #[cfg(feature = "hybrid-lab")]
+            super::hybrid::BRANCH => {
+                self.bytes.resize(self.len, 0);
+                if self
+                    .zstd
+                    .decompress_to_buffer(&self.payload, self.bytes.as_mut_slice())?
+                    != self.len
+                {
+                    return Err(invalid());
+                }
+                super::branch::transform(&mut self.bytes, true);
+            }
+            #[cfg(feature = "hybrid-lab")]
+            super::hybrid::FOUR => self.bytes = super::four::decode(&self.payload, self.len)?,
+            #[cfg(feature = "hybrid-lab")]
+            super::hybrid::PACKED_ROWS => {
+                self.bytes = super::hybrid::decode_rows(&self.payload, self.len)?;
+            }
             _ => return Err(invalid()),
         }
         if self.bytes.len() != self.len || crc32fast::hash(&self.bytes) != self.crc {
@@ -90,7 +133,7 @@ impl Block {
 pub(crate) fn decode_frame(input: &mut impl Read, frame: &Frame) -> io::Result<Vec<u8>> {
     let [kind] = take(input)?;
     let mut block = Block::new()?;
-    block.load(input, kind, false)?;
+    block.load(input, kind, false, false)?;
     if !block.matches(frame) {
         return Err(invalid());
     }
@@ -101,6 +144,8 @@ pub(crate) struct Decoder<R> {
     expected: Option<std::vec::IntoIter<Frame>>,
     input: R,
     legacy: bool,
+    #[cfg(feature = "hybrid-lab")]
+    history: VecDeque<Vec<u8>>,
     version: u8,
     pool: Option<rayon::ThreadPool>,
     pending: VecDeque<Receiver<io::Result<Block>>>,
@@ -130,8 +175,13 @@ impl<R: Read> Decoder<R> {
         frames: Option<Vec<Frame>>,
     ) -> io::Result<Self> {
         let magic = take::<8>(&mut input)?;
+        let version = if frames.is_some() && &magic != V5 {
+            6
+        } else {
+            magic[7]
+        };
         let recognized = if frames.is_some() {
-            &magic == V5
+            crate::indexed::signature(&magic)
         } else {
             [MAGIC, V1, V3, V4].contains(&&magic)
         };
@@ -155,7 +205,9 @@ impl<R: Read> Decoder<R> {
             input,
             expected: frames.map(Vec::into_iter),
             legacy: &magic == V1,
-            version: magic[7],
+            #[cfg(feature = "hybrid-lab")]
+            history: VecDeque::new(),
+            version,
             pool,
             pending: VecDeque::new(),
             current: None,
@@ -168,6 +220,24 @@ impl<R: Read> Decoder<R> {
 
     fn next(&mut self) -> io::Result<()> {
         let mut reuse = self.current.take();
+        #[cfg(feature = "hybrid-lab")]
+        if self.version == 6
+            && let Some(b) = reuse.as_mut()
+        {
+            // Only frames explicitly marked as possible dictionary sources
+            // need to keep their bytes. Empty slots still count for distance.
+            self.history.push_back(if b.retain {
+                std::mem::take(&mut b.bytes)
+            } else {
+                Vec::new()
+            });
+            if self.history.len() > super::hybrid::WINDOW {
+                let old = self.history.pop_front().unwrap();
+                if old.capacity() > b.bytes.capacity() {
+                    b.bytes = old;
+                }
+            }
+        }
         let limit = self
             .pool
             .as_ref()
@@ -194,7 +264,7 @@ impl<R: Read> Decoder<R> {
                 Some(b) => b,
                 None => Block::new()?,
             };
-            block.load(&mut self.input, kind, self.legacy)?;
+            block.load(&mut self.input, kind, self.legacy, self.version == 6)?;
             if let Some(expected) = &mut self.expected
                 && !block.matches(&expected.next().ok_or_else(invalid)?)
             {
@@ -216,6 +286,15 @@ impl<R: Read> Decoder<R> {
                 rx.recv()
                     .map_err(|_| io::Error::other("QF worker stopped"))??,
             );
+        }
+        #[cfg(feature = "hybrid-lab")]
+        if let Some(block) = &mut self.current
+            && block.kind == super::hybrid::PATCH
+        {
+            super::hybrid::restore(&block.payload, block.len, &self.history, &mut block.bytes)?;
+            if crc32fast::hash(&block.bytes) != block.crc {
+                return Err(invalid());
+            }
         }
         if let Some(block) = &self.current {
             self.bytes = self

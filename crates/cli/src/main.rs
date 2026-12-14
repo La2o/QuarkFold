@@ -56,7 +56,7 @@ enum Action {
         /// Request indexed QFold v5 explicitly (default for .qfold).
         #[arg(long, conflicts_with_all=["auto","legacy","deduplicate","deep_deduplicate"])]
         indexed: bool,
-        /// Scan all eligible files for matching sections in indexed QFold v5.
+        /// Scan all eligible files for matching sections in indexed QFold.
         #[arg(long, conflicts_with_all=["auto","legacy","deduplicate","deep_deduplicate"])]
         thorough: bool,
         /// Create a compatible QFold v2 archive for older readers.
@@ -76,7 +76,7 @@ enum Action {
     Extract {
         archive: PathBuf,
         destination: PathBuf,
-        /// Restore a v5 entry by its full archive path. Repeat for more entries.
+        /// Restore an indexed QFold file or folder by its full archive path. Repeat for more entries.
         #[arg(long)]
         select: Vec<String>,
     },

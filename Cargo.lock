@@ -3270,6 +3270,7 @@ dependencies = [
  "flate2",
  "lz4_flex",
  "lzma-rust2 0.26.1",
+ "memchr",
  "ms-cabinet",
  "rar-reader",
  "rayon",

@@ -126,6 +126,11 @@ impl Scan<'_> {
         let file = RefCell::new(file);
         let mut main = Ranges::new(&file, &map);
         let mut deps = Ranges::new(&file, &map);
+        #[cfg(feature = "hybrid-lab")]
+        if dir.hybrid {
+            main.hybrid = Some((qf::Selection::default(), self.job));
+            deps.hybrid = Some((qf::Selection::default(), self.job));
+        }
         for (i, r) in chosen {
             let e = &r.entry;
             self.visit(
@@ -179,6 +184,8 @@ struct Ranges<'a> {
     pos: u64,
     base: u64,
     cache: Vec<u8>,
+    #[cfg(feature = "hybrid-lab")]
+    hybrid: Option<(qf::Selection, &'a Job)>,
 }
 impl<'a> Ranges<'a> {
     fn new(file: &'a RefCell<Box<dyn ReadSeek>>, map: &'a [Block]) -> Self {
@@ -188,6 +195,8 @@ impl<'a> Ranges<'a> {
             pos: 0,
             base: 0,
             cache: vec![],
+            #[cfg(feature = "hybrid-lab")]
+            hybrid: None,
         }
     }
     fn copy(&mut self, pos: u64, n: u64, to: &mut Target) -> Result<()> {
@@ -212,8 +221,23 @@ impl Read for Ranges<'_> {
                 .filter(|b| self.pos < b.start + u64::from(b.frame.raw))
                 .ok_or_else(|| io::Error::other("Invalid QFold offset"))?;
             let mut file = self.file.borrow_mut();
-            file.seek(SeekFrom::Start(block.physical))?;
-            self.cache = qf::decode_frame(&mut *file, &block.frame)?;
+            let ordinary = |input: &mut Box<dyn ReadSeek>| {
+                input.seek(SeekFrom::Start(block.physical))?;
+                qf::decode_frame(input, &block.frame)
+            };
+            #[cfg(feature = "hybrid-lab")]
+            let bytes = if let Some((selection, job)) = &mut self.hybrid {
+                selection.read(&mut *file, index - 1, |i| {
+                    job.check()?;
+                    let frame = &self.map[i];
+                    Ok((frame.physical, frame.frame))
+                })?
+            } else {
+                ordinary(&mut file)?
+            };
+            #[cfg(not(feature = "hybrid-lab"))]
+            let bytes = ordinary(&mut file)?;
+            self.cache = bytes;
             self.base = block.start;
         }
         let off = (self.pos - self.base) as usize;

@@ -1,8 +1,18 @@
-//! Experimental QF v2 with backward-compatible v1 decoding.
+//! QF v2 with backward-compatible v1 decoding.
 use std::io::{self, Read};
 
+#[cfg(feature = "hybrid-lab")]
+mod branch;
 mod delta;
 mod encoder;
+#[cfg(feature = "hybrid-lab")]
+mod four;
+#[cfg(feature = "hybrid-lab")]
+mod hybrid;
+#[cfg(feature = "hybrid-lab")]
+pub(crate) const LARGE: usize = 4 << 20;
+#[cfg(feature = "hybrid-lab")]
+pub(crate) use hybrid::{diverse, use_window};
 mod rows;
 mod shuffle;
 pub(super) use encoder::{COMPACT_LIMIT, encode, single};
@@ -42,11 +52,14 @@ fn take<const N: usize>(input: &mut impl Read) -> io::Result<[u8; N]> {
 }
 
 mod decoder;
+#[cfg(feature = "hybrid-lab")]
+pub(crate) use decoder::Selection;
 pub(super) use decoder::{Decoder, decode_frame};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     fn roundtrip(raw: &[u8], threads: usize) -> Vec<u8> {
         let mut output = Vec::new();

@@ -1,0 +1,623 @@
+//! Opt-in indexed stream experiment. Never emit these tags in .qfold archives.
+use super::{RAW, ROWS, invalid, rows, take};
+use fastcdc::v2020::FastCDC;
+use std::{
+    collections::VecDeque,
+    io::{self, Read},
+    sync::{Arc, OnceLock},
+};
+use zstd::bulk::Compressor;
+pub(super) const RETAIN: u8 = 128;
+pub(super) const PATCH: u8 = 5;
+pub(super) const PACKED_ROWS: u8 = 6;
+pub(super) const FOUR: u8 = 7;
+pub(super) const BRANCH: u8 = 8;
+pub(super) const WINDOW: usize = 8;
+const MIN: usize = 4096;
+const MAX_MATCHES: usize = super::LARGE / MIN;
+
+struct Piece {
+    bytes: Vec<u8>,
+    anchors: OnceLock<Vec<(u64, usize)>>,
+}
+impl Piece {
+    // Index a word at each content-dependent cut. A common word alone
+    // cannot create a reference, even for an adversarial anchor collision.
+    fn anchors(&self) -> &[(u64, usize)] {
+        self.anchors.get_or_init(|| {
+            let mut a = Vec::new();
+            for p in FastCDC::new(&self.bytes, MIN, 16 << 10, 64 << 10) {
+                let end = p.offset + p.length;
+                if p.length >= 8 {
+                    a.push((
+                        u64::from_le_bytes(self.bytes[end - 8..end].try_into().unwrap()),
+                        end - 8,
+                    ));
+                }
+            }
+            a
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct History(VecDeque<Option<Arc<Piece>>>);
+pub(super) struct Task {
+    present: Option<Arc<Piece>>,
+    prior: Vec<(u8, Arc<Piece>)>,
+    level: i32,
+}
+
+pub(crate) fn use_window(sizes: impl Iterator<Item = u64>) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0;
+    for n in sizes {
+        if !(2 << 20..=((WINDOW - 2) * super::BLOCK) as u64).contains(&n) || !seen.insert(n) {
+            return false;
+        }
+        total += n;
+    }
+    total >= 16 << 20
+}
+
+pub(crate) fn diverse(sample: &[u8]) -> bool {
+    // Plain text rarely has many high bytes. Avoid populating a frequency
+    // table unless the sample could have at least 237 distinct symbols.
+    if sample.iter().filter(|v| !v.is_ascii()).count() < 109 {
+        return false;
+    }
+    let mut seen = [false; 256];
+    let mut n = 0;
+    for &b in sample {
+        n += usize::from(!seen[b as usize]);
+        seen[b as usize] = true;
+    }
+    n >= 237
+}
+
+impl History {
+    pub(super) fn prepare(&mut self, raw: &[u8], level: i32) -> Task {
+        // Sparse sampling keeps the CDC search off ordinary text and numeric data.
+        let candidate = raw.len() >= 2 * MIN
+            && [1, 3, 5, 7].iter().any(|i| {
+                let p = (raw.len() - 1024) * i / 8;
+                diverse(&raw[p..p + 1024])
+            });
+        let present = candidate.then(|| {
+            Arc::new(Piece {
+                bytes: raw.to_vec(),
+                anchors: OnceLock::new(),
+            })
+        });
+        let prior = if candidate {
+            self.0
+                .iter()
+                .rev()
+                .enumerate()
+                .filter_map(|(i, b)| Some(((i + 1) as u8, b.clone()?)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if self.0.len() == WINDOW {
+            self.0.pop_front();
+        }
+        self.0.push_back(present.clone());
+        Task {
+            present,
+            prior,
+            level,
+        }
+    }
+}
+struct Match {
+    start: usize,
+    source: usize,
+    len: usize,
+    back: u8,
+}
+
+fn extend(a: &[u8], b: &[u8], mut x: usize, mut y: usize, lower: usize, back: u8) -> Option<Match> {
+    let mut n = 0;
+    let end = (a.len() - x).min(b.len() - y);
+    while n + 128 <= end && a[x + n..x + n + 128] == b[y + n..y + n + 128] {
+        n += 128;
+    }
+    while n < end && a[x + n] == b[y + n] {
+        n += 1;
+    }
+    while x >= lower + 128 && y >= 128 && a[x - 128..x] == b[y - 128..y] {
+        x -= 128;
+        y -= 128;
+        n += 128;
+    }
+    while x > lower && y > 0 && a[x - 1] == b[y - 1] {
+        x -= 1;
+        y -= 1;
+        n += 1;
+    }
+    (n >= MIN).then_some(Match {
+        start: x,
+        source: y,
+        len: n,
+        back,
+    })
+}
+
+impl Task {
+    pub(super) fn retain(&self) -> bool {
+        self.present.is_some()
+    }
+
+    fn matches(&self, here: &Piece) -> Vec<Match> {
+        let mut found = Vec::new();
+        let mut lower = 0;
+        if self.prior.is_empty() {
+            here.anchors();
+            return found;
+        }
+        let mut index = std::collections::HashMap::new();
+        for (back, src) in &self.prior {
+            for &(key, y) in src.anchors() {
+                index.entry(key).or_insert((*back, src, y));
+            }
+        }
+        for &(key, x) in here.anchors() {
+            if x < lower {
+                continue;
+            }
+            if let Some(&(back, src, y)) = index.get(&key)
+                && let Some(m) = extend(&here.bytes, &src.bytes, x, y, lower, back)
+            {
+                lower = m.start + m.len;
+                found.push(m);
+            }
+        }
+        found
+    }
+
+    fn patch(&self, raw: &[u8], hits: &[Match], out: &mut Vec<u8>) -> io::Result<()> {
+        let mut literals = Vec::new();
+        let mut next = 0;
+        out.extend_from_slice(&(hits.len() as u16).to_le_bytes());
+        for m in hits {
+            literals.extend_from_slice(&raw[next..m.start]);
+            next = m.start + m.len;
+            out.push(m.back);
+            for v in [m.start, m.source, m.len] {
+                out.extend_from_slice(&(v as u32).to_le_bytes());
+            }
+        }
+        literals.extend_from_slice(&raw[next..]);
+        // Only pay for a shared dictionary on compressible residuals.
+        // Select the tail from the largest confirmed match, not the last block.
+        let mut kind = 0;
+        let mut payload = literals.as_slice();
+        let plain;
+        let shared;
+        if literals.len() >= 512 {
+            plain = zstd::bulk::compress(&literals, 3)?;
+            if plain.len() < payload.len() {
+                kind = 1;
+                payload = &plain;
+            }
+            if let Some(best) = hits.iter().max_by_key(|m| m.len)
+                && literals.len() >= 8192
+                && payload.len() * 10 < literals.len() * 9
+                && let Some((_, piece)) = self.prior.iter().find(|(b, _)| *b == best.back)
+                && let Some(dict) = dictionary(&piece.bytes)
+            {
+                let sample = &literals[..8192];
+                let mut coder = Compressor::with_dictionary(3, dict)?;
+                if coder.compress(sample)?.len() * 10 < zstd::bulk::compress(sample, 3)?.len() * 9 {
+                    shared = coder.compress(&literals)?;
+                    if shared.len() < payload.len() {
+                        kind = 1 + best.back;
+                        payload = &shared;
+                    }
+                }
+            }
+        }
+        out.push(kind);
+        out.extend_from_slice(payload);
+        Ok(())
+    }
+
+    pub(super) fn encode(
+        &self,
+        raw: &[u8],
+        encoder: &mut Compressor<'_>,
+        out: &mut Vec<u8>,
+    ) -> io::Result<Option<u8>> {
+        if let Some(here) = &self.present {
+            let hits = self.matches(here);
+            if hits.iter().map(|m| m.len).sum::<usize>() >= raw.len() / 16 {
+                self.patch(raw, &hits, out)?;
+                return Ok(Some(PATCH));
+            }
+            // A broad alphabet alone cannot rule out local repetition.
+            // Use a fast full-block pass before deciding to store raw bytes.
+            if raw.len() >= 65536
+                && diverse(&raw[raw.len() - 1024..])
+                && raw
+                    .chunks(65536)
+                    .all(|s| s.len() < 1024 || diverse(&s[..1024]))
+            {
+                let fast = zstd::bulk::compress(raw, 1)?;
+                if fast.len() >= raw.len() {
+                    return Ok(Some(RAW));
+                }
+                if fast.len() * 100 > raw.len() * 99 {
+                    *out = fast;
+                    return Ok(Some(super::ZSTD));
+                }
+            }
+        }
+        if super::four::encode(raw, out)? {
+            return Ok(Some(FOUR));
+        }
+        // Use a small paired probe to avoid a redundant full plain pass on
+        // 16-bit data and fixed-width records. Keep the ordinary path for uncertain samples.
+        if raw.len() >= 256 << 10 {
+            let delta = super::delta::promising(raw);
+            let stride = if delta {
+                None
+            } else {
+                super::shuffle::detect(raw)
+            };
+            if delta || stride.is_some() {
+                // Keep record alignment identical across the four sample slices.
+                let align = stride.unwrap_or(2);
+                let len = 8192 / align * align;
+                let transform = |bytes: &[u8]| match stride {
+                    Some(n) => super::shuffle::forward(bytes, n),
+                    None => super::delta::forward(bytes),
+                };
+                let mut probe = Vec::with_capacity(32768);
+                for i in [1, 3, 5, 7] {
+                    let pos = (raw.len() - len) * i / 8 / align * align;
+                    probe.extend_from_slice(&raw[pos..pos + len]);
+                }
+                let transformed = transform(&probe);
+                if zstd::bulk::compress(&transformed, 1)?.len() * 100
+                    < zstd::bulk::compress(&probe, 1)?.len() * if delta { 90 } else { 96 }
+                {
+                    let data = transform(raw);
+                    // Reset sticky match parameters from a previous frame in the slot.
+                    if matches!(self.level, 3 | 5) {
+                        use zstd::zstd_safe::CParameter::*;
+                        encoder.set_parameter(WindowLog(0))?;
+                        encoder.set_parameter(MinMatch(0))?;
+                        encoder.set_parameter(ChainLog(0))?;
+                        encoder.set_parameter(HashLog(0))?;
+                    }
+                    encoder.compress_to_buffer(&data, out)?;
+                    if out.len() + 1 < raw.len() {
+                        if let Some(n) = stride {
+                            out.insert(0, n as u8);
+                            return Ok(Some(super::SHUFFLE));
+                        }
+                        return Ok(Some(super::DELTA16));
+                    }
+                    out.clear();
+                }
+            }
+        }
+        // Very dense numeric records can go straight to the row codec.
+        // Space-padded tables often compress well with the ordinary path.
+        if raw.len() >= 32768
+            && raw[..512].iter().filter(|b| b.is_ascii_digit()).count() > 320
+            && rows::promising(raw, raw.len() / 4)
+            && let Some(data) = rows::encode(raw)
+            && data.len() * 6 < raw.len()
+        {
+            let packed = zstd::bulk::compress(&data, 1)?;
+            if packed.len() + 4 < data.len() {
+                out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                out.extend_from_slice(&packed);
+                return Ok(Some(PACKED_ROWS));
+            }
+            out.extend_from_slice(&data);
+            return Ok(Some(ROWS));
+        }
+        if matches!(self.level, 3 | 5) {
+            use zstd::zstd_safe::CParameter::{ChainLog, HashLog, MinMatch, WindowLog};
+            let mut m = 0;
+            let mut window = 0;
+            let mut chain = 0;
+            let mut hash = 0;
+            if raw.len() >= 8192 {
+                let s = &raw[raw.len() / 2..raw.len() / 2 + 4096];
+                let zero = s.iter().filter(|b| **b == 0).count();
+                let spaces = s.iter().filter(|b| **b == b' ').count();
+                if raw.len() > 3 << 20 && self.level == 3 && zero == 0 && spaces >= 160 {
+                    // Sustained text streams can trade a shorter chain for
+                    // a longer frame without growing the match hash table.
+                    m = 5;
+                    window = 21;
+                    // Markup and denser tokens benefit from a wider table.
+                    // Ordinary prose can use a smaller, cache-friendly one.
+                    let dense = spaces < 480
+                        || s.iter()
+                            .filter(|&&b| matches!(b, b'[' | b'<' | b'|' | b'{'))
+                            .count()
+                            >= 160;
+                    (hash, chain) = if dense { (18, 14) } else { (17, 15) };
+                } else if (480..=1200).contains(&spaces) && zero == 0 {
+                    if !s.iter().any(|&b| matches!(b, b'[' | b'<' | b'|' | b'{'))
+                        && raw.len() >= 512 << 10
+                    {
+                        m = 6;
+                    }
+                    if self.level == 3
+                        && m == 0
+                        && s.iter()
+                            .filter(|&&b| matches!(b, b'[' | b'<' | b'|' | b'{'))
+                            .count()
+                            >= 128
+                    {
+                        // A larger short-match table and shorter chain are a
+                        // better tradeoff for densely marked-up text.
+                        m = 5;
+                        chain = 14;
+                        hash = 18;
+                    }
+                } else if self.level == 3 && zero > 512 {
+                    m = 4;
+                    if raw.len() > 2 << 20 {
+                        // Short binary matches are common in zero-padded
+                        // records. Keep the search in a nearby working set.
+                        chain = 15;
+                        hash = 17;
+                        window = 19;
+                    }
+                }
+            }
+            // Short tails use a size-dependent default. Explicitly reset
+            // parameters when reusing a compressor across unrelated frames.
+            if raw.len() < 128 << 10 {
+                m = 0;
+                hash = 0;
+                chain = 0;
+            }
+            encoder.set_parameter(WindowLog(window))?;
+            encoder.set_parameter(MinMatch(m))?;
+            encoder.set_parameter(ChainLog(chain))?;
+            encoder.set_parameter(HashLog(hash))?;
+        }
+        Ok(None)
+    }
+}
+fn dictionary(bytes: &[u8]) -> Option<&[u8]> {
+    let tail = &bytes[bytes.len().saturating_sub(65536)..];
+    (!tail.is_empty() && !tail.starts_with(&0xec30a437u32.to_le_bytes())).then_some(tail)
+}
+pub(super) fn decode_rows(mut data: &[u8], len: usize) -> io::Result<Vec<u8>> {
+    let n = u32::from_le_bytes(take(&mut data)?) as usize;
+    if n == 0 || n > len {
+        return Err(invalid());
+    }
+    let bytes = zstd::bulk::decompress(data, n)?;
+    if bytes.len() != n {
+        return Err(invalid());
+    }
+    rows::decode(&bytes, len)
+}
+pub(super) fn restore(
+    data: &[u8],
+    len: usize,
+    prior: &VecDeque<Vec<u8>>,
+    out: &mut Vec<u8>,
+) -> io::Result<()> {
+    restore_with(data, len, out, |back: u8| {
+        prior
+            .iter()
+            .rev()
+            .nth(usize::from(back).checked_sub(1).ok_or_else(invalid)?)
+            .map(Vec::as_slice)
+            .ok_or_else(invalid)
+    })
+}
+
+fn copy_count(input: &mut impl Read) -> io::Result<usize> {
+    let count = u16::from_le_bytes(take(input)?) as usize;
+    if !(1..=MAX_MATCHES).contains(&count) {
+        return Err(invalid());
+    }
+    Ok(count)
+}
+
+// Probe only the copy table and optional dictionary ID. Never trust an
+// unchecked distance as a frame number, including on the second read.
+pub(super) fn dependencies(mut input: impl Read) -> io::Result<u8> {
+    let mut mask = 0;
+    let mut add = |back: u8| -> io::Result<()> {
+        if !(1..=WINDOW as u8).contains(&back) {
+            return Err(invalid());
+        }
+        mask |= 1u8 << (back - 1);
+        Ok(())
+    };
+    for _ in 0..copy_count(&mut input)? {
+        add(take::<13>(&mut input)?[0])?;
+    }
+    let [dict] = take(&mut input)?;
+    if dict > 1 {
+        add(dict - 1)?;
+    }
+    Ok(mask)
+}
+
+pub(super) fn restore_with<'a>(
+    mut data: &[u8],
+    len: usize,
+    out: &mut Vec<u8>,
+    history: impl Fn(u8) -> io::Result<&'a [u8]>,
+) -> io::Result<()> {
+    let count = copy_count(&mut data)?;
+    let mut copies = Vec::with_capacity(count);
+    let mut left = len;
+    let mut next = 0;
+    for _ in 0..count {
+        let [back] = take(&mut data)?;
+        let start = u32::from_le_bytes(take(&mut data)?) as usize;
+        let source = u32::from_le_bytes(take(&mut data)?) as usize;
+        let n = u32::from_le_bytes(take(&mut data)?) as usize;
+        if start < next || start > len || n < MIN || n > len - start {
+            return Err(invalid());
+        }
+        next = start + n;
+        let bytes = history(back)?
+            .get(source..)
+            .and_then(|s| s.get(..n))
+            .ok_or_else(invalid)?;
+        copies.push((start, bytes));
+        left -= n;
+    }
+    let [kind] = take(&mut data)?;
+    let plain;
+    if kind != 0 {
+        let dict = if kind == 1 {
+            &[][..]
+        } else {
+            dictionary(history(kind - 1)?).ok_or_else(invalid)?
+        };
+        plain = zstd::bulk::Decompressor::with_dictionary(dict)?.decompress(data, left)?;
+        if plain.len() != left {
+            return Err(invalid());
+        }
+    } else {
+        if data.len() != left {
+            return Err(invalid());
+        }
+        plain = data.to_vec();
+    }
+    let mut remaining = plain.as_slice();
+    out.clear();
+    out.reserve(len);
+    for (start, bytes) in copies {
+        let (prefix, rest) = remaining.split_at(start - out.len());
+        out.extend_from_slice(prefix);
+        out.extend_from_slice(bytes);
+        remaining = rest;
+    }
+    out.extend_from_slice(remaining);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noise(n: usize) -> Vec<u8> {
+        let mut state = 131u32;
+        (0..n)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn backward_distance_and_byte_equality() {
+        let source = noise(256 << 10);
+        let mut shifted = vec![9; 57];
+        shifted.extend_from_slice(&source[2..]);
+        shifted[102400] ^= 1;
+        let mut history = History::default();
+        history.prepare(&source, 3);
+        let mut prev = VecDeque::from([source.clone()]);
+        for _ in 1..WINDOW {
+            let filler = vec![0; 32768];
+            history.prepare(&filler, 3);
+            prev.push_back(filler);
+        }
+        let task = history.prepare(&shifted, 3);
+        let matches = task.matches(task.present.as_ref().unwrap());
+        assert!(matches.len() >= 2);
+        assert!(matches.iter().all(|m| m.back as usize == WINDOW));
+        let mut packed = Vec::new();
+        task.patch(&shifted, &matches, &mut packed).unwrap();
+        let mut restored = Vec::new();
+        restore(&packed, shifted.len(), &prev, &mut restored).unwrap();
+        assert_eq!(restored, shifted);
+        for i in 0..packed.len() {
+            assert!(restore(&packed[..i], shifted.len(), &prev, &mut restored).is_err());
+        }
+        for (pos, byte) in [(0, 0), (2, 0), (2, 9), (6, 255), (10, 255), (14, 255)] {
+            let mut bad = packed.clone();
+            bad[pos] = byte;
+            assert!(restore(&bad, shifted.len(), &prev, &mut restored).is_err());
+        }
+        let mut different = vec![0; source.len()];
+        different[200..208].copy_from_slice(&source[200..208]);
+        assert!(extend(&source, &different, 200, 200, 0, 1).is_none());
+    }
+
+    #[test]
+    fn residual_dictionary_is_self_contained() {
+        let source = noise(65536);
+        let mut bytes = source.clone();
+        bytes.extend_from_slice(&source[8192..24576]);
+        bytes.extend_from_slice(&[0; 32768]);
+        let mut history = History::default();
+        history.prepare(&source, 3);
+        let task = history.prepare(&bytes, 3);
+        let mut packed = Vec::new();
+        task.patch(
+            &bytes,
+            &[Match {
+                start: 0,
+                source: 0,
+                len: 65536,
+                back: 1,
+            }],
+            &mut packed,
+        )
+        .unwrap();
+        assert_eq!(packed[15], 2);
+        assert_eq!(dependencies(packed.as_slice()).unwrap(), 1);
+        let mut other = packed.clone();
+        other[15] = 9;
+        assert_eq!(dependencies(other.as_slice()).unwrap(), 0x81);
+        other[15] = 10;
+        assert!(dependencies(other.as_slice()).is_err());
+        assert!(dependencies(&packed[..15]).is_err());
+        let mut restored = Vec::new();
+        restore(
+            &packed,
+            bytes.len(),
+            &VecDeque::from([source]),
+            &mut restored,
+        )
+        .unwrap();
+        assert_eq!(restored, bytes);
+        assert!(dictionary(&0xec30a437u32.to_le_bytes()).is_none());
+    }
+
+    #[test]
+    fn numeric_rows_and_limits() {
+        let raw = (0..8192)
+            .map(|i| format!("{i:08},{:09},12345,12345\n", i * 50))
+            .collect::<String>();
+        let mut data = Vec::new();
+        let task = History::default().prepare(raw.as_bytes(), 3);
+        let mut coder = Compressor::new(3).unwrap();
+        let kind = task
+            .encode(raw.as_bytes(), &mut coder, &mut data)
+            .unwrap()
+            .unwrap();
+        match kind {
+            PACKED_ROWS => assert_eq!(decode_rows(&data, raw.len()).unwrap(), raw.as_bytes()),
+            ROWS => assert_eq!(rows::decode(&data, raw.len()).unwrap(), raw.as_bytes()),
+            _ => panic!("Expected row encoding"),
+        }
+        assert!(decode_rows(&[255; 8], 1024).is_err());
+        assert!(restore(&[255, 255], 1024, &VecDeque::new(), &mut Vec::new()).is_err());
+        assert!(!use_window([8 << 20, 8 << 20].into_iter()));
+        assert!(use_window([8 << 20, 9 << 20].into_iter()));
+    }
+}
