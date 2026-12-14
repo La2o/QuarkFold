@@ -16,11 +16,18 @@ struct Slot {
 }
 
 impl Slot {
-    fn new(size: usize, level: i32) -> io::Result<Self> {
+    fn new(plan: &Plan, position: usize) -> io::Result<Self> {
+        let size = plan.size;
+        let level = plan.level_for(position);
+        let mut encoder = zstd::bulk::Compressor::new(level)?;
+        if level == 4 && plan.workers == 1 {
+            // Use a longer minimum match on the compact double-fast path.
+            encoder.set_parameter(zstd::zstd_safe::CParameter::MinMatch(6))?;
+        }
         Ok(Self {
             raw: Vec::with_capacity(size),
             packed: Vec::with_capacity(zstd::zstd_safe::compress_bound(size)),
-            encoder: zstd::bulk::Compressor::new(level)?,
+            encoder,
             kind: RAW,
             crc: crc32fast::Hasher::new(),
         })
@@ -87,6 +94,78 @@ impl Slot {
     }
 }
 
+struct Plan {
+    size: usize,
+    workers: usize,
+    first_level: i32,
+    later_level: i32,
+}
+
+impl Plan {
+    fn new(level: i32, threads: usize, bytes: u64) -> Self {
+        // Keep a short file's history together. Allow room for TAR headers,
+        // padding and the end marker. Extra metadata can still spill safely.
+        let compact = bytes <= 768 << 10;
+        let target = if compact {
+            bytes + 4096
+        } else {
+            bytes.div_ceil(8).clamp(256 << 10, BLOCK as u64)
+        };
+        let size = (target as usize).next_multiple_of(64 << 10);
+        let blocks = bytes.div_ceil(size as u64);
+        let workers = threads.min(blocks.clamp(1, 16) as usize);
+        // Spend spare CPU on a deeper search when balanced mode can finish
+        // the selection in just a few waves of parallel blocks.
+        let first_level = if level == 3 && compact {
+            // The cost of a deeper search is bounded on very short inputs.
+            if bytes <= 32 << 10 {
+                11
+            } else if bytes <= 192 << 10 {
+                5
+            } else {
+                4
+            }
+        } else if level == 3 && workers >= 4 {
+            match blocks.div_ceil(workers as u64) {
+                1..=2 => 5,
+                3..=4 => 4,
+                _ => 3,
+            }
+        } else {
+            level
+        };
+        // One extra wave overlaps compression with the producer. High levels
+        // use larger contexts so cap their number more aggressively.
+        let workers = if first_level >= 10 {
+            workers.min(4)
+        } else {
+            workers
+        };
+        // Compress a second wave at the base level so the last few jobs
+        // overlap with the first wave's deeper search. Other presets keep
+        // their original level throughout the stream.
+        let later_level = if first_level == 5 && blocks > workers as u64 {
+            level
+        } else {
+            first_level
+        };
+        Self {
+            size,
+            workers,
+            first_level,
+            later_level,
+        }
+    }
+
+    fn level_for(&self, position: usize) -> i32 {
+        if position < self.workers {
+            self.first_level
+        } else {
+            self.later_level
+        }
+    }
+}
+
 pub(crate) fn encode(
     out: &mut dyn Write,
     level: i32,
@@ -94,26 +173,8 @@ pub(crate) fn encode(
     bytes: u64,
     fill: impl FnOnce(&mut dyn Write) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    // Keep several workers busy on small inputs, and preserve a longer
-    // history on larger inputs. Align the block boundaries to TAR records.
-    let size =
-        (bytes.div_ceil(8).clamp(256 << 10, BLOCK as u64) as usize).next_multiple_of(64 << 10);
-    let blocks = bytes.div_ceil(size as u64);
-    let workers = threads.min(blocks.clamp(1, 16) as usize);
-    // Spend spare CPU on a deeper search when balanced mode can finish
-    // the selection in just a few waves of parallel blocks.
-    let level = if level == 3 && workers >= 4 {
-        match blocks.div_ceil(workers as u64) {
-            1..=2 => 5,
-            3..=4 => 4,
-            _ => 3,
-        }
-    } else {
-        level
-    };
-    // One extra wave overlaps compression with the producer. High levels
-    // use larger contexts so cap their number more aggressively.
-    let workers = if level >= 10 { workers.min(4) } else { workers };
+    let plan = Plan::new(level, threads, bytes);
+    let workers = plan.workers;
     let pool = if workers > 1 {
         Some(
             rayon::ThreadPoolBuilder::new()
@@ -126,12 +187,11 @@ pub(crate) fn encode(
     out.write_all(MAGIC)?;
     let mut writer = Encoder {
         out,
-        size,
-        level,
+        plan,
         pool,
         limit: workers * 2,
         pending: VecDeque::new(),
-        current: Some(Slot::new(size, level)?),
+        current: None,
         checksum: crc32fast::Hasher::new(),
     };
     fill(&mut writer)?;
@@ -148,8 +208,7 @@ pub(crate) fn encode(
 
 struct Encoder<'a> {
     out: &'a mut dyn Write,
-    size: usize,
-    level: i32,
+    plan: Plan,
     pool: Option<rayon::ThreadPool>,
     limit: usize,
     pending: VecDeque<Receiver<io::Result<Slot>>>,
@@ -198,13 +257,13 @@ impl Write for Encoder<'_> {
             self.current = Some(if self.pending.len() >= self.limit {
                 self.receive()?
             } else {
-                Slot::new(self.size, self.level)?
+                Slot::new(&self.plan, self.pending.len())?
             });
         }
         let buf = &mut self.current.as_mut().unwrap().raw;
-        let n = data.len().min(self.size - buf.len());
+        let n = data.len().min(self.plan.size - buf.len());
         buf.extend_from_slice(&data[..n]);
-        if buf.len() == self.size {
+        if buf.len() == self.plan.size {
             self.submit()?;
         }
         Ok(n)
@@ -216,5 +275,37 @@ impl Write for Encoder<'_> {
             self.receive()?;
         }
         self.out.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_files_keep_history_and_reserve_tar_space() {
+        for bytes in [0, 32 << 10, 192 << 10, 256 << 10, 512 << 10, 768 << 10] {
+            let plan = Plan::new(3, 8, bytes);
+            assert_eq!(plan.workers, 1);
+            assert!(plan.size as u64 >= bytes + 4096);
+            assert!(plan.size <= BLOCK);
+        }
+    }
+
+    #[test]
+    fn balanced_tail_is_limited_to_two_waves() {
+        let plan = Plan::new(3, 8, 24 << 20);
+        assert_eq!((plan.level_for(7), plan.level_for(8)), (5, 3));
+        for (bytes, level) in [(8 << 20, 5), (40 << 20, 4), (80 << 20, 3)] {
+            let plan = Plan::new(3, 8, bytes);
+            assert_eq!((plan.level_for(0), plan.level_for(8)), (level, level));
+        }
+        for level in [1, 12] {
+            for bytes in [4096, 512 << 10, 24 << 20, u64::MAX] {
+                let plan = Plan::new(level, 8, bytes);
+                assert_eq!((plan.level_for(0), plan.level_for(8)), (level, level));
+                assert!(plan.size <= BLOCK);
+            }
+        }
     }
 }

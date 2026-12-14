@@ -4,27 +4,45 @@ QuarkFold is a desktop archiver and command-line utility written in Rust. The de
 
 ## Archive benchmarks
 
-Each writer archived the same **211.94 MB** [Silesia corpus](https://github.com/MiloszKrajewski/SilesiaCorpus) on Windows x64 with a Ryzen 7 9800X3D. Lower is better in every numeric column. Bold numbers mark the best result among compressed formats. The `.qfold` and `.tar.zst` timing ranges overlapped. TAR shows the cost of storing the files without compression.
+### QuarkFold vs Zstandard
 
-| Writer | Format | Archive (MB) | % of input | Create (ms) | Test (ms) | Extract (ms) |
-|---|---|---:|---:|---:|---:|---:|
-| QuarkFold | `.tar` (store) | 211.95 | 100.00% | 94.2 | 33.9 | 93.8 |
-| QuarkFold | **.qfold v2** | 63.59 | 30.00% | **126.5** | 180.6 | 239.5 |
-| QuarkFold | `.tar.zst` | 66.22 | 31.24% | 130.5 | 189.8 | 251.7 |
-| QuarkFold | `.tar.sz` | 103.11 | 48.65% | 343.9 | 135.7 | 192.0 |
-| QuarkFold | `.tar.lz4` | 101.81 | 48.04% | 362.3 | **85.8** | **152.6** |
-| QuarkFold | `.tar.gz` | 68.92 | 32.52% | 1,986.2 | 284.7 | 350.7 |
-| QuarkFold | `.zip` | 68.90 | 32.51% | 2,021.9 | 300.2 | 364.4 |
-| QuarkFold | `.tar.br` | 69.43 | 32.76% | 4,233.3 | 404.1 | 423.8 |
-| 7-Zip | `.zip` | 65.64 | 30.97% | 4,258.4 | 625.1 | 692.8 |
-| QuarkFold | `.tar.bz2` | 55.38 | 26.13% | 9,199.4 | 3,237.0 | 3,339.2 |
-| 7-Zip | `.7z` | 49.60 | 23.40% | 15,675.8 | 737.9 | 829.5 |
-| QuarkFold | `.tar.xz` | 49.96 | 23.58% | 42,205.8 | 1,808.3 | 1,899.5 |
-| QuarkFold | `.7z` | **49.21** | 23.22% | 51,469.7 | 1,528.3 | 1,573.4 |
+Each row is one archive containing the entire folder. **Bold** marks the smaller archive and the faster median creation time. Both writers use QuarkFold's Balanced preset. The experimental `.qfold` format uses Zstandard internally alongside its own predictors.
 
-Times are medians of three runs including startup and disk I/O. QuarkFold used Balanced and 7-Zip used its default compression settings, both with a limit of eight compression workers. Each writer tested and extracted its own archives. Every extracted file matched the original SHA-256. Results depend on the files, hardware and settings. RAR is read-only.
+| Input | .qfold size | .tar.zst size | .qfold time | .tar.zst time |
+|---|---:|---:|---:|---:|
+| Silesia · 12 files | **63.59 MB** | 66.22 MB | **136.64 ms** | 144.71 ms |
+| Canterbury · 11 files | **629.76 KB** | 632.88 KB | **16.85 ms** | 20.10 ms |
+| Rust source · 17 files | **35.25 KB** | 38.01 KB | 13.71 ms | **12.39 ms** |
 
-[See the Canterbury comparison, per-file results and test commands](BENCHMARKS.md) · [Raw Silesia measurements](benchmarks/formats-silesia.csv)
+When compressed **one file at a time**, QuarkFold made smaller archives than Zstandard on 11 of 11 Canterbury files, up from 3 of 11 before tuning. Tiny files can still take longer. On repeated text, Zstandard made the smaller archive.
+
+[Per-file comparisons and changes since the previous build](BENCHMARKS.md#quarkfold-vs-zstandard) · [How to reproduce](BENCHMARKS.md#public-data)
+
+### All formats on Silesia
+
+This earlier three-run comparison covers all 11 writable formats and two standalone 7-Zip tests. The input was **211.94 MB**. Rows are sorted by creation time. **Bold numbers** mark the best results among compressed formats.
+
+| Format | App | Archive (MB) | Space saved | Create (ms) | Extract (ms) |
+|---|---|---:|---:|---:|---:|
+| **QuarkFold v2** | QuarkFold | 63.59 | 70.0% | **126.5** | 239.5 |
+| Zstandard | QuarkFold | 66.22 | 68.8% | 130.5 | 251.7 |
+| Snappy | QuarkFold | 103.11 | 51.3% | 343.9 | 192.0 |
+| LZ4 | QuarkFold | 101.81 | 52.0% | 362.3 | **152.6** |
+| Gzip | QuarkFold | 68.92 | 67.5% | 1,986.2 | 350.7 |
+| ZIP | QuarkFold | 68.90 | 67.5% | 2,021.9 | 364.4 |
+| Brotli | QuarkFold | 69.43 | 67.2% | 4,233.3 | 423.8 |
+| ZIP | 7-Zip | 65.64 | 69.0% | 4,258.4 | 692.8 |
+| Bzip2 | QuarkFold | 55.38 | 73.9% | 9,199.4 | 3,339.2 |
+| 7Z | 7-Zip | 49.60 | 76.6% | 15,675.8 | 829.5 |
+| XZ | QuarkFold | 49.96 | 76.4% | 42,205.8 | 1,899.5 |
+| 7Z | QuarkFold | **49.21** | 76.8% | 51,469.7 | 1,573.4 |
+| TAR (no compression) | QuarkFold | 211.95 | None | 94.2 | 93.8 |
+
+**Space saved** is the percentage removed from the original size. Lower times are better. TAR is the uncompressed reference. QuarkFold and Zstandard had overlapping creation times in this run.
+
+Both comparisons used Windows x64, a Ryzen 7 9800X3D and up to eight compression workers. The first table uses nine runs after a warm-up. Both include startup and file I/O. Small time differences can vary across runs. Each comparison verifies the extracted file contents.
+
+[Full tables, settings and raw measurements](BENCHMARKS.md#all-writable-formats)
 
 ## Try it
 

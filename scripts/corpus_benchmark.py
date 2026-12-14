@@ -1,4 +1,4 @@
-"""Benchmark the CLI on an existing Silesia directory. See BENCHMARKS.md."""
+"""Benchmark each file and the whole input directory. See BENCHMARKS.md."""
 import argparse
 import csv
 import hashlib
@@ -12,7 +12,7 @@ from pathlib import Path
 parser = argparse.ArgumentParser()
 parser.add_argument("cli", type=Path)
 parser.add_argument("corpus", type=Path)
-parser.add_argument("--previous", type=Path, help="optional v1 CLI to compare")
+parser.add_argument("--previous", type=Path, help="optional earlier QuarkFold CLI to compare")
 parser.add_argument("--runs", type=int, default=5)
 parser.add_argument("--threads", type=int, default=8)
 parser.add_argument("--preset", choices=["fast", "balanced", "small"], default="balanced")

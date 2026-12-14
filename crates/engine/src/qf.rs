@@ -189,6 +189,24 @@ mod tests {
     }
 
     #[test]
+    fn compact_inputs_and_metadata_spill() {
+        let data = noise(512 << 10);
+        let packed = roundtrip(&data, 8);
+        assert_eq!(
+            u32::from_le_bytes(packed[9..13].try_into().unwrap()) as usize,
+            data.len()
+        );
+        let mut archive = Vec::new();
+        // A directory full of empty files can have a zero-byte source estimate.
+        encode(&mut archive, 3, 8, 0, |out| {
+            out.write_all(&data)?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(decode(&archive).unwrap() == data);
+    }
+
+    #[test]
     fn parallel_output_order_and_reuse() {
         let mut data = noise(10 * BLOCK + 17);
         for chunk in data.chunks_mut(BLOCK).step_by(2) {

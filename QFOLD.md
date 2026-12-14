@@ -30,7 +30,18 @@ Blocks are independent. For kinds 2–4 the Zstandard output length must equal t
 
 ## Writer choices
 
-The current writer targets eight blocks, rounding up to multiples of 64 KiB and clamping the block size to 256 KiB–2 MiB. It limits outstanding blocks to twice the number of workers and writes them in input order. Fast uses Zstandard level 1. Balanced uses level 3, increasing to 4 or 5 when at least four workers can cover the input in four or two batches respectively. Small uses level 12 with up to four workers. The other presets allow up to 16 workers. These choices affect compression time, memory and size. Decoding needs only the block header and payload.
+For selections up to 768 KiB the writer adds 4 KiB for TAR metadata and rounds up to a multiple of 64 KiB. This usually keeps a small input in a single block so matches can span the whole file. Extra headers spill into subsequent blocks. For larger inputs the writer targets eight blocks, rounding up to multiples of 64 KiB and clamping the block size to 256 KiB–2 MiB.
+
+The writer keeps at most two blocks per worker in flight and emits them in input order. Fast uses Zstandard level 1. Small uses level 12 with up to four workers. Fast and Balanced allow up to 16 workers. Balanced selects the search effort based on the original file sizes before TAR framing.
+
+| Balanced input size | Zstandard search |
+|---|---|
+| Up to 32 KiB | Level 11, a deeper search on a bounded amount of data |
+| Over 32 KiB through 192 KiB | Level 5 |
+| Over 192 KiB through 768 KiB | Level 4 with a minimum match setting of 6 |
+| Over 768 KiB | Level 3 by default. With at least four workers, use level 5 for the first batch and level 3 for the second when the entire selection fits in one or two batches. For three or four batches use level 4 throughout. |
+
+The writer can reuse a compression context for extra blocks when the amount of TAR metadata exceeds its estimate. None of these settings change the v2 layout or require a reader update.
 
 ## Row encoding
 

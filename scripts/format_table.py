@@ -33,26 +33,46 @@ def summarize(path):
     return size, sorted(results, key=lambda r: r[3])
 
 
+FORMATS = {
+    "qfold": "**QuarkFold v2**",
+    "tar.zst": "Zstandard",
+    "tar.lz4": "LZ4",
+    "tar.sz": "Snappy",
+    "tar.br": "Brotli",
+    "tar.bz2": "Bzip2",
+    "tar.gz": "Gzip",
+    "tar.xz": "XZ",
+    "zip": "ZIP",
+    "7z": "7Z",
+    "tar": "TAR (no compression)",
+}
+
+
 def render(path, detailed):
     size, rows = summarize(path)
-    best = [min(values) for values in zip(*(r[2:] for r in rows if r[1] != "tar"))]
-    unit = "bytes" if detailed else "MB"
-    print(f"| Writer | Format | Archive ({unit}) | % of input | Create (ms) | Test (ms) | Extract (ms) |")
-    print("|---|---|---:|---:|---:|---:|---:|")
-    for tool, ext, packed, create, test, extract in rows:
+    compressed = [r[2:] for r in rows if r[1] != "tar"]
+    best = [min(values) for values in zip(*compressed)]
+    if detailed:
+        print("| Format | App | Archive (bytes) | Space saved | Create (ms) | Test (ms) | Extract (ms) |")
+        print("|---|---|---:|---:|---:|---:|---:|")
+    else:
+        print("| Format | App | Archive (MB) | Space saved | Create (ms) | Extract (ms) |")
+        print("|---|---|---:|---:|---:|---:|")
+    # Keep the uncompressed reference separate from the speed ranking.
+    for tool, ext, packed, create, test, extract in sorted(rows, key=lambda r: r[1] == "tar"):
         values = [packed, create, test, extract]
-        timings = [f"{t:,.2f}" if detailed else f"{t:,.1f}" for t in values[1:]]
-        fields = [f"{packed:,.0f}" if detailed else f"{packed / 1e6:,.2f}", *timings]
-        for i, v in enumerate(values):
-            if ext != "tar" and v == best[i]:
+        fields = [f"{packed:,.0f}" if detailed else f"{packed / 1e6:,.2f}"]
+        fields.extend(f"{t:,.2f}" if detailed else f"{t:,.1f}" for t in values[1:])
+        for i, value in enumerate(values):
+            if ext != "tar" and value == best[i]:
                 fields[i] = f"**{fields[i]}**"
-        name = f"`.{ext}`"
-        if ext == "qfold":
-            name = "**.qfold v2**"
-        elif ext == "tar":
-            name = "`.tar` (store)"
-        cells = [tool, name, fields[0], f"{100 * packed / size:.2f}%", *fields[1:]]
-        print("| " + " | ".join(cells) + " |")
+        if not detailed:
+            del fields[2]
+        name = FORMATS.get(ext, ext)
+        if detailed:
+            name += f" (`.{ext}`)"
+        saved = f"{100 * (1 - packed / size):.1f}%" if ext != "tar" else "None"
+        print("| " + " | ".join([name, tool, fields[0], saved, *fields[1:]]) + " |")
 
 
 if __name__ == "__main__":
