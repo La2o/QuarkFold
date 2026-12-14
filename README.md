@@ -30,8 +30,8 @@
   <a href="#development">Build</a>
 </p>
 <p align="center">
-  <img src="assets/compare-preview.png" width="920" alt="QuarkFold desktop comparing archive sizes and times, with choices to save the smallest result or a ZIP"><br>
-  <sub>Four synthetic project snapshots · QFold v5 saved 71.1% and produced 10.7 MiB. The next smallest was 36.1 MiB. <a href="BENCHMARKS.md#project-versions">Reproduce this comparison</a>.</sub>
+  <a href="#archive-benchmarks"><strong>Compare size, creation time and extraction time on five public datasets</strong></a><br>
+  <sub>QuarkFold 0.3.0 · Windows x64 · <a href="benchmarks/v0.3.0/README.md">All settings and raw data</a></sub>
 </p>
 
 ## Downloads
@@ -70,12 +70,21 @@ The progress window shows the active file, stage, item count and bytes processed
 
 QuarkFold creates and tests ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and indexed QFold v5. Green checks mark the smallest result and fastest times. The two save actions use the tested copies directly, so you avoid a second compression pass.
 
-- **Save the smallest** when space matters. The blue button shows the winning extension, such as `.tar.br` above.
+- **Save the smallest** when space matters. The blue button shows the smallest archive’s extension.
 - **Save ZIP** for wider compatibility. The button shows the extra space it costs and disappears if ZIP already wins.
 
 Keep the inputs unchanged during the run. Allow temporary space for up to two archives. Closing the results discards the temporary copies.
 
 Check **Include 7Z, XZ and Bzip2** to compare ten formats. Clear **Use indexed QFold v5** to compare v2 instead. The extra trials can take considerably longer. Set a part size in the results to see how many pieces the smallest archive and ZIP would need. Save your choice, then use **File tools → Split / Join** with the same limit.
+
+<details>
+<summary>See the comparison dialog on synthetic project snapshots</summary>
+
+This older screenshot illustrates the controls. The four ZIP files deliberately share most of one asset, which favors cross-file matching. The [new comparison](BENCHMARKS.md#project-versions) includes standalone XZ and 7-Zip settings outside this dialog.
+
+![QuarkFold’s comparison dialog on synthetic snapshots](assets/compare-preview.png)
+
+</details>
 
 ### Solid 7Z
 
@@ -197,7 +206,7 @@ Package support covers the files inside each container, subject to its reader's 
 
 The experimental [Python plugin](zarr/README.md) compresses Zarr chunks independently. Read one tile of a satellite image without unpacking the rest. It supports Zarr storage formats 2 and 3 through Zarr-Python 3. Each reader needs the plugin installed.
 
-On one [8 MiB Sentinel-2B crop](zarr/SENTINEL.md), QFold Fast used 4,794,253 bytes, 22.8% less than Zstandard level 3. Zstandard read and wrote the array faster. The plugin is available from source separately from the desktop app.
+On one [8 MiB Sentinel-2B crop](zarr/SENTINEL.md) used in development, QFold Fast made the smallest lossless uint16 chunks. Zstd 1 was fastest to write and read. Blosc Zstd 3 with bitshuffle produced the smallest lossless output when we converted the same pixels to float32. The [raw results](zarr/results/) include memory measurements and a separate lossy BitRound experiment.
 
 ## Experimental QuarkFold archives
 
@@ -262,60 +271,37 @@ quarkfold extract revisions.qfold restored-revisions
 
 ## Archive benchmarks
 
-[Full results](BENCHMARKS.md) · [Individual files](BENCHMARKS.md#individual-files) · [Small-file timings](BENCHMARKS.md#small-files-without-process-startup) · [Raw data](benchmarks/v0.1.1) · [Reproduce](BENCHMARKS.md#public-data)
+[All configurations and raw CSVs](benchmarks/v0.3.0/README.md) · [How to reproduce](BENCHMARKS.md#reproduce) · [Individual files](benchmarks/v0.3.0/README.md#individual-files) · [Synthetic tests](BENCHMARKS.md#project-versions)
 
-### QuarkFold vs Zstandard
+**QuarkFold 0.3.0 on Windows x64.** The table compares the two built-in Balanced writers with GNU tar piped to XZ Extreme. These are different speed and size choices. The full tables include faster XZ levels, standalone Zstandard, 7-Zip, RAR and other writers.
 
-The v2 development build made smaller archives than `.tar.zst` on **44 of 45 individual files** and tied on one. With process startup excluded, QFold had the lower median creation time on **14 of 28** small-file tests.
+| Input | Setting | Archive bytes | Create (ms) | Extract (ms) |
+|---|---|---:|---:|---:|
+| [Calgary](benchmarks/v0.3.0/README.md#calgary) | QFold v5 | 1,045,720 | 14.21 | 11.58 |
+|  | tar.zst | 1,052,632 | 17.42 | 13.24 |
+|  | tar + XZ -9e | 851,820 | 647.08 | 25.93 |
+| [Canterbury](benchmarks/v0.3.0/README.md#canterbury) | QFold v5 | 630,019 | 13.87 | 9.95 |
+|  | tar.zst | 632,879 | 14.88 | 11.57 |
+|  | tar + XZ -9e | 486,088 | 853.60 | 22.96 |
+| [Large Corpus](benchmarks/v0.3.0/README.md#large-corpus) | QFold v5 | 3,111,675 | 31.10 | 12.53 |
+|  | tar.zst | 3,221,116 | 33.66 | 16.89 |
+|  | tar + XZ -9e | 2,555,756 | 2,946.62 | 60.27 |
+| [Silesia](benchmarks/v0.3.0/README.md#silesia) | QFold v5 | 63,591,101 | 306.56 | 86.59 |
+|  | tar.zst | 66,217,133 | 130.27 | 207.71 |
+|  | tar + XZ -9e | 48,447,820 | 56,884.14 | 1,050.35 |
+| [enwik9](benchmarks/v0.3.0/README.md#enwik9) | QFold v5 | 314,934,246 | 511.42 | 383.44 |
+|  | tar.zst | 312,103,265 | 551.29 | 956.59 |
+|  | tar + XZ -9e | 214,153,760 | 126,055.44 | 2,887.53 |
 
-Each row below covers a whole folder. Both writers used Balanced. A green badge marks the lower value. **Close** means the times differed by less than 1 ms.
+**Smallest archives.** Across [all tested settings](BENCHMARKS.md#smallest-archives), standalone 7-Zip at `-mx=9` made the smallest Canterbury archive (483,668 bytes). GNU tar with XZ Extreme made the smallest archives on the other four datasets. The settings tested vary by dataset.
 
-| Input | QFold (bytes) | Zstd (bytes) | Smaller | QFold (ms) | Zstd (ms) | Faster |
-|---|---:|---:|---|---:|---:|---|
-| Silesia | 63,588,462 | 66,217,133 | ![Best](assets/best.svg) QFold by 4.0% | 105.94 | 113.85 | ![Best](assets/best.svg) QFold by 6.9% |
-| Canterbury | 629,736 | 632,879 | ![Best](assets/best.svg) QFold by 0.5% | 13.91 | 16.22 | ![Best](assets/best.svg) QFold by 14.2% |
-| Rust source | 35,251 | 38,006 | ![Best](assets/best.svg) QFold by 7.2% | 10.07 | 9.43 | Close |
-| Extra checks | 67,799,174 | 67,805,631 | ![Best](assets/best.svg) QFold by <0.1% | 38.80 | 46.88 | ![Best](assets/best.svg) QFold by 17.2% |
+**Built-in Balanced writers.** QFold v5 extracted faster than `.tar.zst` on all five inputs here. It made smaller archives on four, with enwik9 the exception. On Silesia, `.tar.zst` took 130 ms to create the archive versus 307 ms for QFold. On enwik9, `.tar.zst` creation varied from 474 to 990 ms, so the median alone can hide substantial variation.
 
-These are nine-run median creation times after a warm-up on Windows x64 with a Ryzen 7 9800X3D. They include process startup and file I/O. QFold uses Zstandard alongside its own predictors and stored blocks.
+![Silesia results for three settings each of QFold v5, built-in tar.zst, GNU tar with Zstandard and GNU tar with XZ](benchmarks/v0.3.0/silesia.svg)
 
-### Repeated and edited files
+[All Silesia results as text](benchmarks/v0.3.0/README.md#silesia) · [Settings, peak memory and verification](BENCHMARKS.md#how-we-measured)
 
-| Input | QFold v2 | Store duplicates once | Find matching sections | Zstandard |
-|---|---:|---:|---:|---:|
-| Eight shifted snapshots | 8.00 MB | 8.00 MB | ![Best](assets/best.svg) 1.61 MB | 3.22 MB |
-| Four identical ZIPs | 12.59 MB | ![Best](assets/best.svg) 3.15 MB | ![Best](assets/best.svg) 3.15 MB | 12.59 MB |
-
-These synthetic inputs favor reuse. Finding matching sections took an extra 4.85 ms on the snapshots. On the public Large Corpus the extra scan took 10.38 ms and saved nothing. [See all five workloads and timings](BENCHMARKS.md#extended-benchmark).
-
-### All formats on Silesia
-
-Six tools compressed the same 211.94 MB folder. Among compressed formats, `.qfold` finished first for creation, testing and extraction. QuarkFold's 7Z writer saved another 14.38 MB and took 46.77 seconds to create the archive. On [Canterbury](BENCHMARKS.md#canterbury-results), standalone 7-Zip produced the smallest file.
-
-| Format | App | Archive (MB) | Space saved | Create (ms) | Extract (ms) |
-|---|---|---:|---:|---:|---:|
-| QuarkFold v2 | QuarkFold | 63.59 | 70.0% | ![Best](assets/best.svg) 109.3 | ![Best](assets/best.svg) 77.4 |
-| Zstandard | QuarkFold | 66.22 | 68.8% | 127.4 | 225.6 |
-| Snappy | QuarkFold | 103.11 | 51.3% | 320.6 | 183.4 |
-| LZ4 | QuarkFold | 101.81 | 52.0% | 333.7 | 138.3 |
-| Zstandard | bsdtar | 66.50 | 68.6% | 651.3 | 217.3 |
-| ZIP | QuarkFold | 68.90 | 67.5% | 1,823.4 | 378.0 |
-| ZIP | HatchZip | 68.90 | 67.5% | 1,955.3 | 154.3 |
-| Gzip | QuarkFold | 68.92 | 67.5% | 1,998.4 | 410.9 |
-| RAR | WinRAR | 54.21 | 74.4% | 2,137.8 | 383.0 |
-| Brotli | QuarkFold | 69.43 | 67.2% | 3,668.3 | 415.5 |
-| ZIP | 7-Zip | 65.64 | 69.0% | 3,781.1 | 631.6 |
-| ZIP | bsdtar | 68.20 | 67.8% | 4,307.0 | 281.1 |
-| ZIP | Python zipfile | 68.22 | 67.8% | 5,501.4 | 618.5 |
-| Bzip2 | QuarkFold | 55.38 | 73.9% | 7,982.2 | 3,034.5 |
-| 7Z | 7-Zip | 49.60 | 76.6% | 13,583.8 | 716.9 |
-| XZ | QuarkFold | 49.96 | 76.4% | 36,652.8 | 1,744.8 |
-| 7Z | QuarkFold | ![Best](assets/best.svg) 49.21 | 76.8% | 46,774.3 | 1,454.2 |
-| TAR (no compression) | QuarkFold | 211.95 | None | 86.2 | 84.6 |
-
-Lower sizes and times are better. Space saved is the reduction from the input size. Uncompressed TAR is the reference. The RAR row uses WinRAR's console tool. These three-run measurements overlapped some development work. Results vary with inputs, settings and hardware.
-
-[See test times, versions and all six tools on both corpora](BENCHMARKS.md#all-writable-formats).
+Each result is the median of three runs on a Ryzen 7 9800X3D. Timings include process startup and disk I/O. We compared every extracted file with its source byte for byte. QFold uses Zstandard alongside its predictors, indexing and matching. Canterbury and Silesia informed tuning. Calgary was added after this release. Try your own files before choosing a format.
 
 ## Current limits
 

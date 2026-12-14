@@ -1,6 +1,7 @@
 """Measure peak process RAM for the Sentinel test. No network access."""
 
 import argparse
+import csv
 import hashlib
 import json
 import subprocess
@@ -83,6 +84,7 @@ def main():
     parser.add_argument("--worker", nargs=3, help=argparse.SUPPRESS)
     parser.add_argument("--scale", action="store_true", help="stream fixed windows of a growing array")
     parser.add_argument("--size", type=int, choices=[0, 8, 32, 128, 512], default=0, help=argparse.SUPPRESS)
+    parser.add_argument("--csv", type=Path, help="write individual verified measurements")
     args = parser.parse_args()
     if args.worker:
         worker(*args.worker, args.concurrency, args.size)
@@ -92,9 +94,11 @@ def main():
     cases = [(name, 0) for name in ("QFold Fast", "Zstd 3", "Blosc shuffle")]
     if args.scale:
         cases = [("QFold Fast", size) for size in (8, 32, 128, 512)]
-    for name, size in cases:
-        peaks = {k: [] for k in ("import", "write", "read", "tile")}
-        for _ in range(3):
+    rows = []
+    samples = {case: {k: [] for k in ("import", "write", "read", "tile")} for case in cases}
+    for offset in range(3):
+        for name, size in cases[offset:] + cases[:offset]:
+            peaks = samples[name, size]
             with tempfile.TemporaryDirectory() as folder:
                 path = str(Path(folder) / "scene.zarr")
                 for op in ("write", "read", "tile"):
@@ -103,8 +107,16 @@ def main():
                     baseline, peak = json.loads(run)
                     peaks["import"].append(baseline)
                     peaks[op].append(peak)
+                    rows.append((offset + 1, name, size or 8, op, args.concurrency, baseline, peak))
+    for (name, size), peaks in samples.items():
         label = f"{size} MiB" if size else name
         print(f"{label:14}" + "".join(f"{median(v):10.1f}" for v in peaks.values()), flush=True)
+
+    if args.csv:
+        with args.csv.open("w", encoding="utf-8", newline="") as output:
+            writer = csv.writer(output, lineterminator="\n")
+            writer.writerow(["round", "codec", "size_mib", "operation", "concurrency", "import_mib", "peak_mib"])
+            writer.writerows(rows)
 
 
 if __name__ == "__main__":

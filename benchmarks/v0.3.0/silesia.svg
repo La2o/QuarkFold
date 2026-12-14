@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1050 564" width="1050" height="564">
+<title>Silesia archive sizes, creation and extraction times across 12 settings</title>
+<rect width="1050" height="564" fill="#101927" rx="14"/>
+<g font-family="Segoe UI,Helvetica,Arial,sans-serif" font-size="16" fill="#f0f6ff">
+<text x="24" y="39" font-size="26" font-weight="bold">Silesia</text>
+<text x="126" y="38" fill="#adbfd5" font-size="14">211.94 MB input   ·   QuarkFold 0.3.0   ·   Median of three runs</text>
+<text x="24" y="81" >Archive workflow</text>
+<text x="267" y="81" >Size (MB)</text>
+<text x="534" y="81" >Create (ms)</text>
+<text x="801" y="81" >Extract (ms)</text>
+<path d="M24 98H1026" stroke="#34435a"/>
+<text x="24" y="127" fill="#80baff" font-weight="bold">QFold v5</text>
+<path d="M24 201H1026" stroke="#34435a"/>
+<text x="24" y="230" fill="#48d1b0" font-weight="bold">Built-in tar.zst</text>
+<path d="M24 304H1026" stroke="#34435a"/>
+<text x="24" y="333" fill="#f7bd63" font-weight="bold">GNU tar + zstd</text>
+<path d="M24 407H1026" stroke="#34435a"/>
+<text x="24" y="436" fill="#caabff" font-weight="bold">GNU tar + xz</text>
+<text x="237" y="126" text-anchor="end" fill="#dfeaff">Fast</text>
+<path d="M267 121h142" stroke="#34445a" stroke-width="3"/>
+<rect x="267" y="116" width="133.52" height="10" rx="2" fill="#80baff"/>
+<text x="491" y="126" text-anchor="end" style="font-variant-numeric:tabular-nums">68.93</text>
+<text x="237" y="157" text-anchor="end" fill="#dfeaff">Balanced</text>
+<path d="M267 152h142" stroke="#34445a" stroke-width="3"/>
+<rect x="267" y="147" width="123.18" height="10" rx="2" fill="#80baff"/>
+<text x="491" y="157" text-anchor="end" style="font-variant-numeric:tabular-nums">63.59</text>
+<text x="237" y="188" text-anchor="end" fill="#dfeaff">Small</text>
+<path d="M267 183h142" stroke="#34445a" stroke-width="3"/>
+<rect x="267" y="178" width="112.02" height="10" rx="2" fill="#80baff"/>
+<text x="491" y="188" text-anchor="end" style="font-variant-numeric:tabular-nums">57.83</text>
+<text x="237" y="229" text-anchor="end" fill="#dfeaff">Fast</text>
+<path d="M267 224h142" stroke="#34445a" stroke-width="3"/>
+<rect x="267" y="219" width="142.00" height="10" rx="2" fill="#48d1b0"/>
+<text x="491" y="229" text-anchor="end" style="font-variant-numeric:tabular-nums">73.31</text>
+<text x="237" y="260" text-anchor="end" fill="#dfeaff">Balanced</text>
+<path d="M267 255h142" stroke="#34445a" stroke-width="3"/>
+<rect x="267" y="250" width="128.27" height="10" rx="2" fill="#48d1b0"/>
+<text x="491" y="260" text-anchor="end" style="font-variant-numeric:tabular-nums">66.22</text>
+<text x="237" y="291" text-anchor="end" fill="#dfeaff">Small</text>
+<path d="M267 286h142" stroke="#34445a" stroke-width="3"/>
+<rect x="267" y="281" width="112.45" height="10" rx="2" fill="#48d1b0"/>
+<text x="491" y="291" text-anchor="end" style="font-variant-numeric:tabular-nums">58.05</text>
+<text x="237" y="332" text-anchor="end" fill="#dfeaff">-1</text>
+<path d="M267 327h142" stroke="#34445a" stroke-width="3"/>
+<rect x="267" y="322" width="142.00" height="10" rx="2" fill="#f7bd63"/>
+<text x="491" y="332" text-anchor="end" style="font-variant-numeric:tabular-nums">73.31</text>
+<text x="237" y="363" text-anchor="end" fill="#dfeaff">-3</text>
+<path d="M267 358h142" stroke="#34445a" stroke-width="3"/>
+<rect x="267" y="353" width="128.27" height="10" rx="2" fill="#f7bd63"/>
+<text x="491" y="363" text-anchor="end" style="font-variant-numeric:tabular-nums">66.22</text>
+<text x="237" y="394" text-anchor="end" fill="#dfeaff">-9</text>
+<path d="M267 389h142" stroke="#34445a" stroke-width="3"/>
+<rect x="267" y="384" width="114.65" height="10" rx="2" fill="#f7bd63"/>
+<text x="491" y="394" text-anchor="end" style="font-variant-numeric:tabular-nums">59.18</text>
+<text x="237" y="435" text-anchor="end" fill="#dfeaff">-1</text>
+<path d="M267 430h142" stroke="#34445a" stroke-width="3"/>
+<rect x="267" y="425" width="113.90" height="10" rx="2" fill="#caabff"/>
+<text x="491" y="435" text-anchor="end" style="font-variant-numeric:tabular-nums">58.80</text>
+<text x="237" y="466" text-anchor="end" fill="#dfeaff">-6</text>
+<path d="M267 461h142" stroke="#34445a" stroke-width="3"/>
+<rect x="267" y="456" width="95.89" height="10" rx="2" fill="#caabff"/>
+<text x="491" y="466" text-anchor="end" style="font-variant-numeric:tabular-nums">49.50</text>
+<text x="237" y="497" text-anchor="end" fill="#dfeaff">-9e</text>
+<path d="M267 492h142" stroke="#34445a" stroke-width="3"/>
+<rect x="267" y="487" width="93.85" height="10" rx="2" fill="#caabff"/>
+<text x="491" y="497" text-anchor="end" style="font-variant-numeric:tabular-nums">48.45</text>
+<path d="M534 121h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="584.40" cy="121" r="5" fill="#80baff"/>
+<text x="758" y="126" text-anchor="end" style="font-variant-numeric:tabular-nums">262.8</text>
+<path d="M534 152h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="586.77" cy="152" r="5" fill="#80baff"/>
+<text x="758" y="157" text-anchor="end" style="font-variant-numeric:tabular-nums">306.6</text>
+<path d="M534 183h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="612.49" cy="183" r="5" fill="#80baff"/>
+<text x="758" y="188" text-anchor="end" style="font-variant-numeric:tabular-nums">1,625.7</text>
+<path d="M534 224h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="566.41" cy="224" r="5" fill="#48d1b0"/>
+<text x="758" y="229" text-anchor="end" style="font-variant-numeric:tabular-nums">81.8</text>
+<path d="M534 255h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="573.58" cy="255" r="5" fill="#48d1b0"/>
+<text x="758" y="260" text-anchor="end" style="font-variant-numeric:tabular-nums">130.3</text>
+<path d="M534 286h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="609.66" cy="286" r="5" fill="#48d1b0"/>
+<text x="758" y="291" text-anchor="end" style="font-variant-numeric:tabular-nums">1,353.3</text>
+<path d="M534 327h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="591.07" cy="327" r="5" fill="#f7bd63"/>
+<text x="758" y="332" text-anchor="end" style="font-variant-numeric:tabular-nums">405.2</text>
+<path d="M534 358h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="592.36" cy="358" r="5" fill="#f7bd63"/>
+<text x="758" y="363" text-anchor="end" style="font-variant-numeric:tabular-nums">440.4</text>
+<path d="M534 389h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="598.83" cy="389" r="5" fill="#f7bd63"/>
+<text x="758" y="394" text-anchor="end" style="font-variant-numeric:tabular-nums">670.1</text>
+<path d="M534 430h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="609.32" cy="430" r="5" fill="#caabff"/>
+<text x="758" y="435" text-anchor="end" style="font-variant-numeric:tabular-nums">1,323.2</text>
+<path d="M534 461h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="637.86" cy="461" r="5" fill="#caabff"/>
+<text x="758" y="466" text-anchor="end" style="font-variant-numeric:tabular-nums">8,424.4</text>
+<path d="M534 492h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="667.30" cy="492" r="5" fill="#caabff"/>
+<text x="758" y="497" text-anchor="end" style="font-variant-numeric:tabular-nums">56,884.1</text>
+<path d="M801 121h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="845.86" cy="121" r="5" fill="#80baff"/>
+<text x="1025" y="126" text-anchor="end" style="font-variant-numeric:tabular-nums">88.7</text>
+<path d="M801 152h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="845.37" cy="152" r="5" fill="#80baff"/>
+<text x="1025" y="157" text-anchor="end" style="font-variant-numeric:tabular-nums">86.6</text>
+<path d="M801 183h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="845.12" cy="183" r="5" fill="#80baff"/>
+<text x="1025" y="188" text-anchor="end" style="font-variant-numeric:tabular-nums">85.5</text>
+<path d="M801 224h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="861.96" cy="224" r="5" fill="#48d1b0"/>
+<text x="1025" y="229" text-anchor="end" style="font-variant-numeric:tabular-nums">194.1</text>
+<path d="M801 255h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="863.36" cy="255" r="5" fill="#48d1b0"/>
+<text x="1025" y="260" text-anchor="end" style="font-variant-numeric:tabular-nums">207.7</text>
+<path d="M801 286h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="861.20" cy="286" r="5" fill="#48d1b0"/>
+<text x="1025" y="291" text-anchor="end" style="font-variant-numeric:tabular-nums">187.0</text>
+<path d="M801 327h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="867.40" cy="327" r="5" fill="#f7bd63"/>
+<text x="1025" y="332" text-anchor="end" style="font-variant-numeric:tabular-nums">252.8</text>
+<path d="M801 358h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="866.80" cy="358" r="5" fill="#f7bd63"/>
+<text x="1025" y="363" text-anchor="end" style="font-variant-numeric:tabular-nums">245.6</text>
+<path d="M801 389h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="865.99" cy="389" r="5" fill="#f7bd63"/>
+<text x="1025" y="394" text-anchor="end" style="font-variant-numeric:tabular-nums">236.1</text>
+<path d="M801 430h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="877.90" cy="430" r="5" fill="#caabff"/>
+<text x="1025" y="435" text-anchor="end" style="font-variant-numeric:tabular-nums">421.4</text>
+<path d="M801 461h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="881.89" cy="461" r="5" fill="#caabff"/>
+<text x="1025" y="466" text-anchor="end" style="font-variant-numeric:tabular-nums">511.5</text>
+<path d="M801 492h142" stroke="#34445a" stroke-width="3"/>
+<circle cx="896.68" cy="492" r="5" fill="#caabff"/>
+<text x="1025" y="497" text-anchor="end" style="font-variant-numeric:tabular-nums">1,050.3</text>
+<text x="24" y="541" fill="#adbfd5" font-size="14">Smaller or faster is left. Size bars start at zero. Time dots use a separate logarithmic scale per column.</text>
+</g></svg>

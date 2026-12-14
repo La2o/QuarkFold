@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Try the [generated project versions dataset](https://github.com/La2o/QuarkFold/blob/main/CONTRIBUTING.md#share-a-benchmark) or describe your own. Keep private files and paths out of the report.
+        Use a [public corpus](https://github.com/La2o/QuarkFold/blob/main/BENCHMARKS.md#public-data) or describe your own workload. Label synthetic inputs and repeated content. Keep private files and paths out of the report.
   - type: textarea
     id: environment
     attributes:

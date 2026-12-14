@@ -7,10 +7,6 @@ import tempfile
 import time
 from pathlib import Path
 
-parser = argparse.ArgumentParser()
-parser.add_argument("quarkfold", type=Path)
-args = parser.parse_args()
-
 
 def run(*cmd):
     start = time.perf_counter()
@@ -59,12 +55,21 @@ def compare(name, data):
                   f"{1000 * statistics.median(times):6.1f} ms")
 
 
-rng = random.Random(112)
-compare("sensor.csv", b"".join(
-    f"{i:09},{x},{x + 600 + (i % 3)},{i * 50}\n".encode()
-    for i in range(250000) for x in [rng.randrange(10000000, 99999000)]))
-compare("events.log", b"".join(
-    f"event={i:08} id={rng.randrange(10000):04} action=read result=success duration={rng.randrange(100)}ms\n".encode()
-    for i in range(125000)))
-compare("repeated.txt", b"sample repeated line\n" * 400000)
-compare("noise.bin", rng.randbytes(8 << 20))
+def samples():
+    rng = random.Random(112)
+    yield ("sensor.csv", b"".join(
+        f"{i:09},{x},{x + 600 + (i % 3)},{i * 50}\n".encode()
+        for i in range(250000) for x in [rng.randrange(10000000, 99999000)]))
+    yield ("events.log", b"".join(
+        f"event={i:08} id={rng.randrange(10000):04} action=read result=success duration={rng.randrange(100)}ms\n".encode()
+        for i in range(125000)))
+    yield ("repeated.txt", b"sample repeated line\n" * 400000)
+    yield ("noise.bin", rng.randbytes(8 << 20))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("quarkfold", type=Path)
+    args = parser.parse_args()
+    for name, data in samples():
+        compare(name, data)
