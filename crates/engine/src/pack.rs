@@ -331,33 +331,42 @@ fn zip_level(input: &mut (impl Read + Seek), size: u64, job: &Job) -> Result<Opt
     if size < 64 << 10 {
         return Ok(Some(base));
     }
-    let tune = job.options.preset == Preset::Balanced && size >= 64 << 20;
-    let (parts, width) = if tune { (8, 64 << 10) } else { (3, 8192) };
-    let mut sample = vec![0; parts * width];
-    let last = size - width as u64;
-    for (i, part) in sample.chunks_mut(width).enumerate() {
-        job.check()?;
-        let pos = if !tune && i == 1 {
-            size / 2
-        } else {
-            last / (parts - 1) as u64 * i as u64
-        };
-        input.seek(SeekFrom::Start(pos))?;
-        input.read_exact(part)?;
-    }
-    input.rewind()?;
-    let trial = |level| -> io::Result<usize> {
+    let mut sample = |parts: usize, width: usize| -> io::Result<Vec<u8>> {
+        let mut bytes = vec![0; parts * width];
+        let last = size - width as u64;
+        for (i, part) in bytes.chunks_mut(width).enumerate() {
+            job.check()?;
+            let pos = if parts == 3 && i == 1 {
+                size / 2
+            } else if i + 1 == parts {
+                last
+            } else {
+                last / (parts - 1) as u64 * i as u64
+            };
+            input.seek(SeekFrom::Start(pos))?;
+            input.read_exact(part)?;
+        }
+        input.rewind()?;
+        Ok(bytes)
+    };
+    let trial = |bytes: &[u8], level| -> io::Result<usize> {
         job.check()?;
         let mut encoder =
             flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(level));
-        encoder.write_all(&sample)?;
+        encoder.write_all(bytes)?;
         Ok(encoder.finish()?.len())
     };
-    let fast = trial(1)?;
-    if !tune {
-        return Ok((fast < sample.len()).then_some(base));
+    // Preserve the cheap Store decision for media and random data.
+    let quick = sample(3, 8192)?;
+    if trial(&quick, 1)? >= quick.len() {
+        return Ok(None);
     }
-    let normal = trial(base)?;
+    if job.options.preset != Preset::Balanced || size < 64 << 20 {
+        return Ok(Some(base));
+    }
+    let sample = sample(8, 64 << 10)?;
+    let fast = trial(&sample, 1)?;
+    let normal = trial(&sample, base)?;
     if normal.min(fast) >= sample.len() {
         return Ok(None);
     }
@@ -367,7 +376,7 @@ fn zip_level(input: &mut (impl Read + Seek), size: u64, job: &Job) -> Result<Opt
     if fast <= limit {
         return Ok(Some(1));
     }
-    if trial(4)? <= limit {
+    if trial(&sample, 4)? <= limit {
         return Ok(Some(4));
     }
     Ok(Some(base))
@@ -396,6 +405,7 @@ fn large_zip_selects_on_content_and_rewinds() -> Result<()> {
     for chunk in data.get_mut().chunks_exact_mut(noise.len()) {
         chunk.copy_from_slice(&noise);
     }
+    // A large, incompressible entry needs only the three short probes.
     assert_eq!(zip_level(&mut data, size, &job)?, None);
     assert_eq!(data.position(), 0);
     job.cancel();
