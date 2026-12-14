@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod drives;
 mod icons;
+mod launch;
 mod tasks;
 mod theme;
 mod view;
@@ -55,6 +56,7 @@ struct App {
     error: Option<String>,
     running: Option<Running>,
     pending: Vec<PathBuf>,
+    extract_prompt: Option<PathBuf>,
     format: Option<Format>,
     recommendation: Option<Recommendation>,
     preset: Preset,
@@ -67,12 +69,11 @@ struct App {
 
 impl App {
     fn new(ctx: &Context) -> Self {
+        Self::with_args(ctx, std::env::args_os().skip(1).map(PathBuf::from))
+    }
+    fn with_args(ctx: &Context, args: impl Iterator<Item = PathBuf>) -> Self {
         let dark = theme::load();
         theme::apply(ctx, dark);
-        let start = std::env::args_os()
-            .nth(1)
-            .map(PathBuf::from)
-            .unwrap_or_else(home);
         let icon = app_icon();
         let image = ColorImage::from_rgba_unmultiplied(
             [icon.width as usize, icon.height as usize],
@@ -93,6 +94,7 @@ impl App {
             error: None,
             running: None,
             pending: vec![],
+            extract_prompt: None,
             format: Some(Format::Zip),
             recommendation: None,
             preset: Preset::Balanced,
@@ -100,11 +102,9 @@ impl App {
             destination: None,
             anchor: None,
         };
-        if start.is_file() {
-            app.browse(start.parent().unwrap_or(Path::new(".")).to_owned());
-            app.start(ctx, Task::Open(start));
-        } else {
-            app.browse(start);
+        if let Err(e) = app.launch(ctx, args) {
+            app.browse(home());
+            app.error = Some(e.to_string());
         }
         app
     }
@@ -151,6 +151,7 @@ impl App {
             return;
         }
         let mut job = Job::default();
+        job.track_items();
         job.options.preset = self.preset;
         self.destination = None;
         self.running = Some(Running::start(ctx, task, job));
@@ -293,6 +294,7 @@ impl eframe::App for App {
         }
         if self.running.is_none()
             && self.pending.is_empty()
+            && self.extract_prompt.is_none()
             && self.error.is_none()
             && self.results.is_empty()
         {

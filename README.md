@@ -1,6 +1,19 @@
 # <img src="assets/quarkfold.png" width="48" alt=""> QuarkFold
 
-QuarkFold is a desktop archiver and command-line tool for Windows, macOS and Linux. Both use one Rust engine, following the architecture of [Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager). No external archiver is required.
+QuarkFold is a desktop archiver and command-line tool for Windows, macOS and Linux. No external archiver is required.
+
+## Install on Windows
+
+Open the [latest successful main build](https://github.com/La2o/QuarkFold/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess), download **QuarkFold-Windows-x64-Setup**, unzip it and run the setup executable. GitHub may require sign-in for build artifacts. This early build is unsigned. Setup installs the desktop app and CLI under your account, adds a Start menu shortcut and leaves your default apps unchanged.
+
+The optional File Explorer actions work on one selection at a time. On Windows 11, look under **Show more options**.
+
+- Right-click a file or folder and choose **Create archive with QuarkFold…** to select a format, compare sizes or choose a destination.
+- Right-click a supported archive and choose **Extract archive with QuarkFold…** to view its contents or select a new output folder. Open legacy .qf files from inside the app.
+
+Creation shows the current item, folder, format, stage and byte count. ZIP can process several items in parallel. After all input bytes have been read, the writer still has to finish compression and check the source files.
+
+Run setup again to change the menu option. Uninstall from Windows Settings → Apps → Installed apps. To build the installer locally on Windows x64, run `./packaging/windows/build.ps1` in PowerShell. It uses an existing NSIS compiler or downloads and checks a portable copy.
 
 ## Compare once, save your choice
 
@@ -139,7 +152,7 @@ Detection uses the extension. Gzip, XZ and Bzip2 wrapped TARs also accept .tgz, 
 - New archives and full extraction only. Passwords, split volumes, editing an existing archive, links and device entries are unsupported. Names must be UTF-8 and portable across common desktop file systems.
 - Files and directories are staged beside the requested output. The default limits are one million entries and 256 GiB of uncompressed data. They don't cap all parser allocations or CPU time. Use trusted input while the parsers and resource limits undergo further testing.
 - File bytes and empty directories are the round-trip target. Ownership, permissions, alternate streams and all timestamps are not guaranteed. TAR and some codecs lack content checksums. Verify critical backups independently.
-- Windows binaries are local unsigned builds. Distribution packaging, signing, licensing decisions and third-party notices are outstanding.
+- Windows binaries are unsigned. Signing, licensing decisions and third-party notices are outstanding.
 
 ## Development
 

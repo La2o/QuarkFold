@@ -524,23 +524,55 @@ impl App {
         let c = Palette::new(self.dark);
         if let Some(r) = &self.running {
             Modal::new("progress".into()).show(ctx, |ui| {
-                ui.set_width(360.);
+                ui.set_width(440.);
                 ui.heading(r.label);
                 ui.add_space(12.);
                 let done = r.job.done.load(std::sync::atomic::Ordering::Relaxed);
                 let total = r.job.total.load(std::sync::atomic::Ordering::Relaxed);
+                if let Some(p) = r.job.progress()
+                    && let Some(format) = p.format
+                {
+                    let mut status = format!("{}   ·   .{}", p.phase, format.ext());
+                    if let Some((index, name)) = p.active.first() {
+                        status.push_str(&format!("   ·   Item {index}"));
+                        if p.items > 0 {
+                            status.push_str(&format!(" of {}", p.items));
+                        }
+                        if p.active.len() > 1 {
+                            status.push_str(&format!("   ·   {} in parallel", p.active.len()));
+                        }
+                        ui.colored_label(c.blue, status);
+                        let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
+                        ui.add(Label::new(RichText::new(file).strong()).truncate())
+                            .on_hover_text(name);
+                        if !folder.is_empty() {
+                            ui.add(
+                                Label::new(RichText::new(folder).small().color(c.muted)).truncate(),
+                            )
+                            .on_hover_text(name);
+                        }
+                    } else {
+                        ui.colored_label(c.blue, status);
+                    }
+                    ui.add_space(8.);
+                }
                 if total > 0 {
                     ui.add(
                         ProgressBar::new(done as f32 / total as f32)
                             .show_percentage()
                             .fill(ACCENT),
                     );
-                } else {
+                }
+                if total == 0 || done >= total {
                     ui.spinner();
                 }
+                let processed = if total > 0 {
+                    format!("{} of {}", size(done), size(total))
+                } else {
+                    size(done)
+                };
                 ui.label(format!(
-                    "{} processed   ·   {:.1} s",
-                    size(done),
+                    "{processed} processed   ·   {:.1} s",
                     r.started.elapsed().as_secs_f32()
                 ));
                 if ui.button("Cancel").clicked() {
@@ -560,6 +592,33 @@ impl App {
             });
             if response.should_close() {
                 self.error = None;
+            }
+        } else if let Some(path) = self.extract_prompt.clone() {
+            let response = Modal::new("extract".into()).show(ctx, |ui| {
+                ui.set_width(420.);
+                ui.heading("Extract archive");
+                ui.label(filename(&path)).on_hover_text(path.display().to_string());
+                ui.add_space(12.);
+                ui.label("Choose a new folder for the extracted files. The original archive stays in place.");
+                ui.add_space(16.);
+                ui.horizontal(|ui| {
+                    if primary(ui, "Choose destination…") {
+                        self.extract_dialog(ctx, path.clone());
+                        if self.running.is_some() {
+                            self.extract_prompt = None;
+                        }
+                    }
+                    if ui.button("View contents").clicked() {
+                        self.extract_prompt = None;
+                        self.start(ctx, Task::Open(path));
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.extract_prompt = None;
+                    }
+                });
+            });
+            if response.should_close() {
+                self.extract_prompt = None;
             }
         } else if !self.pending.is_empty() {
             let response = Modal::new("create".into()).show(ctx, |ui| {

@@ -96,6 +96,7 @@ impl<'a> Scan<'a> {
             dir,
         };
         self.index.register(&entry, self.job)?;
+        self.job.item(self.index.names.len() - 1, clean);
         if self.listing {
             self.entries.push(entry);
             return Ok(());
@@ -128,12 +129,21 @@ impl<'a> Scan<'a> {
     }
     fn run(&mut self, path: &Path) -> Result<Summary> {
         self.job.check()?;
-        self.job.done.store(0, Relaxed);
-        self.job.total.store(0, Relaxed);
+        let format = Format::detect(path)?;
+        self.job.begin(
+            if self.listing {
+                "Reading"
+            } else if self.stage.is_some() {
+                "Extracting"
+            } else {
+                "Verifying"
+            },
+            format,
+        );
         let file = File::open(path)?;
         let packed = file.metadata()?.len();
         let input = BufReader::with_capacity(128 << 10, file);
-        match Format::detect(path)? {
+        match format {
             Zip => {
                 let mut z = zip::ZipArchive::new(input)?;
                 ensure!(z.len() <= self.job.options.max_entries, "Too many entries");

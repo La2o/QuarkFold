@@ -60,6 +60,7 @@ fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<
                 size: initial.len(),
             };
             index.register(&entry, job)?;
+            job.item(sources.len(), &entry.name);
             sources.push(Source {
                 path: root,
                 entry,
@@ -87,6 +88,7 @@ fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<
                 size: if dir { 0 } else { meta.len() },
             };
             index.register(&entry, job)?;
+            job.item(sources.len(), &entry.name);
             sources.push(Source {
                 path,
                 entry,
@@ -106,7 +108,9 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
         "Threads must be between 1 and 64"
     );
     let output = destination(output)?;
+    job.begin("Scanning", format);
     let (sources, index) = collect(inputs, Some(&output), job)?;
+    job.phase("Archiving", sources.len());
     job.total.store(index.bytes, Relaxed);
     job.done.store(0, Relaxed);
     let parent = output.parent().unwrap();
@@ -116,6 +120,7 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
         && s.entry.size <= qf::COMPACT_LIMIT
         && s.entry.name.len() <= 100
     {
+        job.item(0, &s.entry.name);
         compact_archive(s, parent, job)?
     } else {
         let mut stage = tempfile::NamedTempFile::new_in(parent)?;
@@ -124,8 +129,9 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
             Zip => write_zip(&mut file, &sources, job)?,
             Seven => {
                 let mut archive = sevenz_rust2::ArchiveWriter::new(&mut file)?;
-                for s in &sources {
+                for (i, s) in sources.iter().enumerate() {
                     job.check()?;
+                    job.item(i, &s.entry.name);
                     let entry =
                         sevenz_rust2::ArchiveEntry::from_path(&s.path, s.entry.name.clone());
                     let data = if s.entry.dir {
@@ -135,6 +141,7 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
                     };
                     archive.push_archive_entry(entry, data)?;
                 }
+                job.phase("Writing archive", sources.len());
                 archive.finish()?;
             }
             _ => write_tar(&mut file, &sources, format, job)?,
@@ -143,8 +150,10 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
         drop(file);
         stage
     };
-    for s in &sources {
+    job.phase("Checking source files", sources.len());
+    for (i, s) in sources.iter().enumerate() {
         job.check()?;
+        job.item(i, &s.entry.name);
         if !s.entry.dir {
             let meta = s.path.symlink_metadata()?;
             ensure!(
@@ -154,6 +163,8 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
             );
         }
     }
+    job.phase("Saving archive", sources.len());
+    job.check()?;
     let summary = index.summary(stage.as_file().metadata()?.len());
     stage.persist_noclobber(output)?;
     Ok(summary)
@@ -290,27 +301,38 @@ fn write_zip(out: impl Write + Seek, sources: &[Source], job: &Job) -> Result<()
             && end - at > 1
             && bytes >= 128 << 10
         {
+            job.phase("Archiving", sources.len());
             let parts: Vec<_> = pool.install(|| {
                 sources[at..end]
                     .par_iter()
-                    .map(|s| {
+                    .enumerate()
+                    .map(|(i, s)| {
+                        job.parallel_item(at + i, &s.entry.name);
                         let mut part = ZipWriter::new(Cursor::new(Vec::new()));
                         zip_entry(&mut part, s, job)?;
-                        Ok(ZipArchive::new(part.finish()?)?)
+                        let archive = ZipArchive::new(part.finish()?)?;
+                        job.finished_item(at + i);
+                        Ok(archive)
                     })
                     .collect::<Result<_>>()
             })?;
-            for part in parts {
+            job.phase("Writing ZIP entries", sources.len());
+            for (i, part) in parts.into_iter().enumerate() {
+                job.check()?;
+                job.item(at + i, &sources[at + i].entry.name);
                 zip.merge_archive(part)?;
             }
             at = end;
         } else {
-            for s in &sources[at..end.max(at + 1)] {
+            job.phase("Archiving", sources.len());
+            for (i, s) in sources[at..end.max(at + 1)].iter().enumerate() {
+                job.item(at + i, &s.entry.name);
                 zip_entry(&mut zip, s, job)?;
             }
             at = end.max(at + 1);
         }
     }
+    job.phase("Writing ZIP directory", sources.len());
     zip.finish()?;
     Ok(())
 }
@@ -319,8 +341,9 @@ fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job)
     let fill = |writer: &mut dyn Write| -> Result<()> {
         let mut buf = BufWriter::with_capacity(128 << 10, writer);
         let mut tar = tar::Builder::new(&mut buf);
-        for s in sources {
+        for (i, s) in sources.iter().enumerate() {
             job.check()?;
+            job.item(i, &s.entry.name);
             let mut h = tar::Header::new_gnu();
             h.set_metadata(&s.path.metadata()?);
             h.set_size(s.entry.size);
@@ -335,6 +358,7 @@ fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job)
                 )?;
             }
         }
+        job.phase("Finishing compression", sources.len());
         tar.into_inner()?.flush()?;
         Ok(())
     };

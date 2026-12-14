@@ -12,6 +12,8 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 
 mod pack;
+mod progress;
+pub use progress::Progress;
 mod qf;
 mod read;
 pub use pack::{Recommendation, create, recommend};
@@ -130,6 +132,7 @@ impl Default for Options {
 
 #[derive(Default)]
 pub struct Job {
+    progress: Option<std::sync::Mutex<Progress>>,
     pub options: Options,
     pub done: AtomicU64,
     pub total: AtomicU64,
