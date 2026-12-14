@@ -788,12 +788,30 @@ impl App {
                         draw(ui.painter(),icon.center(),Icon::Test,16.,c.green);
                     });
                 });
-                ui.add_space(6.);
+                ui.add_space(5.);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Sort by").color(c.muted));
+                    for (i, title) in ["Smallest", "Fastest create", "Fastest test"].iter().enumerate() {
+                        ui.selectable_value(&mut self.result_sort, i, *title);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button("Copy results").on_hover_text("Copy numeric results for a spreadsheet, without filenames.").clicked() {
+                            ctx.copy_text(dialogs::comparison_tsv(&self.results, self.preset, self.benchmark_indexed, self.thorough, self.memory_mib));
+                        }
+                    });
+                });
+                let mut ordered = self.results.clone();
+                ordered.sort_by_key(|m| match self.result_sort {
+                    1 => m.packing.as_nanos(),
+                    2 => m.testing.as_nanos(),
+                    _ => u128::from(m.summary.packed),
+                });
+                ui.add_space(5.);
                 ScrollArea::both()
                     .id_salt("comparison-table")
-                    .max_height((ctx.content_rect().height() - 272.).max(128.))
+                    .max_height((ctx.content_rect().height() - 320.).max(92.))
                     .auto_shrink([false, true])
-                    .show(ui, |ui| result_table(ui, &self.results, self.benchmark_indexed, c));
+                    .show(ui, |ui| result_table(ui, &ordered, self.benchmark_indexed, c));
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
                     ui.label("Part size");

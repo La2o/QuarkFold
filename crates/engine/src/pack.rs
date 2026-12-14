@@ -462,7 +462,7 @@ fn encode(
             qf::encode(
                 out,
                 p.level(1, 3, 12) as i32,
-                options.threads,
+                options.qfold_workers(false),
                 bytes,
                 if options.deep_deduplicate {
                     4

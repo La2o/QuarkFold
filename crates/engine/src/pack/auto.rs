@@ -116,7 +116,8 @@ fn choose(data: &[u8], job: &Job) -> Result<Recommendation> {
         Ok(encoded.len())
     };
     let zstd = trial(Zstd)?;
-    if zstd * 100 >= data.len() * 99 {
+    // A poor result from one codec is not sufficient evidence for Small.
+    if job.options.preset != Preset::Small && zstd * 100 >= data.len() * 99 {
         return Ok(pick(
             Zip,
             "The sample barely compressed. ZIP can store individual files unchanged.",
@@ -136,10 +137,17 @@ fn choose(data: &[u8], job: &Job) -> Result<Recommendation> {
         }
         Preset::Balanced => {
             // Require a meaningful gain before paying for a slower encoder.
-            if trial(Brotli)? * 100 <= zstd * 88 {
+            let brotli = trial(Brotli)?;
+            let gzip = trial(Gzip)?;
+            if gzip < brotli && gzip * 100 <= zstd * 88 {
+                pick(
+                    Gzip,
+                    "Gzip made the smallest Balanced sample, saving at least 12% over Zstandard.",
+                )
+            } else if brotli * 100 <= zstd * 88 {
                 pick(
                     Brotli,
-                    "Brotli beat Zstandard by at least 12% on the sample.",
+                    "Brotli made the smallest Balanced sample, saving at least 12% over Zstandard.",
                 )
             } else {
                 pick(
@@ -155,6 +163,12 @@ fn choose(data: &[u8], job: &Job) -> Result<Recommendation> {
                 if len < best.1 {
                     best = (format, len);
                 }
+            }
+            if best.1 * 100 >= data.len() * 99 {
+                return Ok(pick(
+                    Zip,
+                    "All five samples saved less than 1%. ZIP can store data unchanged.",
+                ));
             }
             pick(
                 best.0,

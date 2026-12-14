@@ -220,6 +220,47 @@ fn time_label(duration: Duration) -> String {
     }
 }
 
+pub(super) fn comparison_tsv(
+    results: &[Measurement],
+    preset: Preset,
+    indexed: bool,
+    thorough: bool,
+    memory: usize,
+) -> String {
+    use std::fmt::Write;
+    let mut out = String::from(
+        "version\tformat\tpreset\tmatching\tmemory_target_mib\tinput_bytes\tarchive_bytes\tcreate_ms\ttest_ms\n",
+    );
+    for m in results {
+        let mode = match m.format {
+            Format::Qf if indexed && thorough => "v5 thorough",
+            Format::Qf if indexed => "v5 adaptive",
+            Format::Qf => "v2",
+            _ => "",
+        };
+        let budget = if m.format == Format::Qf && memory > 0 {
+            memory.to_string()
+        } else {
+            String::new()
+        };
+        writeln!(
+            &mut out,
+            "{}\t{}\t{:?}\t{}\t{}\t{}\t{}\t{:.4}\t{:.4}",
+            env!("CARGO_PKG_VERSION"),
+            m.format.ext(),
+            preset,
+            mode,
+            budget,
+            m.summary.bytes,
+            m.summary.packed,
+            m.packing.as_secs_f64() * 1000.,
+            m.testing.as_secs_f64() * 1000.
+        )
+        .unwrap();
+    }
+    out
+}
+
 pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], indexed: bool, c: Palette) {
     let original = results[0].summary.bytes;
     let smallest = results.iter().map(|m| m.summary.packed).min().unwrap();
@@ -439,7 +480,26 @@ impl App {
             if self.indexed {
                 self.deduplicate = false;
                 self.deep_deduplicate = false;
-                ui.label("Browse quickly and extract selected files or folders. QuarkFold detects duplicates automatically.");
+                ui.horizontal(|ui| {
+                    ui.strong("Find repeats");
+                    ui.selectable_value(&mut self.thorough, false, "Adaptive")
+                        .on_hover_text("Sample eligible files to avoid unnecessary scans.");
+                    ui.selectable_value(&mut self.thorough, true, "Thorough")
+                        .on_hover_text("Check every eligible file for matching sections.");
+                });
+                let hint = if self.thorough {
+                    "Scan all eligible files. Useful for backups with small or scattered edits."
+                } else {
+                    "Quick sample first. May miss matching sections in edited files."
+                };
+                ui.label(RichText::new(hint).size(13.).color(c.muted));
+                ui.horizontal(|ui| {
+                    ui.strong("Worker memory");
+                    for (budget, label) in [(0, "Auto"), (64,"64 MiB"), (128,"128 MiB"), (256,"256 MiB"), (512,"512 MiB")] {
+                        ui.selectable_value(&mut self.memory_mib, budget, label)
+                            .on_hover_text("Session target for QFold workers. Indexes and buffers can add memory.");
+                    }
+                });
                 ui.colored_label(
                     c.amber,
                     if self.protect {
@@ -493,6 +553,23 @@ impl App {
             self.deep_deduplicate = false;
         }
     }
+}
+
+#[test]
+fn comparison_export_keeps_numeric_results_and_mode() {
+    let row = Measurement {
+        format: Format::Qf,
+        summary: quarkfold_engine::Summary {
+            count: 3,
+            bytes: 1024,
+            packed: 256,
+        },
+        packing: Duration::from_micros(1750),
+        testing: Duration::from_micros(225),
+    };
+    let text = comparison_tsv(&[row], Preset::Balanced, true, true, 64);
+    assert_eq!(text.lines().count(), 2);
+    assert!(text.ends_with("\tqfold\tBalanced\tv5 thorough\t64\t1024\t256\t1.7500\t0.2250\n"));
 }
 
 #[test]

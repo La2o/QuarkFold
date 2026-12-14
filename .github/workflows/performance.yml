@@ -1,0 +1,63 @@
+name: Archive regression checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/engine/**'
+      - 'crates/cli/**'
+      - 'scripts/v5_regression.py'
+      - '.github/workflows/performance.yml'
+permissions:
+  contents: read
+concurrency:
+  group: performance-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 6761f0f7d78ff39eea21882372978ab3aefadf52
+          path: baseline
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Build pinned 0.3.0 and current CLI
+        run: |
+          cargo build --manifest-path baseline/Cargo.toml --release --locked -p quarkfold
+          cargo build --release --locked -p quarkfold
+          cargo build --release --locked -p quarkfold-engine --example v6_lab
+      - name: Prepare identical mixed inputs
+        run: |
+          python - <<'PY'
+          import hashlib, io, tarfile, urllib.request
+          data = urllib.request.urlopen("https://corpus.canterbury.ac.nz/resources/calgary.tar.gz", timeout=45).read()
+          if hashlib.sha256(data).hexdigest() != "e109eebdc19c5cee533c58bd6a49a4be3a77cc52f84ba234a089148a4f2093b7":
+              raise ValueError("Calgary download mismatch")
+          with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+              archive.extractall("calgary", filter="data")
+          PY
+          python scripts/project_versions.py snapshots
+      - name: Paired v5 archive and compatibility checks
+        run: python scripts/v5_regression.py baseline/target/release/quarkfold target/release/quarkfold calgary --threads 3 > paired.csv
+      - name: Separate v6 byte-stream experiment
+        run: python scripts/v6_lab.py target/release/examples/v6_lab calgary snapshots --threads 3 > lab.csv
+      - uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-${{ matrix.os }}
+          path: |
+            paired.csv
+            lab.csv
+          if-no-files-found: error

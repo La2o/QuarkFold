@@ -10,15 +10,22 @@ const BATCH: usize = 64;
 
 pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job) -> Result<()> {
     let total = job.total.load(Relaxed);
-    let (copies, recipes) = sections::plan(sources, job)?;
+    let (copies, recipes) = sections::indexed_plan(sources, job)?;
     let mut dir = Builder::new(sources.len())?;
     job.done.store(0, Relaxed);
     job.total.store(total, Relaxed);
     job.phase("Archiving", sources.len());
-    let threads = job.options.threads;
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads.min(4))
-        .build()?;
+    let threads = job.options.qfold_workers(false);
+    // Avoid a second, idle worker pool for archives of large files.
+    let pool = sources
+        .iter()
+        .any(|s| !s.entry.dir && s.entry.size < INLINE)
+        .then(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads.min(4))
+                .build()
+        })
+        .transpose()?;
     let mut seen = HashMap::new();
     let level = job.options.preset.level(1, 3, 12) as i32;
     let frames = qf::encode(out, level, threads, total, 5, |stream| {
@@ -28,27 +35,33 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job) -> Resul
             let start = batch_id * BATCH;
             // Bounded to 4 MiB of small file data. Commit in archive order,
             // independent of the order that worker reads complete.
-            let small = pool.install(|| {
-                batch
-                    .par_iter()
-                    .enumerate()
-                    .map(|(j, s)| -> Result<_> {
-                        if s.entry.dir || s.entry.size >= INLINE {
-                            return Ok(None);
-                        }
-                        job.check()?;
-                        job.parallel_item(start + j, &s.entry.name);
-                        let mut bytes = vec![0; s.entry.size as usize];
-                        let mut f = File::open(&s.path)?;
-                        f.read_exact(&mut bytes)?;
-                        ensure!(f.read(&mut [0])? == 0, "Source length changed");
-                        let hash: [u8; 32] = Sha256::digest(&bytes).into();
-                        job.finished_item(start + j);
-                        Ok(Some((hash, bytes)))
-                    })
-                    .collect::<Result<Vec<_>>>()
-            })?;
-            for (j, (s, data)) in batch.iter().zip(small).enumerate() {
+            let small = if let Some(pool) = &pool {
+                pool.install(|| {
+                    batch
+                        .par_iter()
+                        .enumerate()
+                        .map(|(j, s)| -> Result<_> {
+                            if s.entry.dir || s.entry.size >= INLINE {
+                                return Ok(None);
+                            }
+                            job.check()?;
+                            job.parallel_item(start + j, &s.entry.name);
+                            let mut bytes = vec![0; s.entry.size as usize];
+                            let mut f = File::open(&s.path)?;
+                            f.read_exact(&mut bytes)?;
+                            ensure!(f.read(&mut [0])? == 0, "Source length changed");
+                            let hash: [u8; 32] = Sha256::digest(&bytes).into();
+                            job.finished_item(start + j);
+                            Ok(Some((hash, bytes)))
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })?
+            } else {
+                Vec::new()
+            };
+            let mut small = small.into_iter();
+            for (j, s) in batch.iter().enumerate() {
+                let data = small.next().flatten();
                 let i = start + j;
                 job.check()?;
                 job.item(i, &s.entry.name);

@@ -196,6 +196,10 @@ pub struct Options {
     /// Include 7Z, XZ and Bzip2 in comparisons. These can take much longer.
     pub extended_benchmark: bool,
     pub qfold_mode: QfoldMode,
+    /// Scan all eligible v5 inputs for shared sections even when sampling sees little reuse.
+    pub thorough: bool,
+    /// Soft working-memory target in MiB for QFold worker pools. Zero means automatic.
+    pub memory_mib: usize,
     pub deduplicate: bool,
     pub deep_deduplicate: bool,
     pub preset: Preset,
@@ -208,6 +212,8 @@ impl Default for Options {
         Self {
             extended_benchmark: false,
             qfold_mode: QfoldMode::Auto,
+            thorough: false,
+            memory_mib: 0,
             deduplicate: false,
             deep_deduplicate: false,
             preset: Preset::Balanced,
@@ -216,6 +222,41 @@ impl Default for Options {
             max_entries: 1_000_000,
         }
     }
+}
+
+impl Options {
+    // Capacity planning only. Codec workspaces and directory metadata vary by input.
+    pub(crate) fn qfold_workers(self, decoding: bool) -> usize {
+        if self.memory_mib == 0 {
+            return self.threads;
+        }
+        let per_worker = if decoding {
+            8
+        } else {
+            match self.preset {
+                Preset::Fast => 12,
+                Preset::Balanced => 16,
+                Preset::Small => 56,
+            }
+        };
+        let available = self.memory_mib.saturating_sub(16);
+        self.threads.min((available / per_worker).max(1))
+    }
+}
+
+#[test]
+fn qfold_budget_only_reduces_workers() {
+    let mut o = Options {
+        threads: 8,
+        memory_mib: 64,
+        ..Options::default()
+    };
+    assert_eq!(o.qfold_workers(false), 3);
+    assert_eq!(o.qfold_workers(true), 6);
+    o.preset = Preset::Small;
+    assert_eq!(o.qfold_workers(false), 1);
+    o.memory_mib = 0;
+    assert_eq!(o.qfold_workers(false), 8);
 }
 
 #[derive(Default)]

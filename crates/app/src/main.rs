@@ -102,6 +102,8 @@ struct App {
     extract_prompt: Option<PathBuf>,
     format: Option<Format>,
     indexed: bool,
+    thorough: bool,
+    memory_mib: usize,
     deduplicate: bool,
     deep_deduplicate: bool,
     protect: bool,
@@ -111,6 +113,7 @@ struct App {
     benchmark_inputs: Vec<PathBuf>,
     extended: bool,
     benchmark_indexed: bool,
+    result_sort: usize,
     parts_dialog: bool,
     recovery_tab: bool,
     part_mib: u64,
@@ -158,6 +161,8 @@ impl App {
             extract_prompt: None,
             format: Some(Format::Qf),
             indexed: true,
+            thorough: false,
+            memory_mib: 0,
             deduplicate: false,
             deep_deduplicate: false,
             protect: false,
@@ -167,6 +172,7 @@ impl App {
             benchmark_inputs: vec![],
             extended: false,
             benchmark_indexed: true,
+            result_sort: 0,
             parts_dialog: false,
             recovery_tab: false,
             part_mib: 100,
@@ -240,6 +246,8 @@ impl App {
             Some(false) => QfoldMode::Legacy,
             None => QfoldMode::Auto,
         };
+        job.options.thorough = self.thorough && indexed == Some(true);
+        job.options.memory_mib = self.memory_mib;
         job.options.deduplicate = self.deduplicate && !self.indexed && creating_qfold;
         job.options.deep_deduplicate = job.options.deduplicate && self.deep_deduplicate;
         job
