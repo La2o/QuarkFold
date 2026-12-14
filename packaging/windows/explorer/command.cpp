@@ -62,7 +62,10 @@ bool archive(IShellItemArray* items) {
     std::wstring_view name(path.get());
     for (auto ext : {L".qfold", L".qf", L".zip", L".7z", L".rar", L".tar",
                      L".tgz", L".txz", L".tbz2", L".tar.zst", L".tar.gz", L".tar.bz2",
-                     L".tar.xz", L".tar.sz", L".tar.br", L".tar.lz4"}) {
+                     L".tar.xz", L".tar.sz", L".tar.br", L".tar.lz4", L".cab",
+                     L".tar.lz", L".tar.lzma", L".tlz", L".tzst", L".tar.zstd", L".tbz", L".tlz4", L".jar", L".war",
+                     L".ear", L".apk", L".aab", L".epub", L".whl", L".nupkg", L".vsix",
+                     L".xpi", L".kmz", L".cbz", L".cbr", L".cb7", L".cbt"}) {
         auto n = wcslen(ext);
         if (name.size() > n && _wcsicmp(path.get() + name.size() - n, ext) == 0) return true;
     }

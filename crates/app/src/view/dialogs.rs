@@ -60,12 +60,14 @@ fn format_hint(f: Format) -> &'static str {
         Format::Tar => "Groups files into one archive without compression.",
         Format::Zstd => "Fast general-purpose compression. Use a Zstandard-capable TAR reader.",
         Format::Gzip => "A common choice for sharing with Linux and macOS users.",
-        Format::Xz | Format::Bzip2 => "Favors smaller archives. Compression may take longer.",
+        Format::Xz | Format::Lzip | Format::Lzma | Format::Bzip2 => {
+            "Favors smaller archives. Compression may take longer."
+        }
         Format::Lz4 | Format::Snappy => {
             "Prioritizes speed. Check that your recipient supports this codec."
         }
         Format::Brotli => "Useful for text. Requires a Brotli-capable TAR reader.",
-        Format::Qf | Format::Rar => "",
+        Format::Qf | Format::Rar | Format::Cab => "",
     }
 }
 
@@ -360,7 +362,7 @@ impl App {
             .selected_text(self.format.map(label).unwrap_or_else(|| auto.to_owned()))
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.format, None, auto);
-                for f in Format::ALL.into_iter().filter(|&f| f != Format::Rar) {
+                for f in Format::ALL.into_iter().filter(|f| f.writable()) {
                     ui.selectable_value(&mut self.format, Some(f), label(f));
                 }
             });

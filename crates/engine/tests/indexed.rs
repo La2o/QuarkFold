@@ -238,3 +238,51 @@ fn compare_keeps_a_real_v5_archive_when_it_wins() -> Result<()> {
     assert_eq!(test(&saved, &Job::default())?, result);
     Ok(())
 }
+
+// Independently parse the wire lengths in the worked example in QFOLD-PROOF.md.
+#[test]
+fn v5_size_identity_and_direct_copy() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let a = tmp.path().join("a");
+    let b = tmp.path().join("b");
+    let out = tmp.path().join("data.qfold");
+    for size in [0, 3, 65535, 65536, 2 * 1024 * 1024 + 1] {
+        let data = noise(size);
+        fs::write(&a, &data)?;
+        fs::write(&b, &data)?;
+        let job = indexed();
+        let summary = create(&out, &[a.clone(), b.clone()], &job)?;
+        let wire = fs::read(&out)?;
+        assert_eq!(summary.bytes, 2 * size as u64);
+        let mut at = 8;
+        let (mut frames, mut raw, mut packed) = (0, 0, 0);
+        while wire[at] != 255 {
+            let n = u32::from_le_bytes(wire[at + 1..at + 5].try_into()?) as usize;
+            let c = u32::from_le_bytes(wire[at + 5..at + 9].try_into()?) as usize;
+            assert!(0 < c && c <= n && n <= 2 << 20);
+            raw += n;
+            packed += c;
+            frames += 1;
+            at += 13 + c;
+        }
+        assert_eq!(raw, size);
+        let trailer = wire.len() - 56;
+        let d = u64::from_le_bytes(wire[trailer..trailer + 8].try_into()?) as usize;
+        let u = u64::from_le_bytes(wire[trailer + 8..trailer + 16].try_into()?) as usize;
+        assert_eq!(u, 8 + 2 * (27 + 1) + 12 * frames);
+        assert_eq!(wire.len(), 77 + 13 * frames + packed + d);
+        let dir = zstd::bulk::decompress(&wire[at + 13..trailer], u)?;
+        assert_eq!(dir[4], 0);
+        assert_eq!(dir[32], if size == 0 { 0 } else { 2 });
+        if size == 3 {
+            assert_eq!((frames, packed, u), (1, 3, 76));
+            assert_eq!(wire.len(), 93 + d);
+        }
+        let dest = tmp.path().join(format!("restore-{size}"));
+        extract_selected(&out, &dest, &["b".into()], &job)?;
+        assert!(!dest.join("a").exists());
+        assert_eq!(fs::read(dest.join("b"))?, data);
+        fs::remove_file(&out)?;
+    }
+    Ok(())
+}

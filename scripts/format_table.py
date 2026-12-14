@@ -43,6 +43,8 @@ FORMATS = {
     "tar.bz2": "Bzip2",
     "tar.gz": "Gzip",
     "tar.xz": "XZ",
+    "tar.lzma": "LZMA",
+    "tar.lz": "Lzip",
     "zip": "ZIP",
     "7z": "7Z",
     "tar": "TAR (no compression)",

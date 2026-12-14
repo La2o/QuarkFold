@@ -83,7 +83,7 @@ macro_rules! check {
     )*};
 }
 check!(zip_format:Zip,zstd:Zstd,seven:Seven,gzip:Gzip,lz4:Lz4,brotli:Brotli,
-    bzip:Bzip2,xz:Xz,snappy:Snappy,tar_format:Tar,qf:Qf);
+    bzip:Bzip2,xz:Xz,lzma:Lzma,lzip:Lzip,snappy:Snappy,tar_format:Tar,qf:Qf);
 
 #[test]
 fn qf_numeric_rows_and_corruption() -> anyhow::Result<()> {

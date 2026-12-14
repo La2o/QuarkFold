@@ -4,6 +4,8 @@
 
 The `.qfold` extension identifies a QuarkFold archive. Versions 1–4 carry one TAR stream. Version 5 uses a compact indexed payload. All fixed-width integers are little-endian and unsigned. The decoder rejects unknown versions. This is an experimental format and future revisions may differ.
 
+See the [QFold v5 correctness proof and size bounds](QFOLD-PROOF.md) for the assumptions behind lossless restoration, a worked example and reproducible checks.
+
 ## Format history and compatibility
 
 The version inside a `.qfold` file is separate from the app version. QuarkFold 0.1.0 reads v1 through v3. QuarkFold 0.2.0 reads all five. Opening an existing archive leaves it unchanged.

@@ -36,16 +36,19 @@ pub enum Format {
     Brotli,
     Bzip2,
     Xz,
+    Lzma,
+    Lzip,
     Snappy,
     Tar,
     Qf,
     Rar,
+    Cab,
 }
 use Format::*;
 
 impl Format {
-    pub const ALL: [Self; 12] = [
-        Zip, Zstd, Seven, Gzip, Lz4, Brotli, Bzip2, Xz, Snappy, Tar, Qf, Rar,
+    pub const ALL: [Self; 15] = [
+        Zip, Zstd, Seven, Gzip, Lz4, Brotli, Bzip2, Xz, Lzma, Lzip, Snappy, Tar, Qf, Rar, Cab,
     ];
     pub const BENCH: [Self; 7] = [Zip, Zstd, Lz4, Gzip, Brotli, Snappy, Qf];
     pub const BENCH_EXTRA: [Self; 3] = [Seven, Xz, Bzip2];
@@ -59,10 +62,13 @@ impl Format {
             Brotli => "tar.br",
             Bzip2 => "tar.bz2",
             Xz => "tar.xz",
+            Lzma => "tar.lzma",
+            Lzip => "tar.lz",
             Snappy => "tar.sz",
             Tar => "tar",
             Qf => "qfold",
             Rar => "rar",
+            Cab => "cab",
         }
     }
     pub fn method(self) -> &'static str {
@@ -75,26 +81,76 @@ impl Format {
             Brotli => "Brotli",
             Bzip2 => "Bzip2",
             Xz => "XZ",
+            Lzma => "LZMA",
+            Lzip => "Lzip",
             Snappy => "Snappy",
             Tar => "Store",
             Qf => "QuarkFold v5 · Indexed (experimental)",
             Rar => "RAR (read only)",
+            Cab => "Microsoft Cabinet (read only)",
         }
     }
     pub fn supports_password(self) -> bool {
         matches!(self, Zip | Seven | Qf)
     }
     pub fn tunable(self) -> bool {
-        !matches!(self, Lz4 | Snappy | Tar | Rar)
+        self.writable() && !matches!(self, Lz4 | Snappy | Tar)
+    }
+    pub fn writable(self) -> bool {
+        !matches!(self, Rar | Cab)
+    }
+    pub const PACKAGES: &[(&str, Self)] = &[
+        ("jar", Zip),
+        ("war", Zip),
+        ("ear", Zip),
+        ("apk", Zip),
+        ("aab", Zip),
+        ("epub", Zip),
+        ("whl", Zip),
+        ("nupkg", Zip),
+        ("vsix", Zip),
+        ("xpi", Zip),
+        ("kmz", Zip),
+        ("cbz", Zip),
+        ("cbr", Rar),
+        ("cb7", Seven),
+        ("cbt", Tar),
+    ];
+    fn package(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?;
+        Self::PACKAGES
+            .iter()
+            .find_map(|&(suffix, format)| ext.eq_ignore_ascii_case(suffix).then_some(format))
+    }
+    pub fn for_creation(path: &Path) -> Result<Self> {
+        ensure!(
+            Self::package(path).is_none(),
+            "Package and comic book extensions are read-only"
+        );
+        let format = Self::detect(path)?;
+        ensure!(format.writable(), ".{} is read-only", format.ext());
+        Ok(format)
     }
     pub fn detect(path: &Path) -> Result<Self> {
+        if let Some(format) = Self::package(path) {
+            return Ok(format);
+        }
         let name = path.to_string_lossy().to_ascii_lowercase();
         // Early local builds used .qf. Other applications use it too, so
         // require the full signature before treating it as a QuarkFold file.
         if name.ends_with(".qf") && qf::has_signature(path) {
             return Ok(Qf);
         }
-        for (suffix, f) in [(".tgz", Gzip), (".tbz2", Bzip2), (".txz", Xz)] {
+        for (suffix, f) in [
+            (".tgz", Gzip),
+            (".tbz2", Bzip2),
+            (".txz", Xz),
+            (".tzst", Zstd),
+            (".tar.zstd", Zstd),
+            (".tbz", Bzip2),
+            (".tlz4", Lz4),
+            (".tlz", Lzma),
+        ] {
             if name.ends_with(suffix) {
                 return Ok(f);
             }
@@ -318,7 +374,7 @@ impl VerifiedArchives {
             !job.has_password(),
             "Create a new archive to add password protection"
         );
-        let format = Format::detect(output)?;
+        let format = Format::for_creation(output)?;
         let summary = match format {
             Zip => self.zip,
             f if f == self.smallest => self.summary,
