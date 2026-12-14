@@ -1,0 +1,16 @@
+sensor.csv / 9,027,777 bytes
+  blocks [raw, rows, zstd, delta16, shuffle] [0, 8, 0, 0, 0]
+  test.qfold       1,296,038 bytes    23.3 ms
+  test.tar.zst     3,563,343 bytes    42.4 ms
+events.log / 7,987,465 bytes
+  blocks [raw, rows, zstd, delta16, shuffle] [0, 8, 0, 0, 0]
+  test.qfold         332,586 bytes    16.5 ms
+  test.tar.zst     1,013,233 bytes    19.6 ms
+repeated.txt / 8,400,000 bytes
+  blocks [raw, rows, zstd, delta16, shuffle] [0, 0, 8, 0, 0]
+  test.qfold           1,222 bytes    11.3 ms
+  test.tar.zst           889 bytes    11.8 ms
+noise.bin / 8,388,608 bytes
+  blocks [raw, rows, zstd, delta16, shuffle] [8, 0, 1, 0, 0]
+  test.qfold       8,389,277 bytes    13.2 ms
+  test.tar.zst     8,389,340 bytes    13.5 ms

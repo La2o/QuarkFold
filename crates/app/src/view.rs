@@ -1,6 +1,9 @@
 use super::*;
 use icons::{Icon, draw};
 
+mod dialogs;
+use dialogs::{action_row, dialog, dialog_title, progress, result_table, selection};
+
 fn toolbar(ui: &mut Ui, icon: Icon, label: &str, color: Color32, enabled: bool) -> bool {
     let c = Palette::new(ui.visuals().dark_mode);
     let (r, response) = ui.allocate_exact_size(
@@ -12,23 +15,41 @@ fn toolbar(ui: &mut Ui, icon: Icon, label: &str, color: Color32, enabled: bool) 
         },
     );
     let p = ui.painter();
-    if enabled && response.hovered() {
+    if matches!(icon, Icon::Add) {
+        p.rect_filled(
+            r.shrink2(vec2(2., 3.)),
+            9.,
+            if response.hovered() { ACCENT } else { c.pale },
+        );
+    } else if enabled && response.hovered() {
         p.rect_filled(r, 6., c.pale);
     }
-    let faint = c.disabled;
+    let bright = matches!(icon, Icon::Add) && response.hovered();
     draw(
         p,
         r.center() - vec2(0., 10.),
         icon,
         26.,
-        if enabled { color } else { faint },
+        if bright {
+            Color32::WHITE
+        } else if enabled {
+            color
+        } else {
+            c.disabled
+        },
     );
     p.text(
         r.center() + vec2(0., 16.),
         Align2::CENTER_CENTER,
         label,
         FontId::proportional(13.5),
-        if enabled { c.ink } else { c.muted },
+        if bright {
+            Color32::WHITE
+        } else if enabled {
+            c.ink
+        } else {
+            c.muted
+        },
     );
     response
         .on_hover_cursor(if enabled {
@@ -44,6 +65,13 @@ fn link(ui: &mut Ui, icon: Icon, text: &str, active: bool) -> bool {
     let p = ui.painter().with_clip_rect(r);
     if response.hovered() || active {
         p.rect_filled(r, 5., if active { c.pale } else { c.line });
+    }
+    if active {
+        p.rect_filled(
+            Rect::from_center_size(r.left_center() + vec2(2., 0.), vec2(3., 18.)),
+            2.,
+            c.blue,
+        );
     }
     draw(
         &p,
@@ -63,10 +91,12 @@ fn link(ui: &mut Ui, icon: Icon, text: &str, active: bool) -> bool {
 }
 fn primary(ui: &mut Ui, text: &str) -> bool {
     ui.add(
-        Button::new(RichText::new(text).color(Color32::WHITE))
+        Button::new(RichText::new(text).color(Color32::WHITE).strong())
             .fill(ACCENT)
-            .corner_radius(5.),
+            .stroke(Stroke::NONE)
+            .corner_radius(7.),
     )
+    .on_hover_cursor(CursorIcon::PointingHand)
     .clicked()
 }
 fn frame(fill: Color32, pad: i8, line: Color32) -> Frame {
@@ -290,14 +320,31 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space(4.);
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(10.), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 4., c.green);
-                    ui.label(RichText::new(&self.message).size(13.));
+                    ui.painter().circle_filled(
+                        r.center(),
+                        4.,
+                        if self.message == "Stopped" {
+                            c.amber
+                        } else {
+                            c.green
+                        },
+                    );
+                    let width = (ui.available_width()
+                        - 340.
+                        - if self.destination.is_some() { 90. } else { 0. })
+                    .max(80.);
+                    ui.allocate_ui(vec2(width, 30.), |ui| {
+                        ui.add(Label::new(RichText::new(&self.message).size(13.)).truncate())
+                            .on_hover_text(&self.message);
+                    });
                     if let Some(p) = &self.destination
                         && ui.link("Show files").clicked()
                     {
                         self.browse(p.clone());
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.updates.button(ui);
+                        ui.separator();
                         ui.label(
                             RichText::new(format!(
                                 "{} items    |    {} selected",
@@ -444,6 +491,7 @@ impl App {
                     let p = ui.painter();
                     if self.selected.contains(&idx) {
                         p.rect_filled(r, 0., c.pale);
+                        p.rect_filled(Rect::from_min_size(r.min, vec2(3., r.height())), 0., c.blue);
                     } else if res.hovered() {
                         p.rect_filled(r, 0., c.paper);
                     }
@@ -523,69 +571,11 @@ impl App {
     pub fn dialogs(&mut self, ctx: &Context) {
         let c = Palette::new(self.dark);
         if let Some(r) = &self.running {
-            Modal::new("progress".into()).show(ctx, |ui| {
-                ui.set_width(440.);
-                ui.heading(r.label);
-                ui.add_space(12.);
-                let done = r.job.done.load(std::sync::atomic::Ordering::Relaxed);
-                let total = r.job.total.load(std::sync::atomic::Ordering::Relaxed);
-                if let Some(p) = r.job.progress()
-                    && !p.phase.is_empty()
-                {
-                    let mut status = p.phase.to_owned();
-                    if let Some(format) = p.format {
-                        status.push_str(&format!("   ·   .{}", format.ext()));
-                    }
-                    if let Some((index, name)) = p.active.first() {
-                        status.push_str(&format!("   ·   Item {index}"));
-                        if p.items > 0 {
-                            status.push_str(&format!(" of {}", p.items));
-                        }
-                        if p.active.len() > 1 {
-                            status.push_str(&format!("   ·   {} in parallel", p.active.len()));
-                        }
-                        ui.colored_label(c.blue, status);
-                        let (folder, file) = name.rsplit_once('/').unwrap_or(("", name));
-                        ui.add(Label::new(RichText::new(file).strong()).truncate())
-                            .on_hover_text(name);
-                        if !folder.is_empty() {
-                            ui.add(
-                                Label::new(RichText::new(folder).small().color(c.muted)).truncate(),
-                            )
-                            .on_hover_text(name);
-                        }
-                    } else {
-                        ui.colored_label(c.blue, status);
-                    }
-                    ui.add_space(8.);
-                }
-                if total > 0 {
-                    ui.add(
-                        ProgressBar::new(done as f32 / total as f32)
-                            .show_percentage()
-                            .fill(ACCENT),
-                    );
-                }
-                if total == 0 || done >= total {
-                    ui.spinner();
-                }
-                let processed = if total > 0 {
-                    format!("{} of {}", size(done), size(total))
-                } else {
-                    size(done)
-                };
-                ui.label(format!(
-                    "{processed} processed   ·   {:.1} s",
-                    r.started.elapsed().as_secs_f32()
-                ));
-                if ui.button("Cancel").clicked() {
-                    r.job.cancel();
-                }
-            });
+            dialog(ctx, "progress", c).show(ctx, |ui| progress(ui, r, c));
         } else if let Some(message) = self.error.clone() {
-            let response = Modal::new("error".into()).show(ctx, |ui| {
+            let response = dialog(ctx, "error", c).show(ctx, |ui| {
                 ui.set_width(390.);
-                ui.heading("Operation stopped");
+                dialog_title(ui, Icon::Box, "Operation stopped", c);
                 ui.add_space(10.);
                 ui.label(message);
                 ui.add_space(10.);
@@ -597,14 +587,12 @@ impl App {
                 self.error = None;
             }
         } else if let Some(path) = self.extract_prompt.clone() {
-            let response = Modal::new("extract".into()).show(ctx, |ui| {
-                ui.set_width(420.);
-                ui.heading("Extract archive");
-                ui.label(filename(&path)).on_hover_text(path.display().to_string());
-                ui.add_space(12.);
+            let response = dialog(ctx, "extract", c).show(ctx, |ui| {
+                ui.set_width(468.);
+                dialog_title(ui, Icon::Extract, "Extract archive", c);
+                selection(ui, std::slice::from_ref(&path), c);
                 ui.label("Choose a new folder for the extracted files. The original archive stays in place.");
-                ui.add_space(16.);
-                ui.horizontal(|ui| {
+                action_row(ui, |ui| {
                     if primary(ui, "Choose destination…") {
                         self.extract_dialog(ctx, path.clone());
                         if self.running.is_some() {
@@ -624,93 +612,16 @@ impl App {
                 self.extract_prompt = None;
             }
         } else if !self.pending.is_empty() {
-            let response = Modal::new("create".into()).show(ctx, |ui| {
-                ui.set_width(420.);
-                ui.heading("Create archive");
-                ui.label(format!(
-                    "{} selected   ·   {}",
-                    self.pending.len(),
-                    filename(&self.pending[0])
-                ));
-                ui.add_space(14.);
-                ui.label("Archive format");
-                let previous = (self.format, self.preset);
-                let auto = "QuarkFold Auto";
-                let deduplicate = self.deduplicate;
-                let label = |f: Format| {
-                    let method = if f == Format::Qf && deduplicate {
-                        "QuarkFold v3 (experimental)"
-                    } else {
-                        f.method()
-                    };
-                    format!(".{}    ·    {method}", f.ext())
-                };
-                ComboBox::from_id_salt("format")
-                    .width(400.)
-                    .selected_text(self.format.map(label).unwrap_or_else(|| auto.to_owned()))
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.format, None, auto);
-                        for f in Format::ALL.into_iter().filter(|&f| f != Format::Rar) {
-                            ui.selectable_value(&mut self.format, Some(f), label(f));
-                        }
-                    });
-                ui.add_space(10.);
-                ui.label("Compression");
-                let tunable = self.format.is_none_or(Format::tunable);
-                ui.add_enabled_ui(tunable, |ui| {
-                    ui.horizontal(|ui| {
-                        for (p, label) in [
-                            (Preset::Fast, "Fast"),
-                            (Preset::Balanced, "Balanced"),
-                            (Preset::Small, "Small size"),
-                        ] {
-                            ui.selectable_value(&mut self.preset, p, label);
-                        }
-                    });
-                });
-                if !tunable {
-                    ui.label("This format uses a fixed setting.");
-                }
-                if previous != (self.format, self.preset) {
-                    self.recommendation = None;
-                }
-                if self.format.is_none() {
-                    ui.add_space(8.);
-                    if let Some(choice) = self.recommendation {
-                        ui.label(
-                            RichText::new(format!(
-                                "Recommended   .{}   ·   {}",
-                                choice.format.ext(),
-                                choice.method()
-                            ))
-                            .color(c.blue)
-                            .strong(),
-                        );
-                        ui.label(choice.reason);
-                        if choice.sampled > 0 {
-                            ui.small(format!("Sampled {}", size(choice.sampled as u64)));
-                        }
-                    } else {
-                        ui.label(
-                            "Compare a sample of your files and pick one format for the archive.",
-                        );
-                    }
-                }
-                if self.format == Some(Format::Qf) {
-                    ui.add_space(8.);
-                    ui.checkbox(&mut self.deduplicate, "Store duplicate files once");
-                    ui.small("Checking for identical files of 64 KiB or larger takes extra time.");
-                    if self.deduplicate {
-                        ui.colored_label(c.amber, "Requires the latest QuarkFold v3 reader.");
-                        ui.small("Compare formats still tests standard v2 without this option.");
-                    } else {
-                        ui.colored_label(c.amber, "Experimental. The recipient needs QuarkFold v2.");
-                    }
-                } else {
-                    self.deduplicate = false;
-                }
-                ui.add_space(18.);
-                ui.horizontal(|ui| {
+            let response = dialog(ctx, "create", c).show(ctx, |ui| {
+                ui.set_width(492.);
+                dialog_title(ui, Icon::Add, "Create archive", c);
+                selection(ui, &self.pending, c);
+                ScrollArea::vertical()
+                    .id_salt("create-options")
+                    .max_height((ctx.content_rect().height() - 196.).max(110.))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| self.creation_options(ui, c));
+                action_row(ui, |ui| {
                     if let Some(format) = self.format.or(self.recommendation.map(|r| r.format)) {
                         if primary(ui, "Choose destination…") {
                             let first = &self.pending[0];
@@ -750,75 +661,42 @@ impl App {
             }
             if self.pending.is_empty() {
                 self.deduplicate = false;
+                self.deep_deduplicate = false;
             }
         } else if let Some(winner) = self.winner.clone() {
-            let response = Modal::new("bench".into()).show(ctx, |ui| {
-                ui.heading("Compare formats");
+            let response = dialog(ctx, "bench", c).show(ctx, |ui| {
+                ui.set_width(636.);
+                dialog_title(ui, Icon::Bench, "Compare formats", c);
                 let original = self.results[0].summary.bytes;
-                let smallest = self.results.iter().map(|m| m.summary.packed).min().unwrap();
-                let fastest = self.results.iter().map(|m| m.packing).min().unwrap();
-                let quickest_test = self.results.iter().map(|m| m.testing).min().unwrap();
-                ui.label(format!(
-                    "{} original   ·   {:?}   ·   All archives verified",
-                    size(original),
-                    self.preset
-                ));
-                ui.add_space(10.);
-                let value = |ui: &mut Ui, text: String, best: bool| {
-                    if best {
-                        ui.label(
-                            RichText::new(format!(" ✓ {text} "))
-                                .color(Color32::from_rgb(5, 46, 32))
-                                .background_color(Color32::from_rgb(66, 228, 144)),
-                        );
-                    } else {
-                        ui.label(text);
-                    }
-                };
-                Grid::new("stats")
-                    .striped(true)
-                    .spacing(vec2(18., 5.))
-                    .show(ui, |ui| {
-                        for h in ["Format", "Archive size", "Saved", "Create", "Test"] {
-                            ui.strong(h);
-                        }
-                        ui.end_row();
-                        for m in &self.results {
-                            ui.label(format!(".{}", m.format.ext()));
-                            value(ui, size(m.summary.packed), m.summary.packed == smallest);
-                            if original == 0 {
-                                ui.label("—");
-                            } else {
-                                ui.label(format!(
-                                    "{:.1}%",
-                                    100. * (1. - m.summary.packed as f64 / original as f64)
-                                ));
-                            }
-                            value(
-                                ui,
-                                format!("{:.2} ms", m.packing.as_secs_f64() * 1000.),
-                                m.packing == fastest,
-                            );
-                            value(
-                                ui,
-                                format!("{:.2} ms", m.testing.as_secs_f64() * 1000.),
-                                m.testing == quickest_test,
-                            );
-                            ui.end_row();
-                        }
-                    });
-                ui.add_space(10.);
                 let format = winner.smallest();
-                ui.label("Green checks mark the smallest archive and the fastest times.");
-                ui.label("Save a tested copy without compressing again.");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{} original   ·   {:?} preset",size(original), self.preset)).color(c.muted));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.colored_label(c.green, "All archives verified");
+                        let (icon,_) = ui.allocate_exact_size(vec2(17.,17.),Sense::hover());
+                        draw(ui.painter(),icon.center(),Icon::Test,16.,c.green);
+                    });
+                });
+                ui.add_space(6.);
+                ScrollArea::both()
+                    .id_salt("comparison-table")
+                    .max_height((ctx.content_rect().height() - 245.).max(128.))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| result_table(ui, &self.results, c));
+                ui.add_space(8.);
+                ui.label(RichText::new("Checks mark the smallest archive and the fastest creation and test times.").color(c.muted).size(13.));
+                if format == Format::Zip {
+                    ui.label("ZIP is the smallest. Save the tested copy without recompressing.");
+                } else {
+                    ui.label(format!("Save the smallest copy (.{}) or choose ZIP for sharing. No recompression needed.", format.ext()));
+                }
                 if format == Format::Qf {
                     ui.colored_label(
                         c.amber,
                         "Experimental format. Requires QuarkFold v2 to open.",
                     );
                 }
-                ui.add_space(8.);
-                ui.horizontal(|ui| {
+                action_row(ui, |ui| {
                     let choice = if primary(ui, &format!("Save .{}…", format.ext())) {
                         Some(format)
                     } else if format != Format::Zip
@@ -855,6 +733,44 @@ impl App {
                 self.results.clear();
                 self.winner = None;
             }
+        }
+    }
+}
+
+#[test]
+fn creation_actions_fit_the_minimum_window_in_both_themes() {
+    let ctx = Context::default();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut app = App::with_args(&ctx, std::iter::once(root));
+    app.pending = vec![PathBuf::from("project-".repeat(32))];
+    app.format = Some(Format::Qf);
+    app.deduplicate = true;
+    let viewport = Rect::from_min_size(Pos2::ZERO, vec2(830., 480.));
+    for dark in [false, true] {
+        app.dark = dark;
+        theme::apply(&ctx, dark);
+        let mut render = || {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(viewport),
+                    ..Default::default()
+                },
+                |ctx| app.dialogs(ctx),
+            )
+        };
+        // The modal and its scroll area measure themselves before centering.
+        let _ = render();
+        let _ = render();
+        let output = render();
+        for label in ["Compare formats", "Choose destination…", "Cancel"] {
+            assert!(
+                output.shapes.iter().any(|s| matches!(&s.shape,
+                    Shape::Text(t) if t.galley.text() == label
+                        && viewport.contains(t.pos)
+                        && viewport.contains(t.pos + t.galley.size())
+                )),
+                "{label} must remain visible"
+            );
         }
     }
 }

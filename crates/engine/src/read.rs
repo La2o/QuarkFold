@@ -2,6 +2,8 @@ use super::*;
 use filetime::FileTime;
 use io::{BufReader, BufWriter};
 
+mod recipe;
+
 pub fn list(path: &Path, job: &Job) -> Result<Vec<Entry>> {
     let mut scan = Scan::new(job, None, true);
     scan.run(path)?;
@@ -82,6 +84,18 @@ impl<'a> Scan<'a> {
         mtime: Option<FileTime>,
         write: impl FnOnce(&mut Target) -> Result<()>,
     ) -> Result<()> {
+        self.visit_entry(name, size, dir, mtime, false, write)
+    }
+
+    fn visit_entry(
+        &mut self,
+        name: &str,
+        size: u64,
+        dir: bool,
+        mtime: Option<FileTime>,
+        parse_on_list: bool,
+        write: impl FnOnce(&mut Target) -> Result<()>,
+    ) -> Result<()> {
         ensure!(!name.starts_with('/'), "Absolute path in archive");
         let mut clean = name.trim_start_matches("./");
         if dir {
@@ -99,7 +113,9 @@ impl<'a> Scan<'a> {
         self.job.item(self.index.names.len() - 1, clean);
         if self.listing {
             self.entries.push(entry);
-            return Ok(());
+            if !parse_on_list {
+                return Ok(());
+            }
         }
         let path = self.stage.map(|base| base.join(clean));
         if let Some(p) = &path {
@@ -210,7 +226,7 @@ impl<'a> Scan<'a> {
                 }
             }
             f => {
-                let mut allow_refs = false;
+                let mut version = 0;
                 let reader: Box<dyn Read> = match f {
                     Tar => Box::new(input),
                     Qf => {
@@ -220,7 +236,7 @@ impl<'a> Scan<'a> {
                             1
                         };
                         let decoder = qf::Decoder::with_threads(input, threads)?;
-                        allow_refs = decoder.is_v3();
+                        version = decoder.version();
                         Box::new(decoder)
                     }
                     Zstd => Box::new(zstd::Decoder::with_buffer(input)?),
@@ -232,24 +248,26 @@ impl<'a> Scan<'a> {
                     Snappy => Box::new(snap::read::FrameDecoder::new(input)),
                     _ => unreachable!(),
                 };
-                self.tar(reader, allow_refs)?;
+                self.tar(reader, version)?;
             }
         }
         Ok(self.index.summary(packed))
     }
 
-    fn tar(&mut self, reader: impl Read, allow_refs: bool) -> Result<()> {
+    fn tar(&mut self, reader: impl Read, version: u8) -> Result<()> {
         let mut tar =
             tar::Archive::new(reader.take(self.job.options.max_bytes.saturating_add(1 << 30)));
         // Keys are zero-based TAR positions, including directories and references.
         // Only successfully visited regular files can become reference targets.
-        let mut originals = std::collections::HashMap::<usize, (u64, Option<Box<str>>)>::new();
+        let allow_refs = matches!(version, 3 | 4);
+        let mut originals = recipe::Originals::new();
         for (position, item) in tar.entries()?.enumerate() {
             let mut item = item?;
             let kind = item.header().entry_type();
             let reference = allow_refs && kind.as_byte() == b'Q';
+            let recipe = version == 4 && kind.as_byte() == b'R';
             ensure!(
-                kind.is_file() || kind.is_dir() || reference,
+                kind.is_file() || kind.is_dir() || reference || recipe,
                 "Links and special TAR entries are unsupported"
             );
             if allow_refs {
@@ -266,34 +284,37 @@ impl<'a> Scan<'a> {
                 .and_then(|n| i64::try_from(n).ok())
                 .map(|n| FileTime::from_unix_time(n, 0));
             let size = item.size();
-            if reference {
+            if reference || recipe {
                 ensure!(
-                    size == 8 && item.header().size()? == 8 && item.link_name_bytes().is_none(),
+                    size == item.header().size()? && item.link_name_bytes().is_none(),
                     "Invalid QFold reference record"
                 );
-                let mut bytes = [0; 8];
-                item.read_exact(&mut bytes)?;
-                let index = usize::try_from(u64::from_le_bytes(bytes))?;
-                let (logical, name) = originals
-                    .get(&index)
-                    .context("Invalid QFold reference target")?;
                 let stage = self.stage;
-                self.visit(&path, *logical, false, date, |to| {
-                    if let Some(base) = stage {
-                        let source = base.join(name.as_deref().context("Missing QFold source")?);
-                        let meta = source.symlink_metadata()?;
-                        ensure!(
-                            meta.is_file() && meta.len() == *logical,
-                            "Invalid staged QFold source"
-                        );
-                        io::copy(&mut File::open(source)?, to)?;
-                    } else {
-                        // Testing already checked the original's bytes and the reference CRC.
-                        to.job.done.fetch_add(*logical, Relaxed);
-                        to.remaining = 0;
-                    }
-                    Ok(())
-                })?;
+                let mut payload = item.take(size);
+                let value = recipe::read_u64(&mut payload)?;
+                if recipe {
+                    ensure!(
+                        value >= 64 << 10 && value > size,
+                        "Invalid QFold recipe size"
+                    );
+                    self.visit_entry(&path, value, false, date, true, |to| {
+                        recipe::restore(payload, &originals, stage, to)
+                    })?;
+                } else {
+                    ensure!(size == 8, "Invalid QFold reference record");
+                    let original = originals
+                        .get(&value)
+                        .context("Invalid QFold reference target")?;
+                    self.visit(&path, original.size, false, date, |to| {
+                        if let Some(base) = stage {
+                            io::copy(&mut original.open(base)?, to)?;
+                        } else {
+                            to.job.done.fetch_add(original.size, Relaxed);
+                            to.remaining = 0;
+                        }
+                        Ok(())
+                    })?;
+                }
                 continue;
             }
             self.visit(&path, size, kind.is_dir(), date, |to| {
@@ -302,7 +323,7 @@ impl<'a> Scan<'a> {
             })?;
             if allow_refs && kind.is_file() && size >= 64 << 10 {
                 let clean = self.stage.map(|_| Box::from(path.trim_start_matches("./")));
-                originals.insert(position, (size, clean));
+                originals.insert(position as u64, recipe::Original { size, clean });
             }
         }
         // The TAR reader stops at the first zero block. Require the second and drain codec checksums.

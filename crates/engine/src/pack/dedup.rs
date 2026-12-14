@@ -19,12 +19,50 @@ pub(super) fn references(sources: &[Source], job: &Job) -> Result<HashMap<usize,
         return Ok(HashMap::new());
     }
 
-    job.phase("Checking duplicates", candidates.len());
-    job.total
-        .store(candidates.iter().map(|(_, s)| s.entry.size).sum(), Relaxed);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(job.options.threads.min(4).min(candidates.len()))
         .build()?;
+    // Only use the sample to reject unlikely pairs. Full-file hashes are
+    // mandatory for every match, even if both edges are byte-identical.
+    let mut candidates = candidates;
+    if candidates.iter().any(|(_, s)| s.entry.size >= 1 << 20) {
+        job.phase("Sampling equal-size files", candidates.len());
+        let probes: Vec<_> = pool.install(|| {
+            candidates
+                .par_iter()
+                .enumerate()
+                .map(|(j, (_, s))| -> Result<_> {
+                    if s.entry.size < 1 << 20 {
+                        return Ok(None);
+                    }
+                    job.check()?;
+                    job.parallel_item(j, &s.entry.name);
+                    let mut bytes = [0u8; 8192];
+                    let mut file = File::open(&s.path)?;
+                    file.read_exact(&mut bytes[..4096])?;
+                    file.seek(SeekFrom::Start(s.entry.size - 4096))?;
+                    file.read_exact(&mut bytes[4096..])?;
+                    job.finished_item(j);
+                    Ok(Some((s.entry.size, crc32fast::hash(&bytes))))
+                })
+                .collect::<Result<_>>()
+        })?;
+        let mut counts = HashMap::new();
+        for key in probes.iter().flatten() {
+            *counts.entry(*key).or_insert(0usize) += 1;
+        }
+        candidates = candidates
+            .into_iter()
+            .zip(probes)
+            .filter_map(|(candidate, key)| key.is_none_or(|k| counts[&k] > 1).then_some(candidate))
+            .collect();
+        if candidates.is_empty() {
+            return Ok(HashMap::new());
+        }
+    }
+    job.phase("Checking duplicates", candidates.len());
+    job.total
+        .store(candidates.iter().map(|(_, s)| s.entry.size).sum(), Relaxed);
     // Indexed collection preserves TAR order even if a later copy hashes faster.
     let fingerprints: Vec<_> = pool.install(|| {
         candidates

@@ -43,9 +43,9 @@ impl Palette {
                 line: rgb(220, 226, 235),
                 pale: rgb(232, 241, 255),
                 blue: ACCENT,
-                green: rgb(15, 139, 101),
+                green: rgb(10, 116, 81),
                 violet: rgb(112, 78, 183),
-                amber: rgb(195, 124, 24),
+                amber: rgb(154, 92, 12),
                 disabled: Color32::from_gray(178),
             }
         }
@@ -64,6 +64,17 @@ pub fn apply(ctx: &Context, dark: bool) {
     style.visuals.override_text_color = Some(c.ink);
     style.visuals.panel_fill = c.surface;
     style.visuals.window_fill = c.surface;
+    style.visuals.extreme_bg_color = c.paper;
+    style.visuals.window_stroke = Stroke::new(1.0_f32, c.line);
+    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, c.line);
+    style.visuals.widgets.inactive.weak_bg_fill = c.paper;
+    style.visuals.widgets.hovered.weak_bg_fill = c.pale;
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, c.blue);
+    style.visuals.widgets.active.weak_bg_fill = c.pale;
+    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, c.blue);
+    style.visuals.widgets.active.fg_stroke.color = c.blue;
+    style.visuals.widgets.hovered.fg_stroke.color = c.blue;
+    style.visuals.widgets.inactive.fg_stroke.color = c.ink;
     style.visuals.selection.bg_fill = ACCENT;
     style.visuals.hyperlink_color = c.blue;
     style.visuals.widgets.inactive.bg_fill = c.paper;

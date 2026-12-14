@@ -34,6 +34,10 @@ enum Action {
         /// takes extra time. Requires the latest QuarkFold v3 reader.
         #[arg(long, conflicts_with = "auto")]
         deduplicate: bool,
+        /// Find matching sections in .qfold archives. Includes --deduplicate.
+        /// Slower, uses more memory and requires a QuarkFold v4 reader.
+        #[arg(long, conflicts_with = "auto")]
+        deep_deduplicate: bool,
         output: PathBuf,
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
@@ -69,18 +73,21 @@ fn main() -> anyhow::Result<()> {
         job.options.threads = n as usize;
     }
     if let Action::Create {
-        deduplicate: true,
+        deduplicate,
+        deep_deduplicate,
         output,
         ..
     } = &args.action
+        && (*deduplicate || *deep_deduplicate)
     {
         anyhow::ensure!(
             output
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("qfold")),
-            "--deduplicate requires an explicit .qfold output file."
+            "Deduplication requires an explicit .qfold output file."
         );
         job.options.deduplicate = true;
+        job.options.deep_deduplicate = *deep_deduplicate;
     }
     let job = Arc::new(job);
     let cancel = job.clone();

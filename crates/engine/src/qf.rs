@@ -8,6 +8,7 @@ mod shuffle;
 pub(super) use encoder::{COMPACT_LIMIT, encode, single};
 const V1: &[u8; 8] = b"QFAR\r\n\x1a\x01";
 const MAGIC: &[u8; 8] = b"QFAR\r\n\x1a\x02";
+const V4: &[u8; 8] = b"QFAR\r\n\x1a\x04";
 const V3: &[u8; 8] = b"QFAR\r\n\x1a\x03";
 const BLOCK: usize = 2 << 20;
 const RAW: u8 = 0;
@@ -21,7 +22,7 @@ pub(super) fn has_signature(path: &std::path::Path) -> bool {
     path.is_file()
         && std::fs::File::open(path)
             .and_then(|mut f| take::<8>(&mut f))
-            .is_ok_and(|magic| &magic == V1 || &magic == MAGIC || &magic == V3)
+            .is_ok_and(|magic| &magic == V1 || &magic == MAGIC || &magic == V3 || &magic == V4)
 }
 
 fn invalid() -> io::Error {
@@ -46,7 +47,7 @@ mod tests {
 
     fn roundtrip(raw: &[u8], threads: usize) -> Vec<u8> {
         let mut output = Vec::new();
-        encode(&mut output, 3, threads, raw.len() as u64, false, |out| {
+        encode(&mut output, 3, threads, raw.len() as u64, 2, |out| {
             for chunk in raw.chunks(7919) {
                 out.write_all(chunk)?;
             }
@@ -91,7 +92,7 @@ mod tests {
         );
         let mut archive = Vec::new();
         // A directory full of empty files can have a zero-byte source estimate.
-        encode(&mut archive, 3, 8, 0, false, |out| {
+        encode(&mut archive, 3, 8, 0, 2, |out| {
             out.write_all(&data)?;
             Ok(())
         })

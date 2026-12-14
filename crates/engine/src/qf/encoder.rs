@@ -20,6 +20,8 @@ impl Slot {
         let size = plan.size;
         let level = plan.level_for(position);
         let mut encoder = zstd::bulk::Compressor::new(level)?;
+        // The QFold block header already specifies the exact output length.
+        encoder.set_parameter(zstd::zstd_safe::CParameter::ContentSizeFlag(false))?;
         if level == 4 && plan.workers == 1 {
             // Use a longer minimum match on the compact double-fast path.
             encoder.set_parameter(zstd::zstd_safe::CParameter::MinMatch(6))?;
@@ -38,6 +40,10 @@ impl Slot {
         self.crc.reset();
         self.crc.update(raw);
         self.packed.clear();
+        if self.packed.capacity() < zstd::zstd_safe::compress_bound(raw.len()) {
+            self.packed
+                .reserve(zstd::zstd_safe::compress_bound(raw.len()));
+        }
         self.encoder.compress_to_buffer(raw, &mut self.packed)?;
         self.kind = if self.packed.len() < raw.len() {
             ZSTD
@@ -47,15 +53,18 @@ impl Slot {
         let best = self.packed.len().min(raw.len());
         // When a block already compresses to <1%, another pass rarely pays.
         if best * 100 > raw.len() {
-            if rows::promising(raw, best) {
-                if let Some(candidate) = rows::encode(raw)
-                    && candidate.len() < best
-                {
-                    self.kind = ROWS;
-                    self.packed.clear();
-                    self.packed.extend_from_slice(&candidate);
-                }
-            } else if delta::promising(raw) {
+            // A short binary block can pass the row probe even when
+            // numeric prediction fails. Still try the binary transforms.
+            if rows::promising(raw, best)
+                && let Some(candidate) = rows::encode(raw)
+                && candidate.len() < best
+            {
+                self.kind = ROWS;
+                self.packed.clear();
+                self.packed.extend_from_slice(&candidate);
+                return Ok(self);
+            }
+            if delta::promising(raw) {
                 let transformed = delta::forward(raw);
                 let candidate = self.encoder.compress(&transformed)?;
                 if candidate.len() < best {
@@ -173,10 +182,34 @@ impl Plan {
 pub(crate) fn single(out: &mut dyn Write, level: i32, bytes: u64, raw: Vec<u8>) -> io::Result<()> {
     let plan = Plan::new(level, 1, bytes);
     debug_assert!(!raw.is_empty() && raw.len() <= plan.size);
-    let mut slot = Slot::new(&plan, 0, raw)?.compress()?;
+    // Keep one idle compressor for repeated small jobs. Take it out before
+    // doing any work so overlapping jobs never wait for each other.
+    static CACHE: std::sync::Mutex<Option<(i32, Slot)>> = std::sync::Mutex::new(None);
+    let reuse = level == 3 && bytes <= 192 << 10;
+    let cached = if reuse {
+        CACHE
+            .try_lock()
+            .ok()
+            .and_then(|mut c| c.take())
+            .filter(|(l, _)| *l == plan.first_level)
+    } else {
+        None
+    };
+    let mut slot = if let Some((_, mut slot)) = cached {
+        slot.raw = raw;
+        slot
+    } else {
+        Slot::new(&plan, 0, raw)?
+    };
+    slot = slot.compress()?;
     let mut checksum = crc32fast::Hasher::new();
     out.write_all(MAGIC)?;
     slot.emit(out, &mut checksum)?;
+    if reuse && let Ok(mut c) = CACHE.try_lock() {
+        slot.raw = Vec::new();
+        slot.packed.clear();
+        *c = Some((plan.first_level, slot));
+    }
     finish(out, checksum)
 }
 
@@ -191,7 +224,7 @@ pub(crate) fn encode(
     level: i32,
     threads: usize,
     bytes: u64,
-    references: bool,
+    version: u8,
     fill: impl FnOnce(&mut dyn Write) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let plan = Plan::new(level, threads, bytes);
@@ -205,7 +238,11 @@ pub(crate) fn encode(
     } else {
         None
     };
-    out.write_all(if references { super::V3 } else { MAGIC })?;
+    out.write_all(match version {
+        4 => super::V4,
+        3 => super::V3,
+        _ => MAGIC,
+    })?;
     let mut writer = Encoder {
         out,
         plan,

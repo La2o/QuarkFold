@@ -5,6 +5,19 @@ use std::{fs, path::Path};
 const MIN: usize = 64 << 10;
 const V2: &[u8; 8] = b"QFAR\r\n\x1a\x02";
 const V3: &[u8; 8] = b"QFAR\r\n\x1a\x03";
+const V4: &[u8; 8] = b"QFAR\r\n\x1a\x04";
+
+fn noise(len: usize) -> Vec<u8> {
+    let mut seed = 157u32;
+    (0..len)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        })
+        .collect()
+}
 
 #[test]
 fn duplicates_shrink_the_archive_and_restore_as_independent_files() -> Result<()> {
@@ -12,15 +25,7 @@ fn duplicates_shrink_the_archive_and_restore_as_independent_files() -> Result<()
     let base = tmp.path().join("bundle");
     fs::create_dir_all(base.join("nested/empty"))?;
     // Deliberately span several independent compression blocks.
-    let mut seed = 157u32;
-    let data: Vec<_> = (0..(1 << 20) + 17)
-        .map(|_| {
-            seed ^= seed << 13;
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            seed as u8
-        })
-        .collect();
+    let data = noise((1 << 20) + 17);
     let mut similar = data.clone();
     similar[MIN + 51] ^= 1;
     for name in ["first.bin", "nested/copy.bin", "nested/نسخة.bin"] {
@@ -96,16 +101,17 @@ fn fixture(path: &Path, version: u8, entries: &[(&str, u8, &[u8])]) -> Result<()
     }
     let mut framed = V3.to_vec();
     framed[7] = version;
-    let size = (tar.len() as u32).to_le_bytes();
-    let crc = crc32fast::hash(&tar).to_le_bytes();
-    framed.push(0);
-    framed.extend(size);
-    framed.extend(size);
-    framed.extend(crc);
-    framed.extend(&tar);
+    for block in tar.chunks(2 << 20) {
+        let size = (block.len() as u32).to_le_bytes();
+        framed.push(0);
+        framed.extend(size);
+        framed.extend(size);
+        framed.extend(crc32fast::hash(block).to_le_bytes());
+        framed.extend(block);
+    }
     framed.push(0xff);
     framed.extend((tar.len() as u64).to_le_bytes());
-    framed.extend(crc);
+    framed.extend(crc32fast::hash(&tar).to_le_bytes());
     fs::write(path, framed)?;
     Ok(())
 }
@@ -191,5 +197,206 @@ fn rejects_invalid_references_even_with_valid_checksums() -> Result<()> {
         fixture(&archive, version, &[source, copy])?;
         must_reject(&archive, &job);
     }
+    Ok(())
+}
+
+#[test]
+fn deep_mode_recovers_shifted_binary_data() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let original = noise(4 << 20);
+    let mut shifted = b"a new, unaligned prefix\n".to_vec();
+    shifted.extend_from_slice(&original);
+    let inputs = [root.join("before.bin"), root.join("after.bin")];
+    fs::write(&inputs[0], &original)?;
+    fs::write(&inputs[1], &shifted)?;
+    let plain = root.join("plain.qfold");
+    let deep = root.join("deep.qfold");
+    let reader = Job::default();
+    let regular = create(&plain, &inputs, &reader)?;
+    let mut writer = Job::default();
+    writer.options.deep_deduplicate = true;
+    let saved = create(&deep, &inputs, &writer)?;
+    assert_eq!(&fs::read(&deep)?[..8], V4);
+    assert!(saved.packed < regular.packed);
+    assert_eq!(saved.bytes, (original.len() + shifted.len()) as u64);
+    assert_eq!(list(&deep, &reader)?, list(&plain, &reader)?);
+    assert_eq!(test(&deep, &reader)?, saved);
+    let out = root.join("extracted");
+    assert_eq!(extract(&deep, &out, &reader)?, saved);
+    assert_eq!(fs::read(out.join("before.bin"))?, original);
+    assert_eq!(fs::read(out.join("after.bin"))?, shifted);
+    Ok(())
+}
+
+fn span(ordinal: u64, offset: u64, len: u32) -> Vec<u8> {
+    let mut op = vec![1];
+    op.extend(len.to_le_bytes());
+    op.extend(ordinal.to_le_bytes());
+    op.extend(offset.to_le_bytes());
+    op
+}
+
+fn literal(bytes: &[u8]) -> Vec<u8> {
+    let mut op = vec![0];
+    op.extend((bytes.len() as u32).to_le_bytes());
+    op.extend(bytes);
+    op
+}
+
+fn recipe(len: u64, operations: &[&[u8]]) -> Vec<u8> {
+    let mut body = len.to_le_bytes().to_vec();
+    for op in operations {
+        body.extend_from_slice(op);
+    }
+    body
+}
+
+#[test]
+fn v4_mixes_whole_copies_literals_and_ranges_with_logical_size_limits() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let archive = tmp.path().join("mixed.qfold");
+    let data = noise(MIN);
+    let len = MIN as u64;
+    let expected = [&data[49152..], b"+", &data[..49152]].concat();
+    let body = recipe(
+        len + 1,
+        &[&span(1, 49152, 16384), &literal(b"+"), &span(1, 0, 49152)],
+    );
+    fixture(
+        &archive,
+        4,
+        &[
+            ("dir", b'5', &[]),
+            ("dir/source", b'0', &data),
+            ("whole", b'Q', &1u64.to_le_bytes()),
+            ("rotated", b'R', &body),
+        ],
+    )?;
+    let mut job = Job::default();
+    job.options.max_bytes = 3 * len;
+    must_reject(&archive, &job);
+    job.options.max_bytes += 1;
+    let entries = list(&archive, &job)?;
+    assert_eq!(entries[3].size, len + 1);
+    let summary = test(&archive, &job)?;
+    assert_eq!(summary.bytes, 3 * len + 1);
+    let out = tmp.path().join("out");
+    assert_eq!(extract(&archive, &out, &job)?, summary);
+    assert_eq!(fs::read(out.join("whole"))?, data);
+    assert_eq!(fs::read(out.join("rotated"))?, expected);
+    Ok(())
+}
+
+#[test]
+fn rejects_invalid_ranges_chains_and_earlier_containers() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let data = noise(MIN);
+    let job = Job::default();
+    let source = ("source", b'0', data.as_slice());
+    let len = MIN as u64;
+    let full = span(0, 0, MIN as u32);
+    let valid = recipe(len, &[&full]);
+    let first = ("first", b'R', valid.as_slice());
+    let indirect = recipe(len, &[&span(1, 0, MIN as u32)]);
+    let second = ("second", b'R', indirect.as_slice());
+    let reject = |name: &str, entries: &[(&str, u8, &[u8])]| -> Result<()> {
+        let archive = tmp.path().join(format!("{name}.qfold"));
+        fixture(&archive, 4, entries)?;
+        must_reject(&archive, &job);
+        Ok(())
+    };
+    for (version, name) in [
+        (0, "plain.tar"),
+        (1, "v1.qfold"),
+        (2, "v2.qfold"),
+        (3, "v3.qfold"),
+    ] {
+        let path = tmp.path().join(name);
+        fixture(&path, version, &[source, first])?;
+        must_reject(&path, &job);
+    }
+    reject("self", &[first])?;
+    reject("forward", &[second, source])?;
+    reject("range-of-range", &[source, first, second])?;
+    reject("range-of-whole", &[source, ("copy", b'Q', &[0; 8]), second])?;
+    reject(
+        "whole-of-range",
+        &[source, first, ("copy", b'Q', &1u64.to_le_bytes())],
+    )?;
+    reject("directory", &[("folder", b'5', &[]), first])?;
+    let malformed = |name: &str, body: &[u8]| reject(name, &[source, ("bad", b'R', body)]);
+    malformed("short-header", &valid[..7])?;
+    malformed("missing-ops", &valid[..8])?;
+    malformed("truncated-span", &valid[..valid.len() - 1])?;
+    malformed(
+        "truncated-literal",
+        &recipe(len + 2, &[&full, &literal(b"ab")[..6]]),
+    )?;
+    malformed("zero-literal", &recipe(len, &[&literal(b""), &full]))?;
+    let mut unknown = valid.clone();
+    unknown[8] = 2;
+    malformed("unknown-tag", &unknown)?;
+    malformed("trailing-byte", &recipe(len, &[&full, &[0]]))?;
+    malformed("trailing-operation", &recipe(len, &[&full, &literal(b"x")]))?;
+    malformed("underfilled", &recipe(len + 1, &[&full]))?;
+    malformed("literal-only", &recipe(len, &[&literal(&data)]))?;
+    // 4,000 literal headers, one span and the initial length cost 20,029 bytes.
+    let equal_size = recipe(
+        len,
+        &[
+            &span(0, 0, 20029),
+            &literal(b"x").repeat(3999),
+            &literal(&data[20029 + 3999..]),
+        ],
+    );
+    assert_eq!(equal_size.len(), MIN);
+    malformed("no-savings", &equal_size)?;
+    malformed(
+        "small-output",
+        &recipe(len - 1, &[&span(0, 0, MIN as u32 - 1)]),
+    )?;
+    malformed(
+        "small-span",
+        &recipe(len, &[&span(0, 0, 16383), &span(0, 0, 49153)]),
+    )?;
+    malformed("past-end", &recipe(len, &[&span(0, 1, MIN as u32)]))?;
+    malformed(
+        "offset-overflow",
+        &recipe(len, &[&span(0, u64::MAX, MIN as u32)]),
+    )?;
+    malformed(
+        "ordinal-overflow",
+        &recipe(len, &[&span(u64::MAX, 0, MIN as u32)]),
+    )?;
+    let two = recipe(len, &[&span(0, 0, 32768), &span(0, 0, 32768)]);
+    reject(
+        "small-source",
+        &[("tiny", b'0', &data[..MIN - 1]), ("bad", b'R', &two)],
+    )?;
+    Ok(())
+}
+
+#[test]
+fn rejects_more_than_one_million_recipe_operations() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let archive = tmp.path().join("too-many.qfold");
+    // Use small literals and enough spans to keep the encoded recipe smaller
+    // than the logical file. Avoid generating a huge expanded output in CI.
+    let copies = 100;
+    let literals = 1_000_001 - copies;
+    let body = recipe(
+        (literals + copies * MIN) as u64,
+        &[
+            &literal(b"x").repeat(literals),
+            &span(0, 0, MIN as u32).repeat(copies),
+        ],
+    );
+    fixture(
+        &archive,
+        4,
+        &[("source", b'0', &noise(MIN)), ("copy", b'R', &body)],
+    )?;
+    assert!(list(&archive, &Job::default()).is_err());
     Ok(())
 }

@@ -1,6 +1,7 @@
 use eframe::egui;
 use quarkfold_engine::{self as engine, Entry, Job, Measurement, Recommendation, Summary};
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
         Arc,
@@ -32,9 +33,37 @@ pub struct Running {
     pub job: Arc<Job>,
     pub rx: Receiver<anyhow::Result<Done>>,
     pub started: Instant,
+    pub archive: Option<PathBuf>,
+    roots: HashMap<String, PathBuf>,
 }
 impl Running {
+    // The engine reports archive-relative paths. Keep the selected roots so
+    // a user can distinguish same-named folders located on different drives.
+    pub fn source_path(&self, name: &str) -> PathBuf {
+        let (root, relative) = name.split_once('/').unwrap_or((name, ""));
+        match self.roots.get(root) {
+            Some(path) if relative.is_empty() => path.clone(),
+            Some(path) => path.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR)),
+            None => PathBuf::from(name),
+        }
+    }
+
     pub fn start(ctx: &egui::Context, task: Task, job: Job) -> Self {
+        let roots = match &task {
+            Task::Create(inputs, _) | Task::Analyze(inputs) | Task::Bench(inputs) => inputs
+                .iter()
+                .filter_map(|p| Some((p.file_name()?.to_str()?.to_owned(), p.clone())))
+                .collect(),
+            _ => HashMap::new(),
+        };
+        let archive = match &task {
+            Task::Open(path)
+            | Task::Test(path)
+            | Task::Create(_, path)
+            | Task::Extract(path, _)
+            | Task::Save(_, path) => Some(path.clone()),
+            Task::Bench(_) | Task::Analyze(_) => None,
+        };
         let label = match task {
             Task::Analyze(_) => "QuarkFold Auto · Analyzing files",
             Task::Open(_) => "Reading archive",
@@ -83,6 +112,8 @@ impl Running {
             job,
             rx,
             started: Instant::now(),
+            archive,
+            roots,
         }
     }
 }

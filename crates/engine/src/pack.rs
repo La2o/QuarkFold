@@ -6,6 +6,7 @@ use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 mod auto;
 mod dedup;
+mod sections;
 pub use auto::{Recommendation, recommend};
 
 struct Source {
@@ -104,7 +105,7 @@ fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<
 pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
     let format = Format::detect(output)?;
     ensure!(
-        !job.options.deduplicate || format == Qf,
+        !(job.options.deduplicate || job.options.deep_deduplicate) || format == Qf,
         "Deduplication requires a .qfold archive"
     );
     ensure!(format != Rar, "RAR is read-only");
@@ -345,17 +346,28 @@ fn write_zip(out: impl Write + Seek, sources: &[Source], job: &Job) -> Result<()
 fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job) -> Result<()> {
     let logical = job.total.load(Relaxed);
     let mut options = job.options;
-    let refs = if format == Qf && options.deduplicate {
+    let (refs, recipes) = if format == Qf && (options.deduplicate || options.deep_deduplicate) {
         let refs = dedup::references(sources, job)?;
+        let recipes = if options.deep_deduplicate {
+            sections::plan(sources, &refs, job)?
+        } else {
+            Default::default()
+        };
         job.done.store(0, Relaxed);
         job.total.store(logical, Relaxed);
         job.phase("Archiving", sources.len());
-        refs
+        (refs, recipes)
     } else {
         Default::default()
     };
+    options.deep_deduplicate = !recipes.is_empty();
     options.deduplicate = !refs.is_empty();
     let physical = logical - refs.keys().map(|&i| sources[i].entry.size - 8).sum::<u64>();
+    let physical = physical
+        - recipes
+            .iter()
+            .map(|(&i, r)| sources[i].entry.size - r.length)
+            .sum::<u64>();
     let fill = |writer: &mut dyn Write| -> Result<()> {
         let mut buf = BufWriter::with_capacity(128 << 10, writer);
         let mut tar = tar::Builder::new(&mut buf);
@@ -371,6 +383,10 @@ fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job)
                 let payload = (original as u64).to_le_bytes();
                 tar.append_data(&mut h, &s.entry.name, payload.as_slice())?;
                 job.done.fetch_add(s.entry.size, Relaxed);
+            } else if let Some(recipe) = recipes.get(&i) {
+                h.set_entry_type(tar::EntryType::new(b'R'));
+                h.set_size(recipe.length);
+                tar.append_data(&mut h, &s.entry.name, recipe.reader(s, job)?)?;
             } else if s.entry.dir {
                 tar.append_data(&mut h, &s.entry.name, io::empty())?;
             } else {
@@ -405,7 +421,13 @@ fn encode(
             p.level(1, 3, 12) as i32,
             options.threads,
             bytes,
-            options.deduplicate,
+            if options.deep_deduplicate {
+                4
+            } else if options.deduplicate {
+                3
+            } else {
+                2
+            },
             fill,
         )?,
         Zstd => {

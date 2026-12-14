@@ -4,6 +4,7 @@ mod icons;
 mod launch;
 mod tasks;
 mod theme;
+mod updates;
 mod view;
 
 use eframe::egui::*;
@@ -70,6 +71,7 @@ fn suggested_folder_handles_aliases_and_extension_only_files() {
 }
 
 struct App {
+    updates: updates::Updates,
     dark: bool,
     drives: Vec<PathBuf>,
     folder: PathBuf,
@@ -85,6 +87,7 @@ struct App {
     extract_prompt: Option<PathBuf>,
     format: Option<Format>,
     deduplicate: bool,
+    deep_deduplicate: bool,
     recommendation: Option<Recommendation>,
     preset: Preset,
     results: Vec<Measurement>,
@@ -107,6 +110,7 @@ impl App {
             &icon.rgba,
         );
         let mut app = Self {
+            updates: Default::default(),
             winner: None,
             logo: ctx.load_texture("QuarkFold", image, TextureOptions::LINEAR),
             dark,
@@ -124,6 +128,7 @@ impl App {
             extract_prompt: None,
             format: Some(Format::Zip),
             deduplicate: false,
+            deep_deduplicate: false,
             recommendation: None,
             preset: Preset::Balanced,
             results: vec![],
@@ -184,6 +189,7 @@ impl App {
         job.options.deduplicate = self.deduplicate
             && self.format == Some(Format::Qf)
             && matches!(&task, Task::Create(_, path) if Format::detect(path).ok() == Some(Format::Qf));
+        job.options.deep_deduplicate = job.options.deduplicate && self.deep_deduplicate;
         self.destination = None;
         self.running = Some(Running::start(ctx, task, job));
     }
