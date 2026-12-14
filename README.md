@@ -141,11 +141,11 @@ quarkfold create --auto backup photos notes.txt --preset balanced
 <details>
 <summary>How the three presets choose a format</summary>
 
-Small selections and data that barely compresses with Zstandard use ZIP, which can store individual files unchanged. For other inputs, Auto uses these rules.
+Small selections use ZIP, which can store individual files unchanged. Fast and Balanced also fall back to ZIP when Zstandard saves at most 1% on the sample.
 
 - **Fast** favors LZ4 when its sample is within five percentage points of Zstandard.
-- **Balanced** chooses Brotli when its sample is at least 12% smaller than Zstandard's.
-- **Small** compares Zstandard, Brotli, Gzip, Bzip2 and XZ and picks the smallest sample.
+- **Balanced** in the development build tries Gzip and Brotli, choosing the smaller of the two if it saves at least 12% over Zstandard on the sample.
+- **Small** in the development build compares Zstandard, Brotli, Gzip, Bzip2 and XZ and picks the smallest sample. It uses ZIP if none saves more than 1%.
 
 Sampling skips archive headers and can miss unusual files. Choose an explicit extension if the recipient needs a particular format. Auto never selects experimental `.qfold`.
 
@@ -206,6 +206,8 @@ Package support covers the files inside each container, subject to its reader's 
 
 The experimental [Python plugin](zarr/README.md) compresses Zarr chunks independently. Read one tile of a satellite image without unpacking the rest. It supports Zarr storage formats 2 and 3 through Zarr-Python 3. Each reader needs the plugin installed.
 
+In a source build, [convert an existing local array](zarr/README.md#convert-an-existing-local-array) with `python -m quarkfold_zarr convert input.zarr output.zarr`. The converter checks the metadata and compares each restored chunk with its source before publishing a new store.
+
 On one [8 MiB Sentinel-2B crop](zarr/SENTINEL.md) used in development, QFold Fast made the smallest lossless uint16 chunks. Zstd 1 was fastest to write and read. Blosc Zstd 3 with bitshuffle produced the smallest lossless output when we converted the same pixels to float32. The [raw results](zarr/results/) include memory measurements and a separate lossy BitRound experiment.
 
 ## Experimental QuarkFold archives
@@ -238,6 +240,20 @@ quarkfold test backup.qfold
 quarkfold bench projects --extended
 quarkfold create compatible.qfold projects --legacy
 ```
+
+### Development build options
+
+The next build keeps the indexed v5 format. **Adaptive** checks samples before scanning files for shared sections. This can miss isolated repeats. **Thorough** scans every eligible file for repeats. Both produce ordinary v5 archives. Use Thorough for edited backups when matching is more important than creation speed.
+
+```sh
+quarkfold create backup.qfold projects --thorough --memory-mib 128
+quarkfold bench projects --thorough
+quarkfold extract backup.qfold restored --memory-mib 128
+```
+
+**Worker memory** is a session setting in the creation dialog. The CLI accepts a QFold target of 64–65,536 MiB. It reduces worker counts and matching table sizes. Directory metadata, codec allocations and other buffers can raise total RAM above the target. Compare results can be sorted by size, creation time or test time. **Copy results** copies tab-separated measurements without paths.
+
+The separate [v6 research lab](QFOLD-V6.md) tests byte-stream strategies. It has no production archive extension. Keep backups in an established format.
 
 ### Recovery records
 
@@ -337,6 +353,14 @@ cargo run --release -p quarkfold -- formats
 ```
 
 Binaries land in `target/release`. To build the Windows x64 installer, run `./packaging/windows/build.ps1` in PowerShell. It uses an existing NSIS compiler or downloads and checks a portable copy.
+
+Development installers are unsigned by default. For a signed Windows build, pass the thumbprint of a trusted code-signing certificate from the current user's Personal store to [the packager](packaging/windows/build.ps1).
+
+```powershell
+./packaging/windows/build.ps1 -SigningThumbprint $thumbprint
+```
+
+This option uses [Windows SDK SignTool](https://learn.microsoft.com/en-us/windows/desktop/seccrypto/signtool) with SHA-256 and a timestamp service. It signs and checks both executables, the Explorer DLL and the final setup EXE. A signing or verification error stops the build. The separate Explorer preview MSIX retains its existing identity and packaging path. The update checker opens the GitHub release page and never installs downloaded code.
 
 <details>
 <summary>Workspace, performance notes and test commands</summary>

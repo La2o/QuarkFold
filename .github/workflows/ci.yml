@@ -38,6 +38,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --release
+      - run: cargo test --locked --release -p quarkfold-engine --example v6_lab
       - run: cargo build --workspace --locked --release
       - name: Build Windows installer
         if: runner.os == 'Windows'

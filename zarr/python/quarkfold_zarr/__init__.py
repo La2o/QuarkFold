@@ -8,8 +8,9 @@ from numcodecs.compat import ensure_contiguous_ndarray
 from zarr.abc.codec import BytesBytesCodec
 
 from . import _native
+from .convert import convert_array
 
-__all__ = ["QFoldCodec", "QFold"]
+__all__ = ["QFoldCodec", "QFold", "convert_array"]
 _NAME = "quarkfold.qfzc"
 
 

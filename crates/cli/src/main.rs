@@ -18,6 +18,9 @@ struct Args {
     /// Maximum worker count for QuarkFold, ZIP and Zstandard creation
     #[arg(long,global=true,value_parser=clap::value_parser!(u32).range(1..=64))]
     threads: Option<u32>,
+    /// QFold worker memory target in MiB (64-65536). Total process memory can be higher.
+    #[arg(long, global=true, value_parser=clap::value_parser!(u32).range(64..=65536))]
+    memory_mib: Option<u32>,
     /// Prompt privately for a ZIP, 7Z or QFold password on create, list, test or extract.
     /// ZIP filenames remain visible. Never put the password on the command line.
     #[arg(long, global = true)]
@@ -48,6 +51,9 @@ enum Action {
         /// Request indexed QFold v5 explicitly (default for .qfold).
         #[arg(long, conflicts_with_all=["auto","legacy","deduplicate","deep_deduplicate"])]
         indexed: bool,
+        /// Scan all eligible files for matching sections in indexed QFold v5.
+        #[arg(long, conflicts_with_all=["auto","legacy","deduplicate","deep_deduplicate"])]
+        thorough: bool,
         /// Create a compatible QFold v2 archive for older readers.
         #[arg(long, conflicts_with_all=["auto","deduplicate","deep_deduplicate"])]
         legacy: bool,
@@ -88,6 +94,9 @@ enum Action {
         /// Compare indexed QFold v5 (default).
         #[arg(long, conflicts_with = "legacy")]
         indexed: bool,
+        /// Scan all eligible files for matching sections in the v5 trial.
+        #[arg(long, conflicts_with = "legacy")]
+        thorough: bool,
         /// Compare QFold v2 instead of v5.
         #[arg(long)]
         legacy: bool,
@@ -183,6 +192,22 @@ fn main() -> anyhow::Result<()> {
     if let Some(n) = args.threads {
         job.options.threads = n as usize;
     }
+    job.options.memory_mib = args.memory_mib.unwrap_or_default() as usize;
+    job.options.thorough = match &args.action {
+        Action::Create {
+            thorough: true,
+            output,
+            ..
+        } => {
+            ensure!(
+                Format::for_creation(output)? == Format::Qf,
+                "--thorough requires .qfold output."
+            );
+            true
+        }
+        Action::Bench { thorough, .. } => *thorough,
+        _ => false,
+    };
     match &args.action {
         Action::Create {
             legacy: true,

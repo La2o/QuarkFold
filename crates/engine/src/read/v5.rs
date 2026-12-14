@@ -21,7 +21,7 @@ impl Scan<'_> {
         self.job.total.store(total, Relaxed);
         let mut data = qf::Decoder::open(
             BufReader::with_capacity(256 << 10, file.take(dir.end)),
-            self.job.options.threads,
+            self.job.options.qfold_workers(true),
             Some(dir.frames),
         )?;
         let mut originals = recipe::Originals::new();

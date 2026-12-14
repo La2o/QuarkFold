@@ -51,7 +51,31 @@ assert legacy[:].tobytes() == pixels.tobytes()
 
 The presets are `fast`, `balanced` (default) and `small`. They control search effort. Measure them on your data because more search can also produce a larger chunk. Decoded chunks are capped at 256 MiB each. Multiple concurrent operations and temporary buffers can use several times the size of one chunk. Start with chunks around 512 KiB to 2 MiB.
 
-### How much RAM does it need?
+## Convert an existing local array
+
+Give the converter a single array directory and a **new** sibling path. The example reads the `image.zarr` array above. Other stores can use the same command with a different source path. For group data, point the source at one standalone array directory inside the group.
+
+```sh
+python -m quarkfold_zarr convert image.zarr image-qfold.zarr --preset fast
+```
+
+The Python helper returns the verified output as a read-only Zarr array.
+
+```python
+from quarkfold_zarr import convert_array
+
+result = convert_array("image.zarr", "image-balanced.zarr", preset="balanced")
+print(result.shape, result.dtype, result.chunks)
+```
+
+The converter keeps the source format (2 or 3), shape, numeric dtype, chunk shape, fill value, attributes and dimension names. It preserves format 2 storage order. It replaces the previous filters and compressors with QFold. Verification compares the **decoded source** bytes with the restored bytes, including signed zeros and NaN payloads. Earlier lossy processing cannot be undone.
+
+- Use a trusted, local, unsharded array with a regular grid of boolean, integer, floating-point or complex values. Whole groups, remote stores, variable-length data and rechunking are unsupported.
+- Keep the source unchanged. The destination parent must exist. The destination must be new and outside the source. Reserve space there for one temporary converted store. The converter checks for an existing destination before starting and before renaming the verified store into place.
+- One logical chunk is copied and read back at a time. Chunks may contain up to 256 MiB of uncompressed data including edge padding. Decoding, re-encoding and verification use several buffers. Memory depends on chunk shape and codecs. A full conversion visits each chunk position, including missing fill regions. Chunks whose values exactly match the fill bits can stay unwritten.
+- The converter verifies the output metadata and reads each converted region through a separate read-only handle. It stops on the first mismatch and discards the temporary store. Keep the source until you have checked the result with your application.
+
+## How much RAM does it need?
 
 On the [Sentinel-2B memory test](SENTINEL.md#peak-memory), reading one 512 × 512 tile peaked at about 52 MiB including Python as the store grew from 8 to 512 MiB. Request only the region you need. Reading the whole array into NumPy allocates the full result.
 

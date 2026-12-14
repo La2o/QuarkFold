@@ -326,7 +326,7 @@ impl<'a> Scan<'a> {
                     Tar => Box::new(input),
                     Qf => {
                         let threads = if packed >= 1 << 20 {
-                            self.job.options.threads
+                            self.job.options.qfold_workers(true)
                         } else {
                             1
                         };

@@ -1,9 +1,11 @@
-//! Optional v4. Match content-defined sections of earlier, ordinary files.
+//! Legacy v4 and indexed v5. Match content-defined sections of earlier, ordinary files.
 //! A referenced file is never itself an index source, bounding dependency depth.
 use super::*;
 use fastcdc::v2020::{FastCDC, StreamCDC};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+
+mod sampling;
 
 const MIN: usize = 16 << 10;
 const TARGET: usize = 64 << 10;
@@ -72,6 +74,10 @@ impl Recipe {
 // At most four readers retain one small input each. Only the section
 // fingerprints survive the worker, in batches of at most 32 files.
 const BUFFER_LIMIT: u64 = 8 << 20;
+// Stream mid-sized inputs in parallel, retaining only their fingerprints.
+// At a 16 KiB minimum this retains at most 4096 parts per input. Larger
+// files publish one section at a time in the ordered pass.
+const PARALLEL_LIMIT: u64 = 64 << 20;
 type Digest32 = [u8; 32];
 
 struct Part {
@@ -146,18 +152,48 @@ fn scan_large(
 type Plan = (HashMap<usize, usize>, HashMap<usize, Recipe>);
 
 pub(super) fn plan(sources: &[Source], job: &Job) -> Result<Plan> {
+    plan_sections(sources, job, false)
+}
+
+pub(super) fn indexed_plan(sources: &[Source], job: &Job) -> Result<Plan> {
+    plan_sections(sources, job, !job.options.thorough)
+}
+
+fn plan_sections(sources: &[Source], job: &Job, sample: bool) -> Result<Plan> {
     let mut result = HashMap::<usize, Recipe>::new();
     let mut duplicates = HashMap::new();
     let mut first = HashMap::<(u64, [u8; 32]), usize>::new();
     let mut index = HashMap::<([u8; 32], usize), Origin>::new();
-    let mut budget = OPS_LIMIT;
-    let candidates: Vec<_> = sources
+    // Limit each reader to 8 MiB, together at most a quarter of an
+    // explicit budget. Also scale down the section index and recipe caps.
+    // Running out of either only loses opportunities to save bytes.
+    let memory = job.options.memory_mib;
+    let (max_readers, index_limit, mut budget) = if memory == 0 {
+        (4, INDEX_LIMIT, OPS_LIMIT)
+    } else {
+        let limit = memory.saturating_mul(1024);
+        (
+            (memory / 32).clamp(1, 4),
+            INDEX_LIMIT.min(limit),
+            OPS_LIMIT.min(limit),
+        )
+    };
+    let mut candidates: Vec<_> = sources
         .iter()
         .enumerate()
         .filter(|(_, s)| s.entry.size >= TARGET as u64)
         .collect();
     if candidates.len() < 2 {
         return Ok((duplicates, result));
+    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(job.options.threads.min(max_readers).min(candidates.len()))
+        .build()?;
+    if sample {
+        sampling::shortlist(&mut candidates, job, &pool, index_limit)?;
+        if candidates.len() < 2 {
+            return Ok((duplicates, result));
+        }
     }
     // Hash equal-size files while we are already reading their sections.
     // Unique lengths need only the per-section digests.
@@ -173,10 +209,6 @@ pub(super) fn plan(sources: &[Source], job: &Job) -> Result<Plan> {
     job.done.store(0, Relaxed);
     job.total
         .store(candidates.iter().map(|(_, s)| s.entry.size).sum(), Relaxed);
-    let readers = job.options.threads.min(4).min(candidates.len());
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(readers)
-        .build()?;
     for (batch_id, batch) in candidates.chunks(32).enumerate() {
         let scans = pool.install(|| {
             batch
@@ -184,12 +216,19 @@ pub(super) fn plan(sources: &[Source], job: &Job) -> Result<Plan> {
                 .enumerate()
                 .map(|(k, (_, s))| -> Result<_> {
                     job.check()?;
-                    if s.entry.size > BUFFER_LIMIT {
+                    if s.entry.size > PARALLEL_LIMIT {
                         return Ok(None);
                     }
                     let j = batch_id * 32 + k;
                     job.parallel_item(j, &s.entry.name);
-                    let scan = scan_small(s, repeated.contains(&s.entry.size), job)?;
+                    let hash = repeated.contains(&s.entry.size);
+                    let scan = if s.entry.size <= BUFFER_LIMIT {
+                        scan_small(s, hash, job)?
+                    } else {
+                        let mut parts = Vec::new();
+                        let file = scan_large(s, hash, job, |part| parts.push(part))?;
+                        Fingerprint { file, parts }
+                    };
                     job.finished_item(j);
                     Ok(Some(scan))
                 })
@@ -209,7 +248,7 @@ pub(super) fn plan(sources: &[Source], job: &Job) -> Result<Plan> {
                 if let Some(hash) = part.hash {
                     let key = (hash, part.len);
                     origin = index.get(&key).copied();
-                    if origin.is_none() && index.len() + pending.len() < INDEX_LIMIT {
+                    if origin.is_none() && index.len() + pending.len() < index_limit {
                         pending.push((
                             key,
                             Origin {

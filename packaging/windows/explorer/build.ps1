@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Version)
+param([Parameter(Mandatory)][string]$Version, [string]$SigningThumbprint)
 $ErrorActionPreference='Stop'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
 $root = (Resolve-Path "$PSScriptRoot\..\..\..").Path
@@ -15,6 +15,10 @@ try {
     $flags = @('/nologo','/W4','/WX','/EHsc','/std:c++17','/O2','/MT','/DUNICODE','/D_UNICODE','/guard:cf','/utf-8')
     & cl.exe @flags /LD "$PSScriptRoot\command.cpp" /FeQuarkFoldExplorer.dll /link /guard:cf "/DEF:$PSScriptRoot\command.def" user32.lib runtimeobject.lib
     if ($LASTEXITCODE) { throw 'Explorer command compilation failed' }
+    if ($SigningThumbprint) {
+        . "$PSScriptRoot/../sign.ps1"
+        Invoke-QuarkFoldSigning -Thumbprint $SigningThumbprint -Files "$out\QuarkFoldExplorer.dll"
+    }
     & cl.exe @flags "$PSScriptRoot\test.cpp" /Fetest.exe
     if ($LASTEXITCODE) { throw 'Explorer test compilation failed' }
     New-Item -ItemType Directory -Force -Path 'sample folder' | Out-Null

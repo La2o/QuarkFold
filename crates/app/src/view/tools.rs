@@ -64,8 +64,14 @@ impl App {
             ui.add_space(10.);
             let version = if self.benchmark_indexed { 5 } else { 2 };
             ui.label(format!("ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and QFold v{version}"));
-            ui.checkbox(&mut self.benchmark_indexed, "Use indexed QFold v5")
-                .on_hover_text("Compare v5 instead of v2. A saved v5 archive supports extracting selected files and folders.");
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.benchmark_indexed, "Use indexed QFold v5")
+                    .on_hover_text("A saved v5 archive supports extracting selected files and folders.");
+                if self.benchmark_indexed {
+                    ui.checkbox(&mut self.thorough, "Thorough matching")
+                        .on_hover_text("Scan all eligible files for shared sections.");
+                }
+            });
             ui.checkbox(&mut self.extended, "Include 7Z, XZ and Bzip2");
             if self.extended {
                 let mode = if self.preset == Preset::Small { "solid 7Z" } else { "non-solid 7Z" };

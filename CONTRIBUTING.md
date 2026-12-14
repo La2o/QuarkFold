@@ -62,6 +62,16 @@ cargo run --release --locked -p quarkfold -- bench --preset balanced target/proj
 
 Use `python3` if needed. Repeat the comparison on the same machine with the same inputs and settings. [Share the results](https://github.com/La2o/QuarkFold/issues/new?template=benchmark.yml) including sizes, timings, verification results and any regressions.
 
+### Track archive regressions
+
+The [performance workflow](.github/workflows/performance.yml) builds the same pinned 0.3.0 source and the candidate on Linux and macOS. It alternates five settings on Calgary and five synthetic fixtures. Each configuration occupies each position once. Every extracted file must match. A first-pass compatibility check opens new archives with the release reader and old archives with the new reader. Compare medians within a single runner. A slowdown exceeding both 20% and 5 ms or growth exceeding both 1% and 4 KiB produces a warning for investigation. These are review thresholds, not statistical tests. The separate v6 lab tracks byte streams with an independent Zstandard control. Download the workflow CSV artifacts to see individual runs.
+
+To reproduce on your machine use a stable 0.3.0 CLI and a current build. Supply any additional public folders after the two executable names.
+
+```sh
+python scripts/v5_regression.py /path/to/v0.3.0/quarkfold target/release/quarkfold artifacts/canterbury artifacts/silesia > paired.csv
+```
+
 ## Open a pull request
 
 Commit one focused change, push your branch to your fork and open a pull request against `La2o/QuarkFold` on `main`. Link the issue if there is one. Describe how you tested the change and any checks you could not run. For archive changes, include a regression test and describe compatibility with existing archives.

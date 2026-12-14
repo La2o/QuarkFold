@@ -36,6 +36,27 @@ fn indexed_is_default_and_waits_for_password_confirmation() {
 }
 
 #[test]
+fn adaptive_settings_stay_in_their_scope() {
+    let mut app = App::new(&Context::default());
+    app.format = Some(Format::Qf);
+    let create = Task::Create(vec![], "demo.qfold".into());
+    assert!(!app.job_for(&create).options.thorough);
+    app.thorough = true;
+    app.memory_mib = 64;
+    let job = app.job_for(&create);
+    assert!(job.options.thorough);
+    assert_eq!(job.options.memory_mib, 64);
+    assert!(app.job_for(&Task::Bench(vec![])).options.thorough);
+    app.indexed = false;
+    assert!(!app.job_for(&create).options.thorough);
+    assert!(
+        !app.job_for(&Task::Create(vec![], "demo.zip".into()))
+            .options
+            .thorough
+    );
+}
+
+#[test]
 fn encrypted_selection_preserves_requested_paths_when_prompting() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let ctx = Context::default();

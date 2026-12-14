@@ -1,4 +1,4 @@
-param([string]$MakeNSIS, [switch]$SkipBuild)
+param([string]$MakeNSIS, [switch]$SkipBuild, [string]$SigningThumbprint)
 $ErrorActionPreference = 'Stop'
 Push-Location (Join-Path $PSScriptRoot '../..')
 try {
@@ -12,7 +12,13 @@ try {
     $version = ($metadata.packages | Where-Object name -eq 'quarkfold-desktop').version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric x.y.z version' }
     New-Item -ItemType Directory -Path artifacts -Force | Out-Null
-    & "$PSScriptRoot/explorer/build.ps1" -Version $version
+    if ($SigningThumbprint) {
+        . "$PSScriptRoot/sign.ps1"
+        Invoke-QuarkFoldSigning -Thumbprint $SigningThumbprint -Files @('target/release/quarkfold.exe', 'target/release/quarkfold-desktop.exe')
+    } else {
+        Write-Warning 'Unsigned development build. Use -SigningThumbprint for a signed Windows installer.'
+    }
+    & "$PSScriptRoot/explorer/build.ps1" -Version $version -SigningThumbprint $SigningThumbprint
     if (-not $MakeNSIS) {
         $MakeNSIS = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
         if (-not $MakeNSIS) {
@@ -30,6 +36,9 @@ try {
     }
     & $MakeNSIS /V2 /WX "/DVERSION=$version" packaging/windows/setup.nsi
     if ($LASTEXITCODE) { throw 'NSIS compilation failed' }
+    if ($SigningThumbprint) {
+        Invoke-QuarkFoldSigning -Thumbprint $SigningThumbprint -Files "artifacts/QuarkFold-$version-Windows-x64-Setup.exe"
+    }
     Get-Item "artifacts/QuarkFold-$version-Windows-x64-Setup.exe"
 } finally {
     Pop-Location
