@@ -118,6 +118,24 @@ impl Write for Target<'_> {
     }
 }
 
+// Streaming formats have no up-front uncompressed total. Count file reads
+// below the buffer so tracking costs at most one update per buffer refill.
+struct StreamInput<'a> {
+    file: File,
+    job: &'a Job,
+    read: u64,
+    packed: u64,
+}
+impl Read for StreamInput<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.job.check()?;
+        let n = self.file.read(buf)?;
+        self.read = self.read.saturating_add(n as u64);
+        self.job.stream_progress(self.read, self.packed);
+        Ok(n)
+    }
+}
+
 struct Scan<'a> {
     job: &'a Job,
     stage: Option<&'a Path>,
@@ -137,6 +155,22 @@ impl<'a> Scan<'a> {
             index: Index::default(),
         }
     }
+    fn read_totals(&self, items: usize, bytes: impl FnOnce() -> Option<u64>) {
+        if !self.listing && self.job.progress.is_some() {
+            if let Some(total) = bytes() {
+                self.job.total.store(total, Relaxed);
+            }
+            self.job.phase(
+                if self.stage.is_some() {
+                    "Extracting"
+                } else {
+                    "Verifying"
+                },
+                items,
+            );
+        }
+    }
+
     fn visit(
         &mut self,
         name: &str,
@@ -171,7 +205,11 @@ impl<'a> Scan<'a> {
             dir,
         };
         self.index.register(&entry, self.job)?;
-        self.job.item(self.index.names.len() - 1, clean);
+        self.job.file_item(
+            self.index.names.len() - 1,
+            clean,
+            if self.listing { 0 } else { size },
+        );
         if self.listing {
             self.entries.push(entry);
             if !parse_on_list {
@@ -219,11 +257,12 @@ impl<'a> Scan<'a> {
         );
         let file = File::open(path)?;
         let packed = file.metadata()?.len();
-        let input = BufReader::with_capacity(128 << 10, file);
+        let buffered = |file| BufReader::with_capacity(128 << 10, file);
         match format {
             Zip => {
-                let mut z = zip::ZipArchive::new(input)?;
+                let mut z = zip::ZipArchive::new(buffered(file))?;
                 ensure!(z.len() <= self.job.options.max_entries, "Too many entries");
+                self.read_totals(z.len(), || z.decompressed_size()?.try_into().ok());
                 let password = self.job.password();
                 for i in 0..z.len() {
                     // ZIP stores names in the clear. Listing never needs the file contents.
@@ -257,8 +296,9 @@ impl<'a> Scan<'a> {
             Seven => {
                 use sevenz_rust2::{ArchiveEntry, ArchiveReader, Password};
                 let password = self.job.password().map(Password::new).unwrap_or_default();
-                let mut z = ArchiveReader::new_with_memory_limit(input, password, 512 * 1024)
-                    .map_err(seven_error)?;
+                let mut z =
+                    ArchiveReader::new_with_memory_limit(buffered(file), password, 512 * 1024)
+                        .map_err(seven_error)?;
                 let listing = self.listing;
                 // Archives from other writers may encrypt data but leave names visible.
                 if !listing
@@ -267,6 +307,12 @@ impl<'a> Scan<'a> {
                 {
                     return Err(PasswordRequired.into());
                 }
+                self.read_totals(z.archive().files.len(), || {
+                    z.archive()
+                        .files
+                        .iter()
+                        .try_fold(0u64, |sum, e| sum.checked_add(e.size))
+                });
                 let mut visit = |e: &ArchiveEntry, reader: &mut dyn Read| -> Result<()> {
                     ensure!(
                         !e.is_anti_item && e.windows_attributes & 0x400 == 0,
@@ -305,9 +351,14 @@ impl<'a> Scan<'a> {
                     .map_err(seven_error)?;
                 }
             }
-            Cab => self.cabinet(input.into_inner())?,
+            Cab => self.cabinet(file)?,
             Rar => {
-                let mut rar = rar_reader::Archive::new(input)?;
+                let mut rar = rar_reader::Archive::new(buffered(file))?;
+                self.read_totals(rar.entries().len(), || {
+                    rar.entries()
+                        .iter()
+                        .try_fold(0u64, |sum, e| sum.checked_add(e.size))
+                });
                 for i in 0..rar.entries().len() {
                     let item = &rar.entries()[i];
                     ensure!(
@@ -320,25 +371,33 @@ impl<'a> Scan<'a> {
                     })?;
                 }
             }
+            Qf => {
+                let threads = if packed >= 1 << 20 {
+                    self.job.options.qfold_workers(true)
+                } else {
+                    1
+                };
+                let mut input = BufReader::new(protection::reader(buffered(file), self.job)?);
+                if io::BufRead::fill_buf(&mut input)?.starts_with(indexed::MAGIC) {
+                    self.indexed = true;
+                    return self.v5(input.into_inner(), packed);
+                }
+                let decoder = qf::Decoder::with_threads(input, threads)?;
+                let version = decoder.version();
+                self.tar(decoder, version)?;
+            }
             f => {
-                let mut version = 0;
-                let reader: Box<dyn Read> = match f {
+                let input = BufReader::with_capacity(
+                    128 << 10,
+                    StreamInput {
+                        file,
+                        job: self.job,
+                        read: 0,
+                        packed,
+                    },
+                );
+                let reader: Box<dyn Read + '_> = match f {
                     Tar => Box::new(input),
-                    Qf => {
-                        let threads = if packed >= 1 << 20 {
-                            self.job.options.qfold_workers(true)
-                        } else {
-                            1
-                        };
-                        let mut input = BufReader::new(protection::reader(input, self.job)?);
-                        if io::BufRead::fill_buf(&mut input)?.starts_with(indexed::MAGIC) {
-                            self.indexed = true;
-                            return self.v5(input.into_inner(), packed);
-                        }
-                        let decoder = qf::Decoder::with_threads(input, threads)?;
-                        version = decoder.version();
-                        Box::new(decoder)
-                    }
                     Zstd => Box::new(zstd::Decoder::with_buffer(input)?),
                     Lz4 => Box::new(lz4_flex::frame::FrameDecoder::new(input)),
                     Gzip => Box::new(flate2::read::MultiGzDecoder::new(input)),
@@ -354,7 +413,7 @@ impl<'a> Scan<'a> {
                     Snappy => Box::new(snap::read::FrameDecoder::new(input)),
                     _ => unreachable!(),
                 };
-                self.tar(reader, version)?;
+                self.tar(reader, 0)?;
             }
         }
         Ok(self.index.summary(packed))

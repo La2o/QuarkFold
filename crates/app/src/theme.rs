@@ -54,8 +54,9 @@ impl Palette {
 
 pub fn apply(ctx: &Context, dark: bool) {
     let c = Palette::new(dark);
-    ctx.set_theme(if dark { Theme::Dark } else { Theme::Light });
-    let mut style = (*ctx.style()).clone();
+    let theme = if dark { Theme::Dark } else { Theme::Light };
+    ctx.set_theme(theme);
+    let mut style = (*ctx.style_of(theme)).clone();
     style.visuals = if dark {
         Visuals::dark()
     } else {
@@ -101,16 +102,64 @@ fn preference() -> Option<PathBuf> {
     Some(root.join("QuarkFold").join("theme.txt"))
 }
 
-pub fn load() -> bool {
-    preference()
-        .and_then(|p| fs::read_to_string(p).ok())
-        .is_some_and(|v| v.trim() == "dark")
+fn parse(value: Option<&str>) -> ThemePreference {
+    match value.map(str::trim) {
+        Some("dark") => ThemePreference::Dark,
+        Some("light") => ThemePreference::Light,
+        _ => ThemePreference::System,
+    }
 }
 
-pub fn save(dark: bool) -> std::io::Result<()> {
+pub fn initialize(ctx: &Context) {
+    // Install both palettes before the first frame so a live OS theme
+    // change can use the new colors without an intermediate default frame.
+    apply(ctx, true);
+    apply(ctx, false);
+    let saved = preference().and_then(|p| fs::read_to_string(p).ok());
+    ctx.set_theme(parse(saved.as_deref()));
+}
+
+pub fn save(choice: ThemePreference) -> std::io::Result<()> {
     let path = preference().ok_or_else(|| std::io::Error::other("Settings folder unavailable"))?;
     fs::create_dir_all(path.parent().unwrap())?;
-    fs::write(path, if dark { "dark" } else { "light" })
+    fs::write(
+        path,
+        match choice {
+            ThemePreference::System => "system",
+            ThemePreference::Light => "light",
+            ThemePreference::Dark => "dark",
+        },
+    )
+}
+
+#[test]
+fn system_follows_changes_until_manual_override() {
+    let ctx = Context::default();
+    initialize(&ctx);
+    assert_eq!(parse(Some("unknown")), ThemePreference::System);
+    assert_eq!(parse(Some("system")), ThemePreference::System);
+    for (setting, system, expected) in [
+        (None, Theme::Dark, true),
+        (None, Theme::Light, false),
+        (Some("light"), Theme::Dark, false),
+        (Some("dark\n"), Theme::Light, true),
+        (Some("system"), Theme::Light, false),
+    ] {
+        ctx.set_theme(parse(setting));
+        let _ = ctx.run(
+            RawInput {
+                system_theme: Some(system),
+                ..Default::default()
+            },
+            |ctx| {
+                assert_eq!(ctx.style().visuals.dark_mode, expected);
+                assert_eq!(
+                    ctx.style().visuals.panel_fill,
+                    Palette::new(expected).surface
+                );
+            },
+        );
+    }
 }
 
 #[test]

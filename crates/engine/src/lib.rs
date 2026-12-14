@@ -94,8 +94,59 @@ impl Format {
     pub fn supports_password(self) -> bool {
         matches!(self, Zip | Seven | Qf)
     }
+    /// Default for explicit creation. Benchmarks use a common preset for all formats.
+    pub fn default_preset(self) -> Preset {
+        match self {
+            Seven => Preset::Small,
+            _ => Preset::Balanced,
+        }
+    }
+
     pub fn tunable(self) -> bool {
-        self.writable() && !matches!(self, Lz4 | Snappy | Tar)
+        self.compression_level(Preset::Balanced).is_some()
+    }
+
+    /// Base encoder setting. Indexed QFold adapts individual blocks.
+    pub fn compression_level(self, preset: Preset) -> Option<u32> {
+        Some(match self {
+            Qf | Zstd => preset.level(1, 3, 12),
+            Zip | Gzip | Bzip2 => preset.level(1, 6, 9),
+            Seven => preset.level(1, 6, 6),
+            Brotli => preset.level(2, 5, 10),
+            Xz | Lzma | Lzip => preset.level(1, 5, 7),
+            Lz4 | Snappy | Tar | Cab | Rar => return None,
+        })
+    }
+
+    /// Short setting description shared by the CLI and the creation dialog.
+    pub fn setting(self, preset: Preset) -> String {
+        let level = self.compression_level(preset).unwrap_or_default();
+        match self {
+            Qf => format!("Zstandard base {level}. Adapts by block."),
+            Zip if preset == Preset::Balanced => "Deflate 6. Large files can use level 1 or 4 for similar sample sizes. Stores files if samples do not shrink.".into(),
+            Zip => format!(
+                "Deflate level {level}. Stores files unchanged if the sample does not shrink."
+            ),
+            Seven if preset == Preset::Small => format!(
+                "Solid LZMA2 level {level}. Files share up to 32 MiB per group. Single-file extraction can take longer."
+            ),
+            Seven => format!("LZMA2 level {level}. Compresses each file independently."),
+            Zstd => format!("Zstandard level {level}. Large inputs can use multiple threads."),
+            Gzip => format!("Deflate level {level}. Compresses the TAR as one stream."),
+            Bzip2 => format!(
+                "Bzip2 uses {} kB blocks. Larger blocks use more memory.",
+                level * 100
+            ),
+            Brotli => format!("Brotli quality {level}. Higher settings take more time."),
+            Xz | Lzma | Lzip => format!(
+                "{} preset {level}. Higher presets can use more memory.",
+                self.method()
+            ),
+            Lz4 => "Fixed LZ4 framing with a content checksum.".into(),
+            Snappy => "Fixed Snappy framing for fast streaming.".into(),
+            Tar => "Stores the original bytes without compression.".into(),
+            Rar | Cab => "Read only.".into(),
+        }
     }
     pub fn writable(self) -> bool {
         !matches!(self, Rar | Cab)

@@ -57,6 +57,72 @@ fn adaptive_settings_stay_in_their_scope() {
 }
 
 #[test]
+fn benchmark_and_creation_presets_are_independent() {
+    let ctx = Context::default();
+    let mut app = App::with_args(&ctx, std::iter::empty());
+    app.format = Some(Format::Seven);
+    app.preset = Format::Seven.default_preset();
+    let create = Task::Create(vec![], "backup.7z".into());
+    let bench = Task::Bench(vec![]);
+    assert_eq!(app.job_for(&create).options.preset, Preset::Small);
+    assert_eq!(app.job_for(&bench).options.preset, Preset::Balanced);
+    app.benchmark_preset = Preset::Fast;
+    assert_eq!(app.job_for(&create).options.preset, Preset::Small);
+    assert_eq!(app.job_for(&bench).options.preset, Preset::Fast);
+}
+
+#[test]
+fn live_statistics_fit_the_minimum_window() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let ctx = Context::default();
+    let mut app = App::with_args(&ctx, std::iter::empty());
+    let input = tmp.path().join("source");
+    fs::write(&input, vec![7; 65536])?;
+    let task = Task::Create(vec![input], tmp.path().join("output.zip"));
+    let job = app.job_for(&task);
+    let run = Running::start(&ctx, task, job);
+    let Done::Created(_, summary) = run.rx.recv_timeout(Duration::from_secs(30))?? else {
+        panic!("expected creation");
+    };
+    let viewport = Rect::from_min_size(Pos2::ZERO, vec2(830., 480.));
+    let ratio = ratio(summary.packed, summary.bytes);
+    // Hold the last progress snapshot open without polling the worker.
+    app.running = Some(run);
+    for dark in [false, true] {
+        app.dark = dark;
+        theme::apply(&ctx, dark);
+        let mut render = || {
+            ctx.run(
+                RawInput {
+                    screen_rect: Some(viewport),
+                    ..Default::default()
+                },
+                |ctx| app.dialogs(ctx),
+            )
+        };
+        let _ = render();
+        let _ = render();
+        let out = render();
+        for label in [
+            "Time left in phase",
+            "Compression ratio",
+            "Archive written",
+            "Elapsed",
+            &ratio,
+            "Cancel",
+        ] {
+            assert!(
+                out.shapes.iter().any(|s| matches!(&s.shape,
+                Shape::Text(t) if t.galley.text() == label && viewport.contains(t.pos)
+                && viewport.contains(t.pos + t.galley.size()))),
+                "missing or clipped {label}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn encrypted_selection_preserves_requested_paths_when_prompting() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let ctx = Context::default();

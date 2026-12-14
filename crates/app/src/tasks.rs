@@ -42,6 +42,7 @@ pub struct Running {
     pub job: Arc<Job>,
     pub rx: Receiver<anyhow::Result<Done>>,
     pub started: Instant,
+    pub estimate: crate::estimate::Estimate,
     pub archive: Option<PathBuf>,
     roots: HashMap<String, PathBuf>,
 }
@@ -170,6 +171,7 @@ impl Running {
             job,
             rx,
             started: Instant::now(),
+            estimate: Default::default(),
             archive,
             roots,
         }

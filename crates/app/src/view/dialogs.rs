@@ -104,11 +104,13 @@ pub(super) fn preset_selector(ui: &mut Ui, selected: &mut Preset, c: Palette) {
     });
 }
 
-pub(super) fn progress(ui: &mut Ui, r: &Running, c: Palette) {
+pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette) {
     ui.set_width(486.);
     let p = r.job.progress().unwrap_or_default();
-    let done = r.job.done.load(Relaxed);
-    let total = r.job.total.load(Relaxed);
+    let logical = r.job.done.load(Relaxed);
+    let (done, total) = p
+        .stream
+        .unwrap_or_else(|| (logical, r.job.total.load(Relaxed)));
     let cancelling = r.job.cancelled.load(Relaxed);
     ui.horizontal(|ui| {
         ui.add(Spinner::new().size(20.).color(c.blue));
@@ -170,6 +172,28 @@ pub(super) fn progress(ui: &mut Ui, r: &Running, c: Palette) {
             ui.set_min_width(ui.available_width());
             ui.add(Label::new(RichText::new(title).strong().size(15.)).truncate());
             ui.add(Label::new(RichText::new(folder).size(13.).color(c.muted)).truncate());
+            if let Some((bytes, length)) = p.file_progress(logical)
+                && length >= 16 << 20
+            {
+                ui.add_space(5.);
+                let part = bytes as f64 / length as f64;
+                ui.add(
+                    ProgressBar::new(part as f32)
+                        .desired_height(5.)
+                        .fill(c.green),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "Current file   ·   {} of {}   ·   {:.1}%",
+                        size(bytes),
+                        size(length),
+                        part * 100.
+                    ))
+                    .size(13.)
+                    .color(c.muted),
+                )
+                .on_hover_text(format!("{bytes} of {length} bytes"));
+            }
         })
         .response
         .on_hover_ui(|ui| {
@@ -186,23 +210,63 @@ pub(super) fn progress(ui: &mut Ui, r: &Running, c: Palette) {
     } else {
         0.
     };
+    let elapsed = r.started.elapsed();
+    let estimate = r.estimate.observe(p.phase, p.format, total, done, elapsed);
     ui.add(ProgressBar::new(fraction).desired_height(8.).fill(ACCENT));
     ui.horizontal(|ui| {
         if total > 0 {
-            ui.strong(format!("{:.0}%", fraction * 100.));
-            ui.label(format!("{} of {} processed", size(done), size(total)));
+            let percent = if done >= total {
+                100
+            } else {
+                (fraction * 100.).min(99.) as u32
+            };
+            ui.strong(format!("{percent}%"));
+            let unit = if p.stream.is_some() {
+                "read from archive"
+            } else {
+                "processed"
+            };
+            ui.label(format!("{} of {} {unit}", size(done), size(total)));
         } else {
             ui.label(format!("{} processed", size(done)));
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                RichText::new(format!(
-                    "{:.1} s elapsed",
-                    r.started.elapsed().as_secs_f32()
-                ))
-                .color(c.muted),
-            );
-        });
+        if let Some((rate, _)) = estimate {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.colored_label(c.muted, format!("{}/s", size(rate)));
+            });
+        }
+    });
+    ui.add_space(6.);
+    let left = if cancelling || total == 0 {
+        "—".to_owned()
+    } else if done >= total {
+        "Finishing…".to_owned()
+    } else if let Some((_, seconds)) = estimate {
+        format!("≈ {}", crate::estimate::remaining(seconds))
+    } else {
+        "Estimating…".to_owned()
+    };
+    let metric = |ui: &mut Ui, title: &str, text: String, color: Color32| {
+        ui.horizontal(|ui| {
+            ui.colored_label(c.muted, title);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(text).strong().color(color));
+            });
+        })
+        .response
+    };
+    ui.columns(2, |cols| {
+        let secs = elapsed.as_secs();
+        metric(&mut cols[0], "Elapsed", format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60), c.ink);
+        metric(&mut cols[1], "Time left in phase", left, c.blue)
+            .on_hover_text("Estimated from recent throughput. Later steps can take additional time.");
+        if let Some(packed) = p.archive_bytes {
+            let available = packed > 0 && done > 0;
+            let value = if available { ratio(packed, done) } else { "—".into() };
+            metric(&mut cols[0], "Archive written", size(packed), c.ink);
+            metric(&mut cols[1], "Compression ratio", value, if available && packed < done { c.green } else { c.ink })
+                .on_hover_text("Archive bytes written divided by input processed so far. Buffered data can change this estimate. Lower is smaller.");
+        }
     });
     action_row(ui, |ui| {
         if ui.add_enabled(!cancelling, Button::new("Cancel")).clicked() {
@@ -407,6 +471,9 @@ impl App {
                     ui.selectable_value(&mut self.format, Some(f), label(f));
                 }
             });
+        if self.format != previous.0 {
+            self.preset = self.format.map(Format::default_preset).unwrap_or_default();
+        }
         if self.format != Some(Format::Qf) {
             self.indexed = true;
         }
@@ -439,18 +506,30 @@ impl App {
                 }
             });
             preset_selector(ui, &mut self.preset, c);
-        } else {
-            ui.label(RichText::new("This format uses a fixed compression setting.").color(c.muted));
         }
-        if self.format == Some(Format::Seven) {
-            let detail = match self.preset {
-                Preset::Fast => "LZMA2 with a smaller dictionary for faster compression.",
-                Preset::Balanced => "Compress each file separately for independent access.",
-                Preset::Small => {
-                    "Solid 7Z groups related data in blocks up to 32 MiB. Extracting a single file may take longer."
+        if let Some(format) = self.format {
+            let default = format.default_preset();
+            ui.horizontal_wrapped(|ui| {
+                if format.tunable() {
+                    if self.preset == default {
+                        ui.colored_label(c.blue, "Recommended");
+                    } else {
+                        let name = if default == Preset::Small {
+                            "Small size"
+                        } else {
+                            "Balanced"
+                        };
+                        if ui.link(format!("Reset to {name}")).clicked() {
+                            self.preset = default;
+                        }
+                    }
                 }
-            };
-            ui.label(RichText::new(detail).size(13.).color(c.muted));
+                ui.label(
+                    RichText::new(format.setting(self.preset))
+                        .size(13.)
+                        .color(c.muted),
+                );
+            });
         }
         if previous != (self.format, self.preset) {
             self.recommendation = None;

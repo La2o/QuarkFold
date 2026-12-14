@@ -13,8 +13,9 @@ use zeroize::Zeroizing;
 struct Args {
     #[command(subcommand)]
     action: Action,
-    #[arg(long, global = true, value_enum, default_value = "balanced")]
-    preset: Level,
+    /// Creation defaults to solid Small for 7Z and Balanced elsewhere. Bench defaults to Balanced.
+    #[arg(long, global = true, value_enum)]
+    preset: Option<Level>,
     /// Maximum worker count for QuarkFold, ZIP and Zstandard creation
     #[arg(long,global=true,value_parser=clap::value_parser!(u32).range(1..=64))]
     threads: Option<u32>,
@@ -173,6 +174,24 @@ fn prompt_password(
     job.set_password(std::mem::take(&mut *password))
 }
 
+impl Args {
+    fn effective_preset(&self) -> anyhow::Result<Preset> {
+        Ok(match self.preset {
+            Some(Level::Balanced) => Preset::Balanced,
+            Some(Level::Fast) => Preset::Fast,
+            Some(Level::Small) => Preset::Small,
+            None => match &self.action {
+                Action::Create {
+                    auto: false,
+                    output,
+                    ..
+                } => Format::for_creation(output)?.default_preset(),
+                _ => Preset::Balanced,
+            },
+        })
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     // Reject attached values before clap can repeat a secret in its error text.
     if std::env::args_os()
@@ -184,11 +203,7 @@ fn main() -> anyhow::Result<()> {
     }
     let args = Args::parse();
     let mut job = Job::default();
-    job.options.preset = match args.preset {
-        Level::Balanced => Preset::Balanced,
-        Level::Fast => Preset::Fast,
-        Level::Small => Preset::Small,
-    };
+    job.options.preset = args.effective_preset()?;
     if let Some(n) = args.threads {
         job.options.threads = n as usize;
     }
@@ -352,7 +367,22 @@ fn run(action: Action, job: &Job) -> anyhow::Result<()> {
         }
         Action::Formats => {
             for f in Format::ALL {
-                println!("{:<12} {}", f.ext(), f.method());
+                if f.writable() {
+                    let preset = f.default_preset();
+                    let label = if f.tunable() {
+                        format!("{preset:?}")
+                    } else {
+                        "Fixed".into()
+                    };
+                    println!(
+                        "{:<12} {}  |  {label}  |  {}",
+                        f.ext(),
+                        f.method(),
+                        f.setting(preset)
+                    );
+                } else {
+                    println!("{:<12} {}", f.ext(), f.method());
+                }
             }
             for &(ext, format) in Format::PACKAGES {
                 println!("{ext:<12} {} container (read only)", format.ext());
@@ -390,6 +420,42 @@ fn run(action: Action, job: &Job) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_defaults_respect_explicit_overrides_and_fair_benchmarks() -> anyhow::Result<()> {
+        for format in Format::ALL.into_iter().filter(|f| f.writable()) {
+            let path = format!("demo.{}", format.ext());
+            let args = Args::try_parse_from(["qf", "create", &path, "input"])?;
+            assert_eq!(
+                args.effective_preset()?,
+                if format == Format::Seven {
+                    Preset::Small
+                } else {
+                    Preset::Balanced
+                }
+            );
+            for (label, preset) in [
+                ("fast", Preset::Fast),
+                ("balanced", Preset::Balanced),
+                ("small", Preset::Small),
+            ] {
+                let args =
+                    Args::try_parse_from(["qf", "create", &path, "input", "--preset", label])?;
+                assert_eq!(args.effective_preset()?, preset);
+                assert!(!format.setting(preset).is_empty());
+            }
+        }
+        for args in [
+            vec!["qf", "bench", "--extended", "input"],
+            vec!["qf", "create", "--auto", "base", "input"],
+        ] {
+            assert_eq!(
+                Args::try_parse_from(args)?.effective_preset()?,
+                Preset::Balanced
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn top_level_help_credits_the_creator() {

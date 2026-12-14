@@ -57,8 +57,11 @@ fn round_trip(format: Format) -> anyhow::Result<()> {
     let dest = temp.path().join("out");
     let mut job = Job::default();
     job.options.threads = 2;
+    job.track_items();
     let s = create(&output, std::slice::from_ref(&base), &job)?;
+    assert_eq!(job.progress().unwrap().archive_bytes, Some(s.packed));
     let entries = list(&output, &job)?;
+    assert_eq!(job.progress().unwrap().archive_bytes, None);
     assert_eq!(entries.len(), 5);
     assert_eq!(test(&output, &job)?, s);
     job.options.max_bytes = 32;
@@ -66,6 +69,18 @@ fn round_trip(format: Format) -> anyhow::Result<()> {
     assert!(!dest.exists());
     job.options.max_bytes = 256 << 30;
     assert_eq!(extract(&output, &dest, &job)?, s);
+    let progress = job.progress().unwrap();
+    assert_eq!(job.done.load(std::sync::atomic::Ordering::Relaxed), s.bytes);
+    if matches!(format, Format::Zip | Format::Seven | Format::Qf) {
+        assert_eq!(
+            job.total.load(std::sync::atomic::Ordering::Relaxed),
+            s.bytes
+        );
+        assert_eq!(progress.items, entries.len());
+        assert_eq!(progress.stream, None);
+    } else {
+        assert_eq!(progress.stream, Some((s.packed, s.packed)));
+    }
     assert!(dest.join("sample/empty").is_dir());
     for name in ["zero", "سفر ☀.txt", "noise"] {
         assert_eq!(
