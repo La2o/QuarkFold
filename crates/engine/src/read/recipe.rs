@@ -36,15 +36,46 @@ pub(super) fn read_u64(input: &mut impl Read) -> io::Result<u64> {
 }
 
 pub(super) fn restore(
-    mut input: io::Take<impl Read>,
+    input: io::Take<impl Read>,
     originals: &Originals,
     stage: Option<&Path>,
     to: &mut Target,
 ) -> Result<()> {
-    let mut operations = 0;
-    let mut has_copy = false;
     // Adjacent copy operations often use the same file. Keep at most one open.
     let mut cached: Option<(u64, File)> = None;
+    process(input, to, |index, offset, len, to| {
+        let source = originals.get(&index).context("Invalid QFold copy target")?;
+        ensure!(
+            offset
+                .checked_add(len)
+                .is_some_and(|end| end <= source.size),
+            "Invalid QFold copy range"
+        );
+        if let Some(base) = stage {
+            if cached.as_ref().is_none_or(|(id, _)| *id != index) {
+                cached = Some((index, source.open(base)?));
+            }
+            let (_, file) = cached.as_mut().context("Missing staged QFold source")?;
+            file.seek(SeekFrom::Start(offset))?;
+            ensure!(
+                io::copy(&mut file.take(len), to)? == len,
+                "Truncated staged QFold source"
+            );
+        } else {
+            to.job.done.fetch_add(len, Relaxed);
+            to.remaining -= len;
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn process(
+    mut input: io::Take<impl Read>,
+    to: &mut Target,
+    mut copy: impl FnMut(u64, u64, u64, &mut Target) -> Result<()>,
+) -> Result<()> {
+    let mut operations = 0;
+    let mut has_copy = false;
     while to.remaining > 0 {
         to.job.check()?;
         operations += 1;
@@ -67,27 +98,8 @@ pub(super) fn restore(
             1 => {
                 let index = read_u64(&mut input)?;
                 let offset = read_u64(&mut input)?;
-                let source = originals.get(&index).context("Invalid QFold copy target")?;
-                ensure!(
-                    len >= 16 << 10
-                        && offset
-                            .checked_add(len)
-                            .is_some_and(|end| end <= source.size),
-                    "Invalid QFold copy range"
-                );
-                if let Some(base) = stage {
-                    if cached.as_ref().is_none_or(|(id, _)| *id != index) {
-                        cached = Some((index, source.open(base)?));
-                    }
-                    let (_, file) = cached.as_mut().context("Missing staged QFold source")?;
-                    file.seek(SeekFrom::Start(offset))?;
-                    let copied = io::copy(&mut file.take(len), to)?;
-                    ensure!(copied == len, "Truncated staged QFold source");
-                } else {
-                    // The earlier entry has already passed through the verified block reader.
-                    to.job.done.fetch_add(len, Relaxed);
-                    to.remaining -= len;
-                }
+                ensure!(len >= 16 << 10, "Invalid QFold copy length");
+                copy(index, offset, len, to)?;
                 has_copy = true;
             }
             _ => anyhow::bail!("Unknown QFold recipe operation"),

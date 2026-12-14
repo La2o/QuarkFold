@@ -3,6 +3,7 @@ use filetime::FileTime;
 use io::{BufReader, BufWriter};
 
 mod recipe;
+mod v5;
 
 fn seven_error(error: sevenz_rust2::Error) -> anyhow::Error {
     match error {
@@ -48,6 +49,25 @@ pub fn test(path: &Path, job: &Job) -> Result<Summary> {
 }
 
 pub fn extract(path: &Path, output: &Path, job: &Job) -> Result<Summary> {
+    staged(output, job, |scan| scan.run(path))
+}
+
+pub fn extract_selected(
+    path: &Path,
+    output: &Path,
+    names: &[String],
+    job: &Job,
+) -> Result<Summary> {
+    ensure!(!names.is_empty(), "Select at least one archive entry");
+    job.begin("Extracting selection", Qf);
+    staged(output, job, |scan| scan.selected(path, names))
+}
+
+fn staged(
+    output: &Path,
+    job: &Job,
+    run: impl FnOnce(&mut Scan) -> Result<Summary>,
+) -> Result<Summary> {
     let output = destination(output)?;
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
@@ -58,7 +78,7 @@ pub fn extract(path: &Path, output: &Path, job: &Job) -> Result<Summary> {
     let stage = builder
         .prefix(".archive-")
         .tempdir_in(output.parent().unwrap())?;
-    let summary = Scan::new(job, Some(stage.path()), false).run(path)?;
+    let summary = run(&mut Scan::new(job, Some(stage.path()), false))?;
     job.check()?;
     destination(&output)?;
     fs::rename(stage.path(), output)?;
@@ -191,7 +211,10 @@ impl<'a> Scan<'a> {
         );
         let file = File::open(path)?;
         let packed = file.metadata()?.len();
-        let input = BufReader::with_capacity(128 << 10, file);
+        let mut input = BufReader::with_capacity(128 << 10, file);
+        if format == Qf && io::BufRead::fill_buf(&mut input)?.starts_with(indexed::MAGIC) {
+            return self.v5(input.into_inner(), packed);
+        }
         match format {
             Zip => {
                 let mut z = zip::ZipArchive::new(input)?;

@@ -7,6 +7,7 @@ mod auto;
 mod dedup;
 mod sections;
 mod seven;
+mod v5;
 pub use auto::{Recommendation, recommend};
 
 struct Source {
@@ -105,6 +106,15 @@ fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<
 }
 
 pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
+    create_mode(output, inputs, job, job.options.indexed)
+}
+
+pub(super) fn create_mode(
+    output: &Path,
+    inputs: &[PathBuf],
+    job: &Job,
+    indexed: bool,
+) -> Result<Summary> {
     let format = Format::detect(output)?;
     ensure!(
         !(job.options.deduplicate || job.options.deep_deduplicate) || format == Qf,
@@ -113,6 +123,10 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
     ensure!(
         !job.has_password() || format.supports_password(),
         "Password protection requires ZIP, 7Z or QFold"
+    );
+    ensure!(
+        !indexed || (format == Qf && !job.has_password()),
+        "Indexed mode requires an unencrypted .qfold output"
     );
     ensure!(format != Rar, "RAR is read-only");
     ensure!(
@@ -127,6 +141,7 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
     job.done.store(0, Relaxed);
     let parent = output.parent().unwrap();
     let stage = if format == Qf
+        && !indexed
         && !job.has_password()
         && let [s] = sources.as_slice()
         && !s.entry.dir
@@ -140,6 +155,7 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
         let mut file = BufWriter::with_capacity(256 << 10, stage.as_file_mut());
         match format {
             Zip => write_zip(&mut file, &sources, job)?,
+            Qf if indexed => v5::write(&mut file, &sources, job)?,
             Seven => seven::write(&mut file, &sources, job)?,
             Qf if job.has_password() => {
                 let mut encrypted = protection::writer(&mut file, job)?;
@@ -420,20 +436,22 @@ fn encode(
     let p = options.preset;
     match format {
         Tar => fill(out)?,
-        Qf => qf::encode(
-            out,
-            p.level(1, 3, 12) as i32,
-            options.threads,
-            bytes,
-            if options.deep_deduplicate {
-                4
-            } else if options.deduplicate {
-                3
-            } else {
-                2
-            },
-            fill,
-        )?,
+        Qf => {
+            qf::encode(
+                out,
+                p.level(1, 3, 12) as i32,
+                options.threads,
+                bytes,
+                if options.deep_deduplicate {
+                    4
+                } else if options.deduplicate {
+                    3
+                } else {
+                    2
+                },
+                fill,
+            )?;
+        }
         Zstd => {
             let mut encoder = zstd::Encoder::new(out, p.level(1, 3, 12) as i32)?;
             encoder.include_checksum(true)?;

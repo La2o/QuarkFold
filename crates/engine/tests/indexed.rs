@@ -1,0 +1,176 @@
+use anyhow::Result;
+use quarkfold_engine::*;
+use std::fs;
+
+fn indexed() -> Job {
+    let mut job = Job::default();
+    job.options.indexed = true;
+    job
+}
+
+fn noise(n: usize) -> Vec<u8> {
+    let mut seed = 131u32;
+    (0..n)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        })
+        .collect()
+}
+
+#[test]
+fn indexed_restore_follows_both_kinds_of_references_without_exposing_sources() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("versions");
+    let sub = root.join("later");
+    fs::create_dir_all(sub.join("empty"))?;
+    let data = noise(5 << 20);
+    fs::write(root.join("a"), &data)?;
+    fs::write(root.join("b"), &data[..2500])?;
+    fs::write(sub.join("same"), &data)?;
+    fs::write(sub.join("small"), &data[..2500])?;
+    let changed = [&b"inserted bytes"[..], &data[7..]].concat();
+    fs::write(sub.join("مجلد"), &changed)?;
+    fs::write(sub.join("zero"), [])?;
+    let archive = dir.path().join("a.qfold");
+    let summary = create(&archive, &[root], &indexed())?;
+    assert!(summary.packed < 6 << 20);
+    assert!(is_indexed(&archive));
+    assert_eq!(fs::read(&archive)?[7], 5);
+    for threads in [1, 4] {
+        let mut job = Job::default();
+        job.options.threads = threads;
+        assert_eq!(test(&archive, &job)?, summary);
+        assert_eq!(list(&archive, &job)?.len(), summary.count);
+        let out = dir.path().join(format!("full-{threads}"));
+        assert_eq!(extract(&archive, &out, &job)?, summary);
+        assert_eq!(fs::read(out.join("versions/later/مجلد"))?, changed);
+    }
+    let selected = dir.path().join("selection");
+    let paths = ["versions/later/".into(), "versions/later/same".into()];
+    let partial = extract_selected(&archive, &selected, &paths, &Job::default())?;
+    assert_eq!(partial.count, 6);
+    assert_eq!(fs::read_dir(selected.join("versions"))?.count(), 1);
+    let dest = selected.join("versions/later");
+    assert_eq!(fs::read(dest.join("same"))?, data);
+    assert_eq!(fs::read(dest.join("small"))?, &data[..2500]);
+    assert_eq!(fs::read(dest.join("مجلد"))?, changed);
+    assert!(dest.join("empty").is_dir());
+    assert_eq!(fs::metadata(dest.join("zero"))?.len(), 0);
+    Ok(())
+}
+
+#[test]
+fn unrelated_block_damage_does_not_prevent_selective_restore() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("v5.qfold");
+    let first = dir.path().join("first");
+    let last = dir.path().join("last");
+    fs::write(&first, noise(4 << 20))?;
+    fs::write(&last, b"final record")?;
+    let job = indexed();
+    create(&path, &[first, last], &job)?;
+    let mut data = fs::read(&path)?;
+    data[24] ^= 1;
+    fs::write(&path, &data)?;
+    assert_eq!(list(&path, &job)?.len(), 2);
+    assert!(test(&path, &job).is_err());
+    let failed = dir.path().join("failed");
+    assert!(extract(&path, &failed, &job).is_err());
+    assert!(extract_selected(&path, &failed, &["first".into()], &job).is_err());
+    assert!(!failed.exists());
+    let ok = dir.path().join("ok");
+    extract_selected(&path, &ok, &["last".into()], &job)?;
+    assert_eq!(fs::read(ok.join("last"))?, b"final record");
+    assert!(!ok.join("first").exists());
+    Ok(())
+}
+
+#[test]
+fn directory_checks_and_limits_apply_even_when_skipping_payloads() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("v5.qfold");
+    let out = dir.path().join("out");
+    let root = dir.path().join("folder");
+    fs::create_dir_all(root.join("nested"))?;
+    fs::write(root.join("empty"), [])?;
+    let mut job = indexed();
+    let summary = create(&path, &[root], &job)?;
+    assert_eq!(test(&path, &job)?, summary);
+    assert_eq!(summary.bytes, 0);
+    let chosen = ["folder".to_string()];
+    for paths in [&[][..], &["absent".into()][..], &["../folder".into()][..]] {
+        assert!(extract_selected(&path, &out, paths, &job).is_err());
+    }
+    job.options.max_entries = 1;
+    assert!(list(&path, &job).is_err());
+    assert!(extract_selected(&path, &out, &chosen, &job).is_err());
+    let job = indexed();
+    let orig = fs::read(&path)?;
+    for i in [
+        21,
+        orig.len() - 56,
+        orig.len() - 48,
+        orig.len() - 21,
+        orig.len() - 1,
+    ] {
+        let mut data = orig.clone();
+        data[i] ^= 0x80;
+        fs::write(&path, data)?;
+        assert!(list(&path, &job).is_err());
+        assert!(extract_selected(&path, &out, &chosen, &job).is_err());
+    }
+    fs::write(&path, orig)?;
+    job.cancel();
+    assert!(extract_selected(&path, &out, &chosen, &job).is_err());
+    assert!(!out.exists());
+    Ok(())
+}
+
+#[test]
+fn indexed_mode_is_explicit_and_never_drops_a_password() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("item");
+    let path = dir.path().join("out.qfold");
+    let legacy = dir.path().join("v2.qfold");
+    fs::write(&src, b"sample")?;
+    let inputs = [src];
+    create(&legacy, &inputs, &Job::default())?;
+    assert!(!is_indexed(&legacy));
+    assert!(
+        extract_selected(
+            &legacy,
+            &dir.path().join("out"),
+            &["item".into()],
+            &Job::default()
+        )
+        .is_err()
+    );
+    let mut job = indexed();
+    assert!(create(&dir.path().join("out.zip"), &inputs, &job).is_err());
+    job.set_password("required".to_string())?;
+    assert!(create(&path, &inputs, &job).is_err());
+    assert!(!path.exists());
+    Ok(())
+}
+
+#[test]
+fn compare_keeps_a_real_v5_archive_when_it_wins() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("snapshots");
+    fs::create_dir(&root)?;
+    let bytes = noise(3 << 20);
+    for i in 0..3 {
+        fs::write(root.join(i.to_string()), &bytes)?;
+    }
+    let (scores, winner) = compare_and_keep(&[root], &indexed())?;
+    assert_eq!(scores.len(), 7);
+    assert_eq!(winner.smallest(), Format::Qf);
+    let saved = dir.path().join("winner.qfold");
+    let result = winner.save(&saved, &Job::default())?;
+    assert!(is_indexed(&saved));
+    assert_eq!(test(&saved, &Job::default())?, result);
+    Ok(())
+}

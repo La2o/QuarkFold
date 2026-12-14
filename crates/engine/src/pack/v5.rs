@@ -1,0 +1,101 @@
+//! Indexed archives have no TAR padding or repeated headers. Reuse the v4
+//! section planner for large files and match small files during their only read.
+use super::*;
+use crate::indexed::{Builder, Kind};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+
+const INLINE: u64 = 64 << 10;
+const BATCH: usize = 64;
+
+pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job) -> Result<()> {
+    let total = job.total.load(Relaxed);
+    let (copies, recipes) = sections::plan(sources, job)?;
+    let mut dir = Builder::new(sources.len())?;
+    job.done.store(0, Relaxed);
+    job.total.store(total, Relaxed);
+    job.phase("Archiving", sources.len());
+    let threads = job.options.threads;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.min(4))
+        .build()?;
+    let mut seen = HashMap::new();
+    let level = job.options.preset.level(1, 3, 12) as i32;
+    let frames = qf::encode(out, level, threads, total, 5, |stream| {
+        let mut buf = BufWriter::with_capacity(256 << 10, stream);
+        for (batch_id, batch) in sources.chunks(BATCH).enumerate() {
+            job.check()?;
+            let start = batch_id * BATCH;
+            // Bounded to 4 MiB of small file data. Commit in archive order,
+            // independent of the order that worker reads complete.
+            let small = pool.install(|| {
+                batch
+                    .par_iter()
+                    .enumerate()
+                    .map(|(j, s)| -> Result<_> {
+                        if s.entry.dir || s.entry.size >= INLINE {
+                            return Ok(None);
+                        }
+                        job.check()?;
+                        job.parallel_item(start + j, &s.entry.name);
+                        let mut bytes = vec![0; s.entry.size as usize];
+                        let mut f = File::open(&s.path)?;
+                        f.read_exact(&mut bytes)?;
+                        ensure!(f.read(&mut [0])? == 0, "Source length changed");
+                        let hash: [u8; 32] = Sha256::digest(&bytes).into();
+                        job.finished_item(start + j);
+                        Ok(Some((hash, bytes)))
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })?;
+            for (j, (s, data)) in batch.iter().zip(small).enumerate() {
+                let i = start + j;
+                job.check()?;
+                job.item(i, &s.entry.name);
+                let size = s.entry.size;
+                let kind = if s.entry.dir {
+                    Kind::Directory
+                } else if let Some((hash, bytes)) = data {
+                    let source = if size > 0 {
+                        *seen.entry((size, hash)).or_insert(i)
+                    } else {
+                        i
+                    };
+                    job.done.fetch_add(size, Relaxed);
+                    if source == i {
+                        buf.write_all(&bytes)?;
+                        Kind::File
+                    } else {
+                        Kind::Copy(source)
+                    }
+                } else if let Some(&original) = copies.get(&i) {
+                    job.done.fetch_add(size, Relaxed);
+                    Kind::Copy(original)
+                } else if let Some(recipe) = recipes.get(&i) {
+                    ensure!(
+                        io::copy(&mut recipe.reader(s, job)?, &mut buf)? == recipe.length,
+                        "Invalid recipe length"
+                    );
+                    Kind::Recipe(recipe.length)
+                } else {
+                    let mut file = Tracked(File::open(&s.path)?, job);
+                    ensure!(
+                        io::copy(&mut file, &mut buf)? == size,
+                        "Source length changed"
+                    );
+                    Kind::File
+                };
+                let mtime = filetime::FileTime::from_system_time(s.metadata.modified()?)
+                    .unix_seconds()
+                    .clamp(-11_644_473_600, 253_402_300_799);
+                dir.push(&s.entry, mtime, kind)?;
+            }
+        }
+        job.phase("Finishing compression", sources.len());
+        buf.flush()?;
+        Ok(())
+    })?;
+    job.check()?;
+    job.phase("Writing QFold index", sources.len());
+    dir.finish(out, &frames)
+}

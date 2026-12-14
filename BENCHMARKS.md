@@ -1,6 +1,32 @@
 # QuarkFold benchmarks
 
-[Small preset](#small-preset) · [Whole folders](#whole-folders) · [New workloads](#extended-benchmark) · [Small files](#small-files-without-process-startup) · [All six tools](#all-writable-formats) · [Reproduce](#public-data) · [0.1.0 measurements](https://github.com/La2o/QuarkFold/blob/4dd8c20/BENCHMARKS.md)
+[Project versions](#project-versions) · [Small preset](#small-preset) · [Whole folders](#whole-folders) · [New workloads](#extended-benchmark) · [Small files](#small-files-without-process-startup) · [All six tools](#all-writable-formats) · [Reproduce](#public-data) · [0.1.0 measurements](https://github.com/La2o/QuarkFold/blob/4dd8c20/BENCHMARKS.md)
+
+## Project versions
+
+The [desktop screenshot](assets/compare-preview.png) shows one Windows x64 Balanced run on four **synthetic ZIP snapshots** totaling 38,934,150 bytes. Each contains a 9 MiB binary asset with a different 192 KiB replacement, revision notes and a build log. This deliberately exercises shared sections. All ten writers received the same four files. QuarkFold used indexed v5 and 7Z used Balanced (non-solid). QFold produced the smallest archive and had the fastest Test. Snappy was fastest to create. Other development work was running concurrently. Treat the times as illustrative.
+
+| Format | Bytes | Create (ms) | Test (ms) |
+|---|---:|---:|---:|
+| QFold v5 | ![Best](assets/best.svg) 11,248,989 | 44.91 | ![Best](assets/best.svg) 7.29 |
+| .tar.br | 37,811,195 | 183.72 | 24.24 |
+| .7z | 37,818,347 | 9,232.38 | 40.77 |
+| .tar.xz | 37,820,444 | 9,128.20 | 84.65 |
+| .tar.zst | 37,887,119 | 35.08 | 11.87 |
+| .zip | 37,935,667 | 173.84 | 12.36 |
+| .tar.gz | 37,943,823 | 581.71 | 12.57 |
+| .tar.lz4 | 38,059,580 | 23.66 | 12.54 |
+| .tar.bz2 | 38,074,944 | 2,282.81 | 1,106.80 |
+| .tar.sz | 38,085,727 | ![Best](assets/best.svg) 22.57 | 12.07 |
+
+[Raw results](benchmarks/v0.2.0/project-versions.csv) · [Generator](scripts/project_versions.py) · [Canterbury results](#canterbury-results)
+
+```sh
+python scripts/project_versions.py versions
+quarkfold bench --indexed --extended versions/project-v1.zip versions/project-v2.zip versions/project-v3.zip versions/project-v4.zip
+```
+
+In the desktop app, select all four ZIP files and choose **Benchmark → Use indexed QFold v5 → Include 7Z, XZ and Bzip2**. CLI and desktop trial order differs. Test checks archive integrity. It does not time writing all restored files.
 
 ## Small preset
 

@@ -218,7 +218,7 @@ fn time_label(duration: Duration) -> String {
     }
 }
 
-pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
+pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], indexed: bool, c: Palette) {
     let original = results[0].summary.bytes;
     let smallest = results.iter().map(|m| m.summary.packed).min().unwrap();
     let largest = results
@@ -277,8 +277,17 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
                 ui.end_row();
                 for m in results {
                     let packed = m.summary.packed;
-                    ui.strong(format!(".{}", m.format.ext()))
-                        .on_hover_text(m.format.method());
+                    if m.format == Format::Qf {
+                        ui.strong(if indexed { "QFold v5" } else { "QFold v2" })
+                            .on_hover_text(if indexed {
+                                ".qfold · Indexed archive"
+                            } else {
+                                ".qfold · Streaming archive"
+                            });
+                    } else {
+                        ui.strong(format!(".{}", m.format.ext()))
+                            .on_hover_text(m.format.method());
+                    }
                     let (rect, _) = ui.allocate_exact_size(vec2(90., 8.), Sense::hover());
                     ui.painter().rect_filled(rect, 3., c.line);
                     let fraction = packed as f32 / largest as f32;
@@ -314,15 +323,18 @@ impl App {
         ui.horizontal(|ui| {
             ui.strong("Archive format");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let enabled = self.protect || self.format.is_some_and(Format::supports_password);
+                let enabled = self.protect
+                    || (!self.indexed && self.format.is_some_and(Format::supports_password));
                 ui.add_enabled(
                     enabled,
                     Checkbox::new(&mut self.protect, "Protect with password"),
                 )
                 .on_hover_text("Set a password after you choose where to save the archive.")
-                .on_disabled_hover_text(
-                    "Select ZIP, 7Z or QuarkFold to enable password protection.",
-                );
+                .on_disabled_hover_text(if self.indexed {
+                    "Turn off indexed mode to enable password protection."
+                } else {
+                    "Select ZIP, 7Z or QuarkFold to enable password protection."
+                });
             });
         });
         let previous = (self.format, self.preset);
@@ -334,8 +346,10 @@ impl App {
         }
         let deduplicate = self.deduplicate;
         let deep = self.deep_deduplicate;
+        let indexed = self.indexed;
         let label = |f: Format| {
             let method = match f {
+                Format::Qf if indexed => "QuarkFold v5 · Indexed (experimental)",
                 Format::Qf if deep => "QuarkFold v4 (experimental)",
                 Format::Qf if deduplicate => "QuarkFold v3 (experimental)",
                 _ => f.method(),
@@ -352,6 +366,9 @@ impl App {
                     ui.selectable_value(&mut self.format, Some(f), label(f));
                 }
             });
+        if self.format != Some(Format::Qf) {
+            self.indexed = false;
+        }
         if self.protect && !self.format.is_some_and(Format::supports_password) {
             ui.colored_label(
                 c.amber,
@@ -371,7 +388,21 @@ impl App {
         }
         ui.add_space(8.);
         if self.format.is_none_or(Format::tunable) {
-            ui.strong("Compression");
+            ui.horizontal(|ui| {
+                ui.strong("Compression");
+                if self.format == Some(Format::Qf) {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_enabled(
+                            !self.protect,
+                            Checkbox::new(&mut self.indexed, "Indexed archive (v5)"),
+                        )
+                        .on_hover_text("Browse quickly and extract selected files or folders.")
+                        .on_disabled_hover_text(
+                            "Turn off password protection to create an indexed archive.",
+                        );
+                    });
+                }
+            });
             preset_selector(ui, &mut self.preset, c);
         } else {
             ui.label(RichText::new("This format uses a fixed compression setting.").color(c.muted));
@@ -411,6 +442,16 @@ impl App {
         }
         if self.format == Some(Format::Qf) {
             ui.add_space(8.);
+            if self.indexed {
+                self.deduplicate = false;
+                self.deep_deduplicate = false;
+                ui.label("Browse quickly and extract selected files or folders. QuarkFold detects duplicates automatically.");
+                ui.colored_label(
+                    c.amber,
+                    "Requires a QuarkFold v5 reader. Passwords are unavailable.",
+                );
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.deduplicate, "Store duplicate files once");
                 ui.label(
@@ -436,14 +477,14 @@ impl App {
             if self.protect {
                 ui.colored_label(
                     c.amber,
-                    "Encrypted archives require QuarkFold 0.1.1 or later.",
+                    "Encrypted archives require QuarkFold 0.2.0 or later.",
                 );
             } else if self.deduplicate {
                 let version = if self.deep_deduplicate { 4 } else { 3 };
                 ui.colored_label(
                     c.amber,
                     format!(
-                        "Requires a QuarkFold v{version} reader. Compare formats still uses v2."
+                        "Requires a QuarkFold v{version} reader. Compare formats offers v2 or v5."
                     ),
                 );
             } else {

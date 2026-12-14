@@ -44,6 +44,9 @@ enum Action {
         /// Slower, uses more memory and requires a QuarkFold v4 reader.
         #[arg(long, conflicts_with = "auto")]
         deep_deduplicate: bool,
+        /// Create seekable QFold v5 with automatic matching and compact metadata.
+        #[arg(long, conflicts_with_all=["auto","password"])]
+        indexed: bool,
         output: PathBuf,
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
@@ -58,12 +61,29 @@ enum Action {
     Extract {
         archive: PathBuf,
         destination: PathBuf,
+        /// Restore a v5 entry by its full archive path. Repeat for more entries.
+        #[arg(long, conflicts_with = "password")]
+        select: Vec<String>,
+    },
+    /// Write a separate file of recovery records for an existing archive
+    Recovery {
+        archive: PathBuf,
+        records: PathBuf,
+    },
+    /// Reconstruct a damaged file using its recovery records and a new output
+    Repair {
+        archive: PathBuf,
+        records: PathBuf,
+        output: PathBuf,
     },
     /// Compare archive formats using temporary files
     Bench {
         /// Also test 7Z, XZ and Bzip2. These can take much longer.
         #[arg(long)]
         extended: bool,
+        /// Compare indexed QFold v5 instead of QFold v2.
+        #[arg(long)]
+        indexed: bool,
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
     },
@@ -99,7 +119,12 @@ fn prompt_password(
         Action::List { archive } | Action::Test { archive } | Action::Extract { archive, .. } => {
             (archive, false)
         }
-        Action::Formats | Action::Bench { .. } | Action::Split { .. } | Action::Join { .. } => {
+        Action::Recovery { .. }
+        | Action::Repair { .. }
+        | Action::Formats
+        | Action::Bench { .. }
+        | Action::Split { .. }
+        | Action::Join { .. } => {
             anyhow::bail!("Use --password only with create, list, test or extract.")
         }
     };
@@ -146,6 +171,9 @@ fn main() -> anyhow::Result<()> {
     };
     if let Some(n) = args.threads {
         job.options.threads = n as usize;
+    }
+    if let Action::Create { indexed, .. } | Action::Bench { indexed, .. } = &args.action {
+        job.options.indexed = *indexed;
     }
     if let Action::Bench { extended, .. } = &args.action {
         job.options.extended_benchmark = *extended;
@@ -218,7 +246,34 @@ fn run(action: Action, job: &Job) -> anyhow::Result<()> {
         Action::Extract {
             archive,
             destination,
-        } => engine::extract(&archive, &destination, job)?,
+            select,
+        } => {
+            if select.is_empty() {
+                engine::extract(&archive, &destination, job)?
+            } else {
+                engine::extract_selected(&archive, &destination, &select, job)?
+            }
+        }
+        Action::Recovery { archive, records } => {
+            engine::recovery::create(&archive, &records, job)?;
+            println!(
+                "Recovery records created in {:.3} s",
+                start.elapsed().as_secs_f64()
+            );
+            return Ok(());
+        }
+        Action::Repair {
+            archive,
+            records,
+            output,
+        } => {
+            let n = engine::recovery::repair(&archive, &records, &output, job)?;
+            println!(
+                "Repaired {n} chunks in {:.3} s",
+                start.elapsed().as_secs_f64()
+            );
+            return Ok(());
+        }
         Action::List { archive } => {
             for e in engine::list(&archive, job)? {
                 println!("{:>14}  {}{}", e.size, e.name, if e.dir { "/" } else { "" });

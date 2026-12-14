@@ -62,7 +62,7 @@ impl PasswordPrompt {
                         ui.label("7Z encrypts file names and contents.");
                     }
                     Ok(Format::Qf) => {
-                        ui.label("File names and contents are encrypted. Requires QuarkFold 0.1.1 or later.");
+                        ui.label("File names and contents are encrypted. Requires QuarkFold 0.2.0 or later.");
                     }
                     _ => {
                         cancel = true;

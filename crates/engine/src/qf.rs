@@ -8,6 +8,7 @@ mod shuffle;
 pub(super) use encoder::{COMPACT_LIMIT, encode, single};
 const V1: &[u8; 8] = b"QFAR\r\n\x1a\x01";
 const MAGIC: &[u8; 8] = b"QFAR\r\n\x1a\x02";
+const V5: &[u8; 8] = b"QFAR\r\n\x1a\x05";
 const V4: &[u8; 8] = b"QFAR\r\n\x1a\x04";
 const V3: &[u8; 8] = b"QFAR\r\n\x1a\x03";
 const BLOCK: usize = 2 << 20;
@@ -22,7 +23,9 @@ pub(super) fn has_signature(path: &std::path::Path) -> bool {
     path.is_file()
         && std::fs::File::open(path)
             .and_then(|mut f| take::<8>(&mut f))
-            .is_ok_and(|magic| &magic == V1 || &magic == MAGIC || &magic == V3 || &magic == V4)
+            .is_ok_and(|magic| {
+                &magic == V1 || &magic == MAGIC || &magic == V3 || &magic == V4 || &magic == V5
+            })
 }
 
 fn invalid() -> io::Error {
@@ -39,7 +42,7 @@ fn take<const N: usize>(input: &mut impl Read) -> io::Result<[u8; N]> {
 }
 
 mod decoder;
-pub(super) use decoder::Decoder;
+pub(super) use decoder::{Decoder, decode_frame};
 
 #[cfg(test)]
 mod tests {

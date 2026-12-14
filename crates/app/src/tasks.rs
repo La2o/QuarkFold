@@ -16,20 +16,25 @@ pub enum Task {
     Open(PathBuf),
     Create(Vec<PathBuf>, PathBuf),
     Extract(PathBuf, PathBuf),
+    ExtractSelected(PathBuf, PathBuf, Vec<String>),
     Test(PathBuf),
     Split(PathBuf, PathBuf, u64),
     Join(PathBuf, PathBuf),
+    Recovery(PathBuf, PathBuf),
+    Repair(PathBuf, PathBuf, PathBuf),
     Bench(Vec<PathBuf>),
     Save(Arc<engine::VerifiedArchives>, PathBuf),
 }
 pub enum Done {
     PasswordNeeded(Task, bool),
     Analyzed(Recommendation),
-    Open(PathBuf, Vec<Entry>),
+    Open(PathBuf, Vec<Entry>, bool),
     Created(PathBuf, Summary),
     Extracted(PathBuf, Summary),
     Tested(Summary),
     Parts(PathBuf, usize, bool),
+    Recovery(PathBuf),
+    Repaired(PathBuf, usize),
     Bench(Vec<Measurement>, Arc<engine::VerifiedArchives>),
 }
 pub struct Running {
@@ -64,9 +69,12 @@ impl Running {
             Task::Open(path)
             | Task::Test(path)
             | Task::Split(path, ..)
+            | Task::Recovery(path, _)
+            | Task::Repair(path, ..)
             | Task::Join(_, path)
             | Task::Create(_, path)
             | Task::Extract(path, _)
+            | Task::ExtractSelected(path, ..)
             | Task::Save(_, path) => Some(path.clone()),
             Task::Bench(_) | Task::Analyze(_) => None,
         };
@@ -75,9 +83,12 @@ impl Running {
             Task::Open(_) => "Reading archive",
             Task::Create(..) => "Creating archive",
             Task::Extract(..) => "Extracting",
+            Task::ExtractSelected(..) => "Extracting selected items",
             Task::Test(_) => "Testing archive",
             Task::Split(..) => "Splitting file",
             Task::Join(..) => "Verifying and joining parts",
+            Task::Recovery(..) => "Creating recovery records",
+            Task::Repair(..) => "Repairing a new copy",
             Task::Save(..) => "Saving verified archive",
             Task::Bench(_) => "Benchmarking formats",
         };
@@ -91,7 +102,9 @@ impl Running {
                     Task::Analyze(paths) => Done::Analyzed(engine::recommend(paths, &active)?),
                     Task::Open(path) => {
                         let rows = engine::list(path, &active)?;
-                        Done::Open(path.clone(), rows)
+                        let indexed = engine::Format::detect(path).ok() == Some(engine::Format::Qf)
+                            && engine::is_indexed(path);
+                        Done::Open(path.clone(), rows, indexed)
                     }
                     Task::Create(paths, out) => {
                         let s = engine::create(out, paths, &active)?;
@@ -99,6 +112,10 @@ impl Running {
                     }
                     Task::Extract(path, out) => {
                         let s = engine::extract(path, out, &active)?;
+                        Done::Extracted(out.clone(), s)
+                    }
+                    Task::ExtractSelected(path, out, names) => {
+                        let s = engine::extract_selected(path, out, names, &active)?;
                         Done::Extracted(out.clone(), s)
                     }
                     Task::Test(path) => Done::Tested(engine::test(path, &active)?),
@@ -109,6 +126,14 @@ impl Running {
                     Task::Join(folder, path) => {
                         let count = engine::volumes::join(folder, path, &active)?;
                         Done::Parts(path.clone(), count, true)
+                    }
+                    Task::Recovery(path, records) => {
+                        engine::recovery::create(path, records, &active)?;
+                        Done::Recovery(records.clone())
+                    }
+                    Task::Repair(path, records, out) => {
+                        let count = engine::recovery::repair(path, records, out, &active)?;
+                        Done::Repaired(out.clone(), count)
                     }
                     Task::Bench(paths) => {
                         let (results, winner) = engine::compare_and_keep(paths, &active)?;

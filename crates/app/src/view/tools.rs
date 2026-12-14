@@ -11,18 +11,23 @@ fn tools_fit_in_both_themes_at_minimum_size() {
         app.dark = dark;
         theme::apply(&ctx, dark);
         for (mode, label) in [
-            (0, "Split / Join"),
+            (0, "File tools"),
             (1, "Compare 7 formats"),
             (2, "Compare 10 formats"),
             (3, "Choose parts folder…"),
+            (4, "Create recovery records…"),
+            (5, "Repair a copy…"),
         ] {
             app.extended = mode == 2;
-            app.parts_dialog = mode == 3;
+            app.parts_dialog = mode >= 3;
+            app.recovery_tab = mode >= 4;
+            app.benchmark_indexed = mode == 2;
             app.benchmark_inputs.clear();
             if matches!(mode, 1 | 2) {
                 app.benchmark_inputs.push(root.clone());
                 let task = Task::Bench(app.benchmark_inputs.clone());
                 assert_eq!(app.job_for(&task).options.extended_benchmark, mode == 2);
+                assert_eq!(app.job_for(&task).options.indexed, mode == 2);
             }
             let mut render = || {
                 ctx.run(
@@ -54,7 +59,10 @@ impl App {
             selection(ui, &self.benchmark_inputs, c);
             dialogs::preset_selector(ui, &mut self.preset, c);
             ui.add_space(10.);
-            ui.label("ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and QFold v2");
+            let version = if self.benchmark_indexed { 5 } else { 2 };
+            ui.label(format!("ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and QFold v{version}"));
+            ui.checkbox(&mut self.benchmark_indexed, "Use indexed QFold v5")
+                .on_hover_text("Compare v5 instead of v2. A saved v5 archive supports extracting selected files and folders.");
             ui.checkbox(&mut self.extended, "Include 7Z, XZ and Bzip2");
             if self.extended {
                 let mode = if self.preset == Preset::Small { "solid 7Z" } else { "non-solid 7Z" };
@@ -81,15 +89,20 @@ impl App {
 
     pub(super) fn show_parts(&mut self, ctx: &Context, c: Palette) {
         let response = dialog(ctx, "split-join", c).show(ctx, |ui| {
-            ui.set_width(468.);
-            dialog_title(ui, Icon::Parts, "Split or join a file", c);
-            let inputs = self.inputs();
-            let selected = self.archive.clone().or_else(|| match inputs.as_slice() {
-                [path] if path.is_file() => Some(path.clone()),
-                _ => None,
+            ui.set_width(496.);
+            dialog_title(ui, Icon::Parts, "File tools", c);
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.recovery_tab, false, "Split / Join");
+                ui.selectable_value(&mut self.recovery_tab, true, "Recovery");
             });
+            ui.add_space(6.);
+            let selected = self.tool_input();
             if let Some(path) = &selected {
                 selection(ui, std::slice::from_ref(path), c);
+            }
+            if self.recovery_tab {
+                self.recovery_tools(ctx, ui, selected.as_deref());
+                return;
             }
             ui.horizontal(|ui| {
                 ui.strong("Part size");
@@ -150,4 +163,79 @@ impl App {
             self.parts_dialog = false;
         }
     }
+
+    fn recovery_tools(&mut self, ctx: &Context, ui: &mut Ui, selected: Option<&Path>) {
+        let records = selected.filter(|p| is_record(p));
+        let file = selected.filter(|p| !is_record(p));
+        if records.is_none() {
+            ui.strong("Prepare for damage");
+            ui.label("Create a .qfr file while the original is healthy. Keep it private and separate. Recovery records can reveal file contents.");
+            if primary(ui, "Create recovery records…")
+                && let Some(source) = file.map(Path::to_owned).or_else(|| {
+                    FileDialog::new()
+                        .set_directory(&self.folder)
+                        .set_title("Choose a healthy file")
+                        .pick_file()
+                })
+                && let Some(mut out) = FileDialog::new()
+                    .set_directory(source.parent().unwrap_or(&self.folder))
+                    .set_title("Save recovery records")
+                    .set_file_name(format!("{}.qfr", filename(&source)))
+                    .save_file()
+            {
+                if !is_record(&out) {
+                    out.as_mut_os_string().push(".qfr");
+                }
+                self.parts_dialog = false;
+                self.start(ctx, Task::Recovery(source, out));
+            }
+            ui.add_space(6.);
+            ui.separator();
+            ui.add_space(6.);
+        }
+        ui.strong("Repair a damaged file");
+        ui.label("Each 64 MiB region can recover one damaged 1 MiB chunk.");
+        ui.label(if records.is_some() {
+            "Choose the damaged file that matches these recovery records. QuarkFold saves a new copy."
+        } else {
+            "Use the damaged file and its matching .qfr records to save a new copy. The original stays unchanged."
+        });
+        action_row(ui, |ui| {
+            if primary(ui, "Repair a copy…")
+                && let Some(source) = file.map(Path::to_owned).or_else(|| {
+                    let mut dialog = FileDialog::new()
+                        .set_directory(&self.folder)
+                        .set_title("Choose the damaged file");
+                    if let Some(records) = records {
+                        dialog = dialog.set_file_name(filename(&records.with_extension("")));
+                    }
+                    dialog.pick_file()
+                })
+                && let Some(records) = records.map(Path::to_owned).or_else(|| {
+                    FileDialog::new()
+                        .set_directory(source.parent().unwrap_or(&self.folder))
+                        .add_filter("Recovery records", &["qfr"])
+                        .set_title("Choose matching recovery records")
+                        .set_file_name(format!("{}.qfr", filename(&source)))
+                        .pick_file()
+                })
+                && let Some(out) = FileDialog::new()
+                    .set_directory(source.parent().unwrap_or(&self.folder))
+                    .set_title("Save the repaired file under a new name")
+                    .set_file_name(format!("Repaired - {}", filename(&source)))
+                    .save_file()
+            {
+                self.parts_dialog = false;
+                self.start(ctx, Task::Repair(source, records, out));
+            }
+            if ui.button("Cancel").clicked() {
+                self.parts_dialog = false;
+            }
+        });
+    }
+}
+
+pub(super) fn is_record(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("qfr"))
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::indexed::Frame;
 use std::{
     collections::VecDeque,
     sync::mpsc::{self, Receiver},
@@ -43,6 +44,12 @@ impl Block {
         input.read_exact(&mut self.payload)
     }
 
+    fn matches(&self, frame: &Frame) -> bool {
+        self.len == frame.raw as usize
+            && self.payload.len() == frame.packed as usize
+            && self.crc == frame.crc
+    }
+
     fn decode(mut self) -> io::Result<Self> {
         match self.kind {
             RAW => std::mem::swap(&mut self.bytes, &mut self.payload),
@@ -80,7 +87,18 @@ impl Block {
     }
 }
 
+pub(crate) fn decode_frame(input: &mut impl Read, frame: &Frame) -> io::Result<Vec<u8>> {
+    let [kind] = take(input)?;
+    let mut block = Block::new()?;
+    block.load(input, kind, false)?;
+    if !block.matches(frame) {
+        return Err(invalid());
+    }
+    Ok(block.decode()?.bytes)
+}
+
 pub(crate) struct Decoder<R> {
+    expected: Option<std::vec::IntoIter<Frame>>,
     input: R,
     legacy: bool,
     version: u8,
@@ -102,9 +120,22 @@ impl<R: Read> Decoder<R> {
         Self::with_threads(input, 1)
     }
 
-    pub(crate) fn with_threads(mut input: R, threads: usize) -> io::Result<Self> {
+    pub(crate) fn with_threads(input: R, threads: usize) -> io::Result<Self> {
+        Self::open(input, threads, None)
+    }
+
+    pub(crate) fn open(
+        mut input: R,
+        threads: usize,
+        frames: Option<Vec<Frame>>,
+    ) -> io::Result<Self> {
         let magic = take::<8>(&mut input)?;
-        if &magic != MAGIC && &magic != V1 && &magic != V3 && &magic != V4 {
+        let recognized = if frames.is_some() {
+            &magic == V5
+        } else {
+            [MAGIC, V1, V3, V4].contains(&&magic)
+        };
+        if !recognized {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Unrecognized QuarkFold signature or unsupported version",
@@ -122,6 +153,7 @@ impl<R: Read> Decoder<R> {
         };
         Ok(Self {
             input,
+            expected: frames.map(Vec::into_iter),
             legacy: &magic == V1,
             version: magic[7],
             pool,
@@ -143,6 +175,13 @@ impl<R: Read> Decoder<R> {
         while self.pending.len() < limit && self.footer.is_none() {
             let [kind] = take(&mut self.input)?;
             if kind == END {
+                if self
+                    .expected
+                    .as_ref()
+                    .is_some_and(|frames| frames.len() != 0)
+                {
+                    return Err(invalid());
+                }
                 let size = u64::from_le_bytes(take(&mut self.input)?);
                 let crc = u32::from_le_bytes(take(&mut self.input)?);
                 if self.input.read(&mut [0])? != 0 {
@@ -156,6 +195,11 @@ impl<R: Read> Decoder<R> {
                 None => Block::new()?,
             };
             block.load(&mut self.input, kind, self.legacy)?;
+            if let Some(expected) = &mut self.expected
+                && !block.matches(&expected.next().ok_or_else(invalid)?)
+            {
+                return Err(invalid());
+            }
             if let Some(pool) = &self.pool {
                 let (tx, rx) = mpsc::sync_channel(1);
                 pool.spawn_fifo(move || {

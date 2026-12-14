@@ -42,7 +42,7 @@ fn checked_metadata(path: &Path, directory: bool) -> Result<Metadata> {
     Ok(meta)
 }
 
-fn open_file(path: &Path) -> Result<File> {
+pub(super) fn open_file(path: &Path) -> Result<File> {
     let before = checked_metadata(path, false)?;
     let mut opts = OpenOptions::new();
     opts.read(true);

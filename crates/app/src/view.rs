@@ -10,7 +10,14 @@ pub(super) use password::PasswordPrompt;
 fn toolbar(ui: &mut Ui, icon: Icon, label: &str, color: Color32, enabled: bool) -> bool {
     let c = Palette::new(ui.visuals().dark_mode);
     let (r, response) = ui.allocate_exact_size(
-        vec2(91., 66.),
+        vec2(
+            if label == "Extract selected" {
+                116.
+            } else {
+                91.
+            },
+            66.,
+        ),
         if enabled {
             Sense::click()
         } else {
@@ -54,6 +61,11 @@ fn toolbar(ui: &mut Ui, icon: Icon, label: &str, color: Color32, enabled: bool) 
             c.muted
         },
     );
+    let response = match icon {
+        Icon::Parts => response.on_hover_text("Split or join files, create recovery records or repair a copy."),
+        Icon::Extract if label == "Extract selected" => response.on_hover_text("Includes the contents of selected folders. Press Esc to clear the selection and extract everything."),
+        _ => response,
+    };
     response
         .on_hover_cursor(if enabled {
             CursorIcon::PointingHand
@@ -133,7 +145,12 @@ impl App {
                         self.add();
                     }
                     let path = self.active();
-                    if toolbar(ui, Icon::Extract, "Extract all", c.green, path.is_some()) {
+                    let extract = if self.extracting_selection() {
+                        "Extract selected"
+                    } else {
+                        "Extract all"
+                    };
+                    if toolbar(ui, Icon::Extract, extract, c.green, path.is_some()) {
                         self.extract_dialog(ctx, path.clone().unwrap());
                     }
                     if toolbar(ui, Icon::Test, "Test", c.violet, path.is_some()) {
@@ -161,7 +178,8 @@ impl App {
                             self.benchmark_inputs = files;
                         }
                     }
-                    if toolbar(ui, Icon::Parts, "Split / Join", c.violet, true) {
+                    if toolbar(ui, Icon::Parts, "File tools", c.violet, true) {
+                        self.recovery_tab = self.tool_input().is_some_and(|p| tools::is_record(&p));
                         self.parts_dialog = true;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -461,17 +479,26 @@ impl App {
             );
         }
         p.hline(r.x_range(), r.bottom(), Stroke::new(1.0_f32, c.line));
-        let query = self.search.to_lowercase();
-        let indices: Vec<_> = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| query.is_empty() || row.name.to_lowercase().contains(&query))
-            .map(|(i, _)| i)
-            .collect();
+        // Scrolling an indexed archive should touch only the visible rows.
+        // Rebuild matches once per query or directory change.
+        if self.cached_query.as_ref() != Some(&self.search) {
+            self.visible_rows.clear();
+            let query = self.search.to_lowercase();
+            if query.is_empty() {
+                self.visible_rows.extend(0..self.rows.len());
+            } else {
+                self.visible_rows.extend(
+                    self.rows.iter().enumerate().filter_map(|(i, row)| {
+                        row.name.to_lowercase().contains(&query).then_some(i)
+                    }),
+                );
+            }
+            self.cached_query = Some(self.search.clone());
+        }
+        let indices = &self.visible_rows;
         if indices.is_empty() {
             ui.centered_and_justified(|ui| {
-                ui.label(if query.is_empty() {
+                ui.label(if self.search.is_empty() {
                     "Drop files here or click Add to create an archive"
                 } else {
                     "No matching files"
@@ -479,7 +506,7 @@ impl App {
             });
             return;
         }
-        if self.archive.is_none()
+        if (self.archive.is_none() || self.archive_indexed)
             && !ctx.wants_keyboard_input()
             && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A))
         {
@@ -636,7 +663,7 @@ impl App {
                     .auto_shrink([false, true])
                     .show(ui, |ui| self.creation_options(ui, c));
                 action_row(ui, |ui| {
-                    let allowed = !self.protect || self.format.is_some_and(Format::supports_password);
+                    let allowed = !self.protect || (!self.indexed && self.format.is_some_and(Format::supports_password));
                     if let Some(format) = self.format.or(self.recommendation.map(|r| r.format)) {
                         if ui.add_enabled_ui(allowed, |ui| primary(ui, "Choose destination…")).inner {
                             let first = &self.pending[0];
@@ -666,6 +693,7 @@ impl App {
                         .clicked() {
                         let files = std::mem::take(&mut self.pending);
                         self.benchmark_inputs = files;
+                        self.benchmark_indexed = self.indexed;
                     }
                     if ui.button("Cancel").clicked() {
                         self.pending.clear();
@@ -676,6 +704,7 @@ impl App {
                 self.pending.clear();
             }
             if self.pending.is_empty() {
+                self.indexed = false;
                 self.deduplicate = false;
                 self.deep_deduplicate = false;
                 self.protect = false;
@@ -699,12 +728,12 @@ impl App {
                     .id_salt("comparison-table")
                     .max_height((ctx.content_rect().height() - 272.).max(128.))
                     .auto_shrink([false, true])
-                    .show(ui, |ui| result_table(ui, &self.results, c));
+                    .show(ui, |ui| result_table(ui, &self.results, self.benchmark_indexed, c));
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
                     ui.label("Part size");
                     ui.add(DragValue::new(&mut self.part_mib).range(1..=262144).suffix(" MiB"))
-                        .on_hover_text("Use this limit in Split / Join after saving. The checksum file is separate.");
+                        .on_hover_text("Use this limit in File tools → Split / Join after saving. The checksum file is separate.");
                     let best = self.results.iter().find(|m| m.format == format).unwrap().summary.packed;
                     let parts = |n: u64| n.div_ceil(self.part_mib << 20).max(1);
                     let count = parts(best);
@@ -731,7 +760,11 @@ impl App {
                 if format == Format::Qf {
                     ui.colored_label(
                         c.amber,
-                        "Experimental format. Requires QuarkFold v2 to open.",
+                        if self.benchmark_indexed {
+                            "Experimental format. Requires a QuarkFold v5 reader."
+                        } else {
+                            "Experimental format. Requires a QuarkFold v2 reader."
+                        },
                     );
                 }
                 action_row(ui, |ui| {

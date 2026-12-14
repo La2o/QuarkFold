@@ -16,8 +16,12 @@ pub use protection::{PasswordRejected, PasswordRequired};
 mod pack;
 mod progress;
 pub use progress::Progress;
+mod indexed;
 mod qf;
+pub use indexed::is_indexed;
+pub use read::extract_selected;
 mod read;
+pub mod recovery;
 pub mod volumes;
 pub use pack::{Recommendation, create, recommend};
 pub use read::{extract, list, test};
@@ -123,6 +127,8 @@ impl Preset {
 pub struct Options {
     /// Include 7Z, XZ and Bzip2 in comparisons. These can take much longer.
     pub extended_benchmark: bool,
+    /// Write QFold v5 with automatic matching and a seekable directory.
+    pub indexed: bool,
     pub deduplicate: bool,
     pub deep_deduplicate: bool,
     pub preset: Preset,
@@ -134,6 +140,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             extended_benchmark: false,
+            indexed: false,
             deduplicate: false,
             deep_deduplicate: false,
             preset: Preset::Balanced,
@@ -358,7 +365,7 @@ fn run_trials(
         job.check()?;
         let output = dir.path().join(format!("sample.{}", format.ext()));
         let start = Instant::now();
-        let summary = create(&output, paths, job)?;
+        let summary = pack::create_mode(&output, paths, job, format == Qf && job.options.indexed)?;
         let packing = start.elapsed();
         // Catch additions, removals and size changes between trials without
         // rescanning the selection or including this check in the timings.

@@ -1,0 +1,217 @@
+//! Full verification streams the complete payload. Selected extraction
+//! reads only the requested records and their direct dependencies.
+use super::*;
+use crate::indexed::{Directory, Frame, Kind};
+use io::{Seek, SeekFrom};
+
+impl Scan<'_> {
+    pub(super) fn v5(&mut self, mut file: File, packed: u64) -> Result<Summary> {
+        let dir = Directory::load(&mut file, self.job)?;
+        let total = dir.records.iter().map(|r| r.entry.size).sum();
+        if self.listing {
+            self.entries = dir.records.into_iter().map(|r| r.entry).collect();
+            return Ok(Summary {
+                count: self.entries.len(),
+                bytes: total,
+                packed,
+            });
+        }
+        self.job.total.store(total, Relaxed);
+        let mut data = qf::Decoder::open(
+            BufReader::with_capacity(256 << 10, file.take(dir.end)),
+            self.job.options.threads,
+            Some(dir.frames),
+        )?;
+        let mut originals = recipe::Originals::new();
+        let stage = self.stage;
+        for (i, r) in dir.records.iter().enumerate() {
+            let entry = &r.entry;
+            let time = FileTime::from_unix_time(r.mtime, 0);
+            self.visit(&entry.name, entry.size, entry.dir, Some(time), |to| {
+                match r.kind {
+                    Kind::Directory => {}
+                    Kind::File => {
+                        io::copy(&mut (&mut data).take(entry.size), to)?;
+                    }
+                    Kind::Copy(source) => {
+                        if let Some(base) = stage {
+                            let origin = base.join(&dir.records[source].entry.name);
+                            io::copy(&mut crate::volumes::open_file(&origin)?, to)?;
+                        } else {
+                            to.job.done.fetch_add(entry.size, Relaxed);
+                            to.remaining = 0;
+                        }
+                    }
+                    Kind::Recipe(n) => {
+                        let mut payload = (&mut data).take(n);
+                        ensure!(
+                            recipe::read_u64(&mut payload)? == entry.size,
+                            "Invalid QFold recipe length"
+                        );
+                        recipe::restore(payload, &originals, stage, to)?;
+                    }
+                }
+                Ok(())
+            })?;
+            if matches!(r.kind, Kind::File) && entry.size >= 64 << 10 {
+                originals.insert(
+                    i as u64,
+                    recipe::Original {
+                        size: entry.size,
+                        clean: stage.map(|_| entry.name.clone().into_boxed_str()),
+                    },
+                );
+            }
+        }
+        ensure!(data.read(&mut [0])? == 0, "Unexpected QFold payload");
+        Ok(self.index.summary(packed))
+    }
+
+    pub(super) fn selected(&mut self, path: &Path, names: &[String]) -> Result<Summary> {
+        let mut file = File::open(path)?;
+        let packed = file.metadata()?.len();
+        let dir = Directory::load(&mut file, self.job)?;
+        let wanted: HashSet<_> = names.iter().map(|s| s.trim_end_matches('/')).collect();
+        let mut roots = HashSet::new();
+        let mut found = 0;
+        for r in &dir.records {
+            if wanted.contains(r.entry.name.as_str()) {
+                found += 1;
+                if r.entry.dir {
+                    roots.insert(r.entry.name.as_str());
+                }
+            }
+        }
+        ensure!(
+            found == wanted.len(),
+            "One or more selected paths are missing"
+        );
+        let chosen: Vec<_> = dir
+            .records
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                let name = r.entry.name.as_str();
+                wanted.contains(name)
+                    || name
+                        .match_indices('/')
+                        .any(|(n, _)| roots.contains(&name[..n]))
+            })
+            .collect();
+        self.job
+            .total
+            .store(chosen.iter().map(|(_, r)| r.entry.size).sum(), Relaxed);
+        self.job.phase("Extracting selection", chosen.len());
+        let (mut start, mut physical) = (0, 8);
+        let map: Vec<_> = dir
+            .frames
+            .into_iter()
+            .map(|frame| {
+                let b = Block {
+                    start,
+                    physical,
+                    frame,
+                };
+                start += u64::from(frame.raw);
+                physical += 13 + u64::from(frame.packed);
+                b
+            })
+            .collect();
+        let mut main = Ranges::new(file.try_clone()?, &map);
+        let mut deps = Ranges::new(file, &map);
+        for (i, r) in chosen {
+            let e = &r.entry;
+            self.visit(
+                &e.name,
+                e.size,
+                e.dir,
+                Some(FileTime::from_unix_time(r.mtime, 0)),
+                |to| {
+                    match r.kind {
+                        Kind::Directory => {}
+                        Kind::File => main.copy(r.offset, e.size, to)?,
+                        Kind::Copy(source) => main.copy(dir.records[source].offset, e.size, to)?,
+                        Kind::Recipe(n) => {
+                            main.pos = r.offset;
+                            let mut payload = (&mut main).take(n);
+                            ensure!(
+                                recipe::read_u64(&mut payload)? == e.size,
+                                "Invalid QFold recipe length"
+                            );
+                            recipe::process(payload, to, |id, offset, len, to| {
+                                ensure!(id < i as u64, "Invalid QFold origin");
+                                let source = &dir.records[id as usize];
+                                ensure!(
+                                    matches!(source.kind, Kind::File)
+                                        && source.entry.size >= 64 << 10
+                                        && offset
+                                            .checked_add(len)
+                                            .is_some_and(|n| n <= source.entry.size),
+                                    "Invalid QFold copy range"
+                                );
+                                deps.copy(source.offset + offset, len, to)
+                            })?;
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
+        }
+        Ok(self.index.summary(packed))
+    }
+}
+
+struct Block {
+    start: u64,
+    physical: u64,
+    frame: Frame,
+}
+struct Ranges<'a> {
+    file: File,
+    map: &'a [Block],
+    pos: u64,
+    base: u64,
+    cache: Vec<u8>,
+}
+impl<'a> Ranges<'a> {
+    fn new(file: File, map: &'a [Block]) -> Self {
+        Self {
+            file,
+            map,
+            pos: 0,
+            base: 0,
+            cache: vec![],
+        }
+    }
+    fn copy(&mut self, pos: u64, n: u64, to: &mut Target) -> Result<()> {
+        self.pos = pos;
+        ensure!(
+            io::copy(&mut self.take(n), to)? == n,
+            "Incomplete QFold range"
+        );
+        Ok(())
+    }
+}
+impl Read for Ranges<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.pos < self.base || self.pos >= self.base + self.cache.len() as u64 {
+            let index = self.map.partition_point(|b| b.start <= self.pos);
+            let block = self
+                .map
+                .get(index.wrapping_sub(1))
+                .filter(|b| self.pos < b.start + u64::from(b.frame.raw))
+                .ok_or_else(|| io::Error::other("Invalid QFold offset"))?;
+            self.file.seek(SeekFrom::Start(block.physical))?;
+            self.cache = qf::decode_frame(&mut self.file, &block.frame)?;
+            self.base = block.start;
+        }
+        let off = (self.pos - self.base) as usize;
+        let n = out.len().min(self.cache.len() - off);
+        out[..n].copy_from_slice(&self.cache[off..off + n]);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}

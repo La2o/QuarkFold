@@ -22,23 +22,23 @@
 </p>
 <p align="center">
   <img src="assets/compare-preview.png" width="920" alt="QuarkFold desktop comparing archive sizes and times, with choices to save the smallest result or a ZIP"><br>
-  <sub>QuarkFold 0.1.1 preview · Brotli made the smallest archive here. Choosing ZIP adds 172.3 KiB.</sub>
+  <sub>Four synthetic project snapshots · QFold v5 saved 71.1% and produced 10.7 MiB. The next smallest was 36.1 MiB. <a href="BENCHMARKS.md#project-versions">Reproduce this comparison</a>.</sub>
 </p>
 
 ## Downloads
 
-| Platform | [Release 0.1.0](https://github.com/La2o/QuarkFold/releases/tag/v0.1.0) | Getting started |
+| Platform | [Release 0.2.0](https://github.com/La2o/QuarkFold/releases/tag/v0.2.0) | Getting started |
 |---|---|---|
-| **Windows** · x64 | [Installer](https://github.com/La2o/QuarkFold/releases/download/v0.1.0/QuarkFold-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/La2o/QuarkFold/releases/download/v0.1.0/QuarkFold-Windows-x64.zip) | Install for your account or unpack the ZIP and run `quarkfold-desktop.exe`. |
-| **macOS** · Apple silicon | [Download for arm64](https://github.com/La2o/QuarkFold/releases/download/v0.1.0/QuarkFold-macOS-arm64.tar.gz) | Extract and run `./quarkfold-desktop`. This build ships as an executable. |
-| **Linux** · x64 | [Download for x64](https://github.com/La2o/QuarkFold/releases/download/v0.1.0/QuarkFold-Linux-x64.tar.gz) | Extract and run `./quarkfold-desktop`. |
+| **Windows** · x64 | [Installer](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64.zip) | Install for your account or unpack the ZIP and run `quarkfold-desktop.exe`. |
+| **macOS** · Apple silicon | [Download for arm64](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-macOS-arm64.tar.gz) | Extract and run `./quarkfold-desktop`. This build ships as an executable. |
+| **Linux** · x64 | [Download for x64](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Linux-x64.tar.gz) | Extract and run `./quarkfold-desktop`. |
 
 Every package includes the [CLI](#command-line). No external archiver is required. These early builds are unsigned. Use trusted archives and keep your original files.
 
-[SHA-256 checksums](https://github.com/La2o/QuarkFold/releases/download/v0.1.0/SHA256SUMS.txt) · [Third-party notices](https://github.com/La2o/QuarkFold/releases/download/v0.1.0/THIRD-PARTY-NOTICES.txt) · [All releases](https://github.com/La2o/QuarkFold/releases)
+[SHA-256 checksums](https://github.com/La2o/QuarkFold/releases/latest/download/SHA256SUMS.txt) · [Third-party notices](https://github.com/La2o/QuarkFold/releases/latest/download/THIRD-PARTY-NOTICES.txt) · [All releases](https://github.com/La2o/QuarkFold/releases)
 
 > [!NOTE]
-> **0.1.1 preview** adds [solid 7Z](#solid-7z), [Split / Join](#split-and-join-files), a ten-format comparison, [password protection](#password-protection), [matching sections](#find-matching-sections), an updated interface and a quiet [update check](#check-for-updates). For these features, [build from source](#development) or open a [successful main build](https://github.com/La2o/QuarkFold/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess) and download the artifact for your platform. GitHub may require sign-in.
+> **New in 0.2.0** · [Indexed QFold v5](#indexed-qfold-v5), [recovery records](#recovery-records), [solid 7Z](#solid-7z), [Split / Join](#split-and-join-files), ten-format comparisons, [password protection](#password-protection), [matching sections](#find-matching-sections) and a quiet [update check](#check-for-updates).
 
 ## Try it
 
@@ -60,15 +60,15 @@ QuarkFold creates and tests ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and QFold 
 
 Keep the inputs unchanged during the run. Allow temporary space for up to two archives. Closing the results discards the temporary copies.
 
-In **0.1.1 preview**, check **Include 7Z, XZ and Bzip2** to compare ten formats. This can take considerably longer. Set a part size in the results to see how many pieces the smallest archive and ZIP would need. Save your choice, then use **Split / Join** with the same limit.
+Check **Include 7Z, XZ and Bzip2** to compare ten formats. Select **Use indexed QFold v5** to include its automatic matching in place of v2. The extra trials can take considerably longer. Set a part size in the results to see how many pieces the smallest archive and ZIP would need. Save your choice, then use **File tools → Split / Join** with the same limit.
 
 ### Solid 7Z
 
-Choose **Add → .7z → Small size** in the preview. Files can share an LZMA2 history, which helps when they have similar contents. A group contains up to 32 MiB or 256 entries, whichever comes first. Larger files stream alone. Reading a single file can require decoding earlier files in its group. **Balanced** and **Fast** compress files individually. All three presets support passwords.
+Choose **Add → .7z → Small size**. Files can share an LZMA2 history, which helps when they have similar contents. A group contains up to 32 MiB or 256 entries, whichever comes first. Larger files stream alone. Reading a single file can require decoding earlier files in its group. **Balanced** and **Fast** compress files individually. All three presets support passwords.
 
 ### Split and join files
 
-In the preview, select one file, click **Split / Join**, choose a maximum part size in MiB and save to a new folder. Send the numbered parts and `SHA256SUMS` together. To restore, click **Split / Join → Choose parts folder** and save under a new name. The app verifies each part and the full file before publishing the result.
+Select one file, click **File tools → Split / Join**, choose a maximum part size in MiB and save to a new folder. Send the numbered parts and `SHA256SUMS` together. To restore, click **File tools → Split / Join → Choose parts folder** and save under a new name. The app verifies each part and the full file before publishing the result.
 
 ```sh
 quarkfold bench photos --extended --preset small
@@ -88,7 +88,7 @@ Run setup again to change the menu option. To uninstall, use **Settings → Apps
 
 ### Check for updates
 
-The 0.1.1 desktop preview checks GitHub once at startup. When a newer stable release exists, **Update to v…** appears in the status bar. The link opens the release page. Downloads and installation are manual. Click **Check for updates** to check again.
+The desktop app checks GitHub once at startup. When a newer stable release exists, **Update to v…** appears in the status bar. The link opens the release page. Downloads and installation are manual. Click **Check for updates** to check again.
 
 The request includes the app version. Filenames and archive contents stay on your device. The CLI works offline.
 
@@ -127,7 +127,7 @@ Sampling skips archive headers and can miss unusual files. Choose an explicit ex
 
 ## Password protection
 
-In the **0.1.1 preview**, select a supported format, check **Protect with password**, choose a destination and enter the password twice. When an archive needs a password to open, test or extract, the app prompts for it.
+Select a supported format, check **Protect with password**, choose a destination and enter the password twice. When an archive needs a password to open, test or extract, the app prompts for it.
 
 | Format | Protection | Can someone see the filenames without the password? |
 |---|---|---|
@@ -135,7 +135,7 @@ In the **0.1.1 preview**, select a supported format, check **Protect with passwo
 | `.7z` | AES-256 for contents and the archive header | No |
 | `.qfold` | [Binary age encryption](https://age-encryption.org/v1) with scrypt around the entire QFold stream | No |
 
-Encrypted `.qfold` archives require the **0.1.1 preview**, including those that use whole-file or partial references. Encryption keeps the inner v2, v3 or v4 format intact.
+Encrypted `.qfold` archives require **0.2.0**, including those that use whole-file or partial references. Encryption keeps the inner v2, v3 or v4 format intact. Indexed v5 archives do not currently support encryption.
 
 ```sh
 quarkfold create private.7z documents --password
@@ -152,9 +152,9 @@ QuarkFold writes 11 formats and can also read a subset of RAR 4 and 5 archives.
 
 | Extension | Method | Operations |
 |---|---|---|
-| .qfold | QuarkFold v2 / v3 / v4 (experimental) | Create, list, test, extract |
+| .qfold | QuarkFold v2 / v3 / v4 / v5 (experimental) | Create, list, test, extract |
 | .zip | Deflate or Store, chosen per file | Create, list, test, extract |
-| .7z | LZMA2, optional solid groups in preview | Create, list, test, extract |
+| .7z | LZMA2, optional solid groups | Create, list, test, extract |
 | .tar.zst | Zstandard | Create, list, test, extract |
 | .tar.lz4 | LZ4 | Create, list, test, extract |
 | .tar.gz | Gzip | Create, list, test, extract |
@@ -165,7 +165,7 @@ QuarkFold writes 11 formats and can also read a subset of RAR 4 and 5 archives.
 | .tar | Uncompressed | Create, list, test, extract |
 | .rar | A subset of RAR 4 and 5 via [rar-reader](https://crates.io/crates/rar-reader) | List, test, extract |
 
-Detection uses the extension. TAR archives also accept `.tgz`, `.txz` and `.tbz2`. Fast, Balanced and Small apply to QFold, ZIP, Zstandard, Gzip, Brotli, Bzip2, XZ and, in the preview, 7Z.
+Detection uses the extension. TAR archives also accept `.tgz`, `.txz` and `.tbz2`. Fast, Balanced and Small apply to QFold, ZIP, Zstandard, Gzip, Brotli, Bzip2, XZ and 7Z.
 
 ## Experimental QuarkFold archives
 
@@ -173,12 +173,39 @@ Choose **Add → .qfold** to try QFold. It compresses independent blocks in para
 
 | Archive version | When QuarkFold uses it | Reader |
 |---|---|---|
-| v1 | Early archives, including `.qf` files with a recognized header | 0.1.0 or preview |
-| v2 | Default for new archives and **Compare formats** | 0.1.0 or preview |
-| v3 | At least one whole-file reference, no partial references | 0.1.0 or preview |
-| v4 | At least one reference to a matching section | 0.1.1 preview |
+| v1 | Early archives, including `.qf` files with a recognized header | 0.1.0 or later |
+| v2 | Default for new archives and **Compare formats** | 0.1.0 or later |
+| v3 | At least one whole-file reference, no partial references | 0.1.0 or later |
+| v4 | At least one reference to a matching section | 0.2.0 |
+| v5 | Explicit **Indexed archive (v5)** or `--indexed` | 0.2.0 |
 
 These reader versions apply to unencrypted archives. [Read the format specification and version history](QFOLD.md#format-history-and-compatibility).
+
+### Indexed QFold v5
+
+Choose **Add → .qfold → Indexed archive (v5)**. The writer matches small duplicates as it reads them, checks larger files for shared sections and stores a compressed directory. This helps when several versions of a project share data. On unrelated files, the extra scan and index may cost more than they save.
+
+Open a v5 archive, select entries and click **Extract selected**. Selecting a folder includes its descendants. Press Escape outside the search field to clear the selection and use **Extract all**. Listing checks the directory. Selected extraction checks the blocks it needs. Use **Test** for a full integrity check. V5 is opt-in and unencrypted.
+
+```sh
+quarkfold create backup.qfold projects --indexed
+quarkfold list backup.qfold
+quarkfold extract backup.qfold restored --select projects/notes.txt --select projects/photos
+quarkfold test backup.qfold
+quarkfold bench projects --extended --indexed
+```
+
+### Recovery records
+
+Select a healthy archive and choose **File tools → Recovery → Create recovery records**. Keep the separate `.qfr` file private and on a different device. To repair, choose **Repair a copy** and supply the damaged file, matching records and a new output path.
+
+```sh
+quarkfold recovery backup.qfold backup.qfold.qfr
+quarkfold repair damaged.qfold backup.qfold.qfr repaired.qfold
+quarkfold test repaired.qfold
+```
+
+Recovery supports one damaged 1 MiB chunk in each aligned 64 MiB region. It cannot reconstruct two missing chunks in one region. Large archives need about 1.57% extra storage. Records can reveal stored bytes, particularly in a short final region. They cannot authenticate an untrusted source. Keep independent backups.
 
 ### Store duplicate files once
 
@@ -190,7 +217,7 @@ quarkfold create projects.qfold project-one project-two --deduplicate
 
 ### Find matching sections
 
-In the **0.1.1 preview**, enable **Store duplicate files once → Find matching sections** for edited versions of large files. QFold can reuse bytes even when insertions have shifted them. The extra scan costs time and memory. If no partial matches are used, the writer falls back to v3 or v2.
+Enable **Store duplicate files once → Find matching sections** for edited versions of large files. QFold can reuse bytes even when insertions have shifted them. The extra scan costs time and memory. If no partial matches are used, the writer falls back to v3 or v2.
 
 ```sh
 quarkfold create revisions.qfold project-one project-two --deep-deduplicate

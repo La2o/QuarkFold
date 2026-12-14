@@ -1,4 +1,5 @@
 use super::{BLOCK, DELTA16, END, MAGIC, RAW, ROWS, SHUFFLE, ZSTD, delta, rows, shuffle};
+use crate::indexed::Frame;
 use std::{
     collections::VecDeque,
     io::{self, Write},
@@ -230,7 +231,7 @@ pub(crate) fn encode(
     bytes: u64,
     version: u8,
     fill: impl FnOnce(&mut dyn Write) -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<Frame>> {
     let plan = Plan::new(level, threads, bytes);
     let workers = plan.workers;
     let pool = if workers > 1 {
@@ -243,6 +244,7 @@ pub(crate) fn encode(
         None
     };
     out.write_all(match version {
+        5 => super::V5,
         4 => super::V4,
         3 => super::V3,
         _ => MAGIC,
@@ -254,12 +256,13 @@ pub(crate) fn encode(
         limit: workers * 2,
         pending: VecDeque::new(),
         current: None,
+        frames: (version == 5).then(Vec::new),
         checksum: crc32fast::Hasher::new(),
     };
     fill(&mut writer)?;
     writer.flush()?;
     finish(writer.out, writer.checksum)?;
-    Ok(())
+    Ok(writer.frames.unwrap_or_default())
 }
 
 struct Encoder<'a> {
@@ -269,6 +272,7 @@ struct Encoder<'a> {
     limit: usize,
     pending: VecDeque<Receiver<io::Result<Slot>>>,
     current: Option<Slot>,
+    frames: Option<Vec<Frame>>,
     checksum: crc32fast::Hasher,
 }
 
@@ -288,7 +292,7 @@ impl Encoder<'_> {
             self.pending.push_back(rx);
         } else {
             let mut done = slot.compress()?;
-            done.emit(self.out, &mut self.checksum)?;
+            self.emit(&mut done)?;
             self.current = Some(done);
         }
         Ok(())
@@ -302,8 +306,23 @@ impl Encoder<'_> {
         let mut done = rx
             .recv()
             .map_err(|_| io::Error::other("QF worker stopped"))??;
-        done.emit(self.out, &mut self.checksum)?;
+        self.emit(&mut done)?;
         Ok(done)
+    }
+
+    fn emit(&mut self, slot: &mut Slot) -> io::Result<()> {
+        if let Some(frames) = &mut self.frames {
+            frames.push(Frame {
+                raw: slot.raw.len() as u32,
+                packed: if slot.kind == RAW {
+                    slot.raw.len()
+                } else {
+                    slot.packed.len()
+                } as u32,
+                crc: slot.crc.clone().finalize(),
+            });
+        }
+        slot.emit(self.out, &mut self.checksum)
     }
 }
 

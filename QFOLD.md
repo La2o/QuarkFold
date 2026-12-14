@@ -1,10 +1,10 @@
-# QuarkFold v1 through v4 experimental file format
+# QuarkFold v1 through v5 experimental file format
 
-The `.qfold` extension identifies a QuarkFold archive. The uncompressed payload is one TAR stream. All fixed-width integers are little-endian and unsigned. The decoder rejects unknown versions. This is an experimental format and future revisions may differ.
+The `.qfold` extension identifies a QuarkFold archive. Versions 1–4 carry one TAR stream. Version 5 uses a compact indexed payload. All fixed-width integers are little-endian and unsigned. The decoder rejects unknown versions. This is an experimental format and future revisions may differ.
 
 ## Format history and compatibility
 
-The version inside a `.qfold` file is separate from the app version. QuarkFold 0.1.0 reads v1 through v3. The 0.1.1 preview reads all four. Opening an existing archive leaves it unchanged.
+The version inside a `.qfold` file is separate from the app version. QuarkFold 0.1.0 reads v1 through v3. QuarkFold 0.2.0 reads all five. Opening an existing archive leaves it unchanged.
 
 | Format | What changed | When the current app writes it |
 |---|---|---|
@@ -12,20 +12,38 @@ The version inside a `.qfold` file is separate from the app version. QuarkFold 0
 | [v2](https://github.com/La2o/QuarkFold/tree/f6b5d24) | Up to 2 MiB per block, parallel compression and reversible binary filters. | Default |
 | [v3](#optional-v3-duplicate-records) | Store identical whole files once and restore each copy independently. | Whole-file matches used, no partial matches |
 | [v4](#optional-v4-partial-references) | Reuse unchanged sections even when edits move them within a file. | At least one partial match used |
+| [v5](#indexed-v5) | Compact payload, direct block access, automatic matching | Explicit indexed mode |
 
 For example, a synthetic 27,208,616-byte folder produced archives of 21,778,809 bytes (v1), 17,706,228 (v2), 9,213,364 (v3) and 5,130,163 (v4). The preview extracted all four and matched the file paths and SHA-256 hashes. This input deliberately combines repeated ZIPs, partially edited files and structured rows. Unrelated files may see no improvement.
 
 For this illustration, the `revisions` folder contained the `duplicate_zips`, `shifted` and `telemetry` directories from the [extended script](scripts/extended_benchmark.py), with timestamps fixed at Unix time 1577836800. The four Windows writers were `6bd4e9d`, `3f21ef4`, `4dd8c20` with `--deduplicate` and `333f67f` with `--deep-deduplicate`, respectively. Each used Balanced with an eight-worker limit. The [broader measurements](BENCHMARKS.md) separate these workloads.
 
-## Password protection in the 0.1.1 preview
+## Password protection in 0.2.0
 
-A protected `.qfold` file is a binary [age v1](https://age-encryption.org/v1) envelope. Its plaintext is a complete, ordinary QFold stream. The envelope begins with `age-encryption.org/v1` followed by a newline. The QFold signature described below appears inside the encrypted data. This keeps the archive version, names, metadata, duplicate records and file contents together under authenticated encryption. The outer filename and approximate archive size remain visible.
+Indexed v5 does not support passwords. A protected v2, v3 or v4 `.qfold` file is a binary [age v1](https://age-encryption.org/v1) envelope. Its plaintext is a complete, ordinary QFold stream. The envelope begins with `age-encryption.org/v1` followed by a newline. The QFold signature described below appears inside the encrypted data. This keeps the archive version, names, metadata, duplicate records and file contents together under authenticated encryption. The outer filename and approximate archive size remain visible.
 
 The writer uses one scrypt recipient with a work factor of 17 (N = 131,072, r = 8, p = 1). It streams compressed blocks directly to the [age encoder](https://docs.rs/age/0.13.0/age/struct.Encryptor.html). The reader accepts a binary scrypt envelope with at most a 4 KiB header including the nonce and caps the work factor at 17. It checks the authenticated stream through the final chunk before committing an extraction. A missing or incorrect password, damaged stream or failed checksum leaves the requested destination unpublished.
 
 The 0.1.0 reader cannot open encrypted files directly, even when their inner format is v2 or v3. Unencrypted files are unchanged. Keep the password separately. There is no recovery key.
 
-## Framing
+## Indexed v5
+
+V5 uses signature `51 46 41 52 0d 0a 1a 05`, the v2 block layout and end marker, then a Zstandard-compressed directory and a fixed 56-byte trailer. The trailer is the compressed and raw directory lengths (two u64), SHA-256 of the compressed directory (32 bytes) and `51 46 35 49 44 58 0d 0a`. Each directory length is limited to 128 MiB. The directory holds the sole copy of file metadata.
+
+The directory starts with an entry count (u32). Each record is a kind byte, logical size (u64), Unix timestamp in seconds (signed i64), auxiliary value (u64), UTF-8 name length (u16) and the name bytes. Offsets follow from cumulative physical lengths. The payload concatenates these records' data without TAR headers or alignment.
+
+| Kind | Auxiliary value | Physical payload |
+|---|---|---|
+| 0 | Zero | Original bytes |
+| 1 | Zero | Directory, zero logical and physical bytes |
+| 2 | Index of an earlier ordinary file of equal positive size | None |
+| 3 | Encoded length of the recipe | V4 partial recipe including logical size |
+
+The directory ends with the block count (u32, at most 1,048,576) and one triple per block (raw length, compressed length, CRC-32, all u32). Start at byte 8 and advance by 13 plus each compressed length. The total raw length must equal the sum of the physical payload lengths. A full test compares block headers with this table and checks all CRCs including the stream footer. Listing validates the directory without reading every payload block. Selected extraction checks only the blocks needed for the selected entries and their referenced ranges. Each reference must resolve directly to an earlier regular file. The index is unencrypted and its checksum does not authenticate the sender.
+
+The writer runs the v4 matching pass on files at least 64 KiB long. A bounded batch of smaller files is read once and matched by size and SHA-256 before emission. A v5 archive stays v5 even without duplicates.
+
+## Framing for v1 through v4
 
 | Part | Layout |
 |---|---|

@@ -1,6 +1,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod drives;
 mod icons;
+#[cfg(test)]
+mod indexed_tests;
 mod launch;
 mod tasks;
 mod theme;
@@ -76,9 +78,12 @@ struct App {
     drives: Vec<PathBuf>,
     folder: PathBuf,
     archive: Option<PathBuf>,
+    archive_indexed: bool,
     rows: Vec<Entry>,
     selected: BTreeSet<usize>,
     search: String,
+    cached_query: Option<String>,
+    visible_rows: Vec<usize>,
     recent: Vec<PathBuf>,
     message: String,
     error: Option<String>,
@@ -86,6 +91,7 @@ struct App {
     pending: Vec<PathBuf>,
     extract_prompt: Option<PathBuf>,
     format: Option<Format>,
+    indexed: bool,
     deduplicate: bool,
     deep_deduplicate: bool,
     protect: bool,
@@ -94,7 +100,9 @@ struct App {
     preset: Preset,
     benchmark_inputs: Vec<PathBuf>,
     extended: bool,
+    benchmark_indexed: bool,
     parts_dialog: bool,
+    recovery_tab: bool,
     part_mib: u64,
     results: Vec<Measurement>,
     winner: Option<std::sync::Arc<quarkfold_engine::VerifiedArchives>>,
@@ -125,9 +133,12 @@ impl App {
             drives: drives::roots(),
             folder: home(),
             archive: None,
+            archive_indexed: false,
             rows: vec![],
             selected: BTreeSet::new(),
             search: String::new(),
+            cached_query: None,
+            visible_rows: Vec::new(),
             recent: vec![],
             message: "Ready".into(),
             error: None,
@@ -135,6 +146,7 @@ impl App {
             pending: vec![],
             extract_prompt: None,
             format: Some(Format::Zip),
+            indexed: false,
             deduplicate: false,
             deep_deduplicate: false,
             protect: false,
@@ -143,7 +155,9 @@ impl App {
             preset: Preset::Balanced,
             benchmark_inputs: vec![],
             extended: false,
+            benchmark_indexed: false,
             parts_dialog: false,
+            recovery_tab: false,
             part_mib: 100,
             results: vec![],
             destination: None,
@@ -158,6 +172,8 @@ impl App {
     fn reset(&mut self) {
         self.selected.clear();
         self.search.clear();
+        self.cached_query = None;
+        self.visible_rows.clear();
         self.anchor = None;
         self.destination = None;
     }
@@ -185,6 +201,7 @@ impl App {
         self.reset();
         self.folder = dir;
         self.archive = None;
+        self.archive_indexed = false;
         self.rows = rows;
         self.message = "Ready".into();
     }
@@ -198,9 +215,11 @@ impl App {
         job.track_items();
         job.options.preset = self.preset;
         job.options.extended_benchmark = self.extended && matches!(task, Task::Bench(_));
-        job.options.deduplicate = self.deduplicate
-            && self.format == Some(Format::Qf)
+        let creating_qfold = self.format == Some(Format::Qf)
             && matches!(task, Task::Create(_, path) if Format::detect(path).ok() == Some(Format::Qf));
+        job.options.indexed = (self.indexed && creating_qfold)
+            || (self.benchmark_indexed && matches!(task, Task::Bench(_)));
+        job.options.deduplicate = self.deduplicate && !self.indexed && creating_qfold;
         job.options.deep_deduplicate = job.options.deduplicate && self.deep_deduplicate;
         job
     }
@@ -211,6 +230,11 @@ impl App {
         let job = self.job_for(&task);
         self.destination = None;
         if self.protect {
+            if job.options.indexed {
+                self.error =
+                    Some("Turn off indexed mode to protect this archive with a password.".into());
+                return;
+            }
             if !matches!(&task, Task::Create(_, path)
                 if self.format.is_some_and(|f| f.supports_password() && Format::detect(path).ok() == Some(f)))
             {
@@ -249,21 +273,23 @@ impl App {
                 self.message = "Stopped".into();
                 self.error = Some(format!("{e:#}"));
             }
-            Ok(Done::Open(p, rows)) => {
+            Ok(Done::Open(p, rows, indexed)) => {
                 self.reset();
                 self.remember(&p);
                 self.rows = rows;
                 self.archive = Some(p);
-                self.message = "Viewing archive".into();
+                self.archive_indexed = indexed;
+                self.message = if indexed {
+                    "Indexed archive   ·   Select items to extract".into()
+                } else {
+                    "Viewing archive".into()
+                };
             }
             Ok(Done::Created(p, s)) => {
                 self.results.clear();
                 self.winner = None;
                 self.remember(&p);
-                self.browse(p.parent().unwrap().to_owned());
-                if let Some(i) = self.rows.iter().position(|e| e.name == filename(&p)) {
-                    self.selected.insert(i);
-                }
+                self.reveal(&p);
                 self.message = format!(
                     "Created {}   ·   {} to {} in {duration}",
                     filename(&p),
@@ -276,15 +302,27 @@ impl App {
                 self.destination = Some(p);
             }
             Ok(Done::Parts(path, count, joined)) => {
-                self.browse(path.parent().unwrap_or(&self.folder).to_owned());
-                if let Some(i) = self.rows.iter().position(|e| e.name == filename(&path)) {
-                    self.selected.insert(i);
-                }
+                self.reveal(&path);
                 self.message = if joined {
                     format!("Verified and joined {count} parts in {duration}")
                 } else {
                     format!("Saved {count} parts and SHA256SUMS in {duration}")
                 };
+            }
+            Ok(Done::Recovery(path)) => {
+                self.reveal(&path);
+                self.message = format!(
+                    "Saved recovery records to {} in {duration}",
+                    filename(&path)
+                );
+            }
+            Ok(Done::Repaired(path, count)) => {
+                self.reveal(&path);
+                let unit = if count == 1 { "chunk" } else { "chunks" };
+                self.message = format!(
+                    "Saved {}   ·   Repaired {count} {unit} in {duration}",
+                    filename(&path)
+                );
             }
             Ok(Done::Tested(s)) => {
                 self.message = format!("Test passed   ·   {} entries   ·   {duration}", s.count)
@@ -294,6 +332,13 @@ impl App {
                 self.results = results;
                 self.message = "Benchmark complete".into();
             }
+        }
+    }
+    fn reveal(&mut self, path: &Path) {
+        self.browse(path.parent().unwrap_or(&self.folder).to_owned());
+        let name = filename(path);
+        if let Some(i) = self.rows.iter().position(|e| e.name == name) {
+            self.selected.insert(i);
         }
     }
     fn inputs(&self) -> Vec<PathBuf> {
@@ -306,13 +351,16 @@ impl App {
             .collect()
     }
     fn active(&self) -> Option<PathBuf> {
+        self.tool_input()
+            .filter(|path| Format::detect(path).is_ok())
+    }
+    fn tool_input(&self) -> Option<PathBuf> {
         self.archive.clone().or_else(|| {
             if self.selected.len() != 1 {
                 return None;
             }
             let row = &self.rows[*self.selected.first()?];
-            let path = self.folder.join(&row.name);
-            (!row.dir && Format::detect(&path).is_ok()).then_some(path)
+            (!row.dir).then(|| self.folder.join(&row.name))
         })
     }
     fn up(&mut self) {
@@ -331,16 +379,36 @@ impl App {
             self.start(ctx, Task::Open(p));
         }
     }
+    fn extracting_selection(&self) -> bool {
+        self.archive_indexed && self.archive.is_some() && !self.selected.is_empty()
+    }
+    fn extract_task(&self, archive: PathBuf, output: PathBuf) -> Task {
+        if self.extracting_selection() && self.archive.as_ref() == Some(&archive) {
+            let names = self
+                .selected
+                .iter()
+                .map(|&i| self.rows[i].name.clone())
+                .collect();
+            Task::ExtractSelected(archive, output, names)
+        } else {
+            Task::Extract(archive, output)
+        }
+    }
     fn extract_dialog(&mut self, ctx: &Context, p: PathBuf) {
         let Ok(f) = Format::detect(&p) else { return };
         let name = filename(&p);
+        let title = if self.extracting_selection() && self.archive.as_ref() == Some(&p) {
+            "Extract selected items into a new folder"
+        } else {
+            "Extract into a new folder"
+        };
         if let Some(out) = FileDialog::new()
             .set_directory(p.parent().unwrap_or(&self.folder))
-            .set_title("Extract into a new folder")
+            .set_title(title)
             .set_file_name(extraction_name(&name, f))
             .save_file()
         {
-            self.start(ctx, Task::Extract(p, out));
+            self.start(ctx, self.extract_task(p, out));
         }
     }
     fn add(&mut self) {
@@ -393,6 +461,13 @@ impl eframe::App for App {
             }
             if ctx.input(|i| i.key_pressed(Key::Backspace)) && !ctx.wants_keyboard_input() {
                 self.up();
+            }
+            if self.extracting_selection()
+                && !ctx.wants_keyboard_input()
+                && ctx.input(|i| i.key_pressed(Key::Escape))
+            {
+                self.selected.clear();
+                self.anchor = None;
             }
         }
         self.panels(ctx);
