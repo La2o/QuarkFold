@@ -49,6 +49,12 @@ assert legacy[:].tobytes() == pixels.tobytes()
 
 The presets are `fast`, `balanced` (default) and `small`. They control search effort. Measure them on your data because more search can also produce a larger chunk. Decoded chunks are capped at 256 MiB each. Multiple concurrent operations and temporary buffers can use several times the size of one chunk. Start with chunks around 512 KiB to 2 MiB.
 
+### How much RAM does it need?
+
+On the [Sentinel-2B memory test](SENTINEL.md#peak-memory), reading one 512 × 512 tile peaked at about 52 MiB including Python as the store grew from 8 to 512 MiB. Request only the region you need. Reading the whole array into NumPy allocates the full result.
+
+For floating-point data, see the [BitRound comparison](SENTINEL.md#bitround-on-float32) for compressed sizes and pixel errors at different precision settings.
+
 ## Chunk layout
 
 The Zarr metadata stores `{"name":"quarkfold.qfzc","configuration":{"preset":"fast"}}` for the format 3 example. Format 2 stores `{"id":"quarkfold.qfzc","preset":"fast"}`. The encoded bytes support both layouts below. All multi-byte integers are little-endian.
