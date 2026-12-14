@@ -33,6 +33,8 @@ impl Scan<'_> {
             self.visit(&entry.name, entry.size, entry.dir, Some(time), |to| {
                 match r.kind {
                     Kind::Directory => {}
+                    #[cfg(feature = "hybrid-lab")]
+                    Kind::File if dir.hybrid => data.copy_entry(entry.size, to)?,
                     Kind::File => {
                         io::copy(&mut (&mut data).take(entry.size), to)?;
                     }

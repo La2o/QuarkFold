@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 import hybrid_formats
 import hybrid_report
+import v6_report
 from pathlib import Path
 import shutil
 import tempfile
@@ -45,6 +46,24 @@ class ArchiveTests(unittest.TestCase):
                 verify(src, dest, False)
             (src / "a").rename(src / "c")
             self.assertNotEqual(digest, identity(src))
+
+    def test_v6_tuning(self):
+        folder = Path(__file__).resolve().parents[1] / "benchmarks/v6-tuning"
+        self.assertEqual("\n".join(v6_report.report(folder)).strip(),
+                         (folder / "TABLES.md").read_text(encoding="utf-8").strip())
+        for name, count, methods, runs in [
+            ("balanced.csv", 8, ["previous", "current"], 6),
+            ("size.csv", 4, ["small", "7z", "rar"], 3),
+        ]:
+            path = folder / name
+            self.assertEqual(len(v6_report.read(path, methods, runs)), count)
+            with tempfile.TemporaryDirectory() as tmp:
+                bad = Path(tmp) / name
+                text = path.read_text(encoding="utf-8")
+                for altered in (text.replace(",yes", ",no", 1), text.rsplit("\n", 2)[0]):
+                    bad.write_text(altered, encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        v6_report.read(bad, methods, runs)
 
     def test_format_winners(self):
         folder = Path(__file__).resolve().parents[1] / "benchmarks/hybrid"

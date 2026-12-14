@@ -10,14 +10,23 @@ const BATCH: usize = 64;
 
 pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, lab: bool) -> Result<()> {
     let total = job.total.load(Relaxed);
-    let (copies, recipes) = sections::indexed_plan(sources, job, lab)?;
+    let dense = lab && job.options.preset == Preset::Small;
+    let (copies, recipes) = sections::indexed_plan(sources, job, lab && !dense)?;
     let mut dir = Builder::new(sources.len())?;
     job.done.store(0, Relaxed);
     job.total.store(total, Relaxed);
     job.phase("Archiving", sources.len());
     let threads = job.options.qfold_workers(false);
     #[cfg(feature = "hybrid-lab")]
-    let threads = if lab
+    let threads = if dense {
+        // The model and the match finder run sequentially in each worker.
+        let budget = if job.options.memory_mib == 0 {
+            256
+        } else {
+            job.options.memory_mib
+        };
+        threads.min((budget.saturating_sub(16) / 72).max(1))
+    } else if lab
         && total >= 96 << 20
         && job.options.memory_mib != 0
         && job.options.preset == Preset::Balanced
@@ -41,7 +50,9 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, lab: boo
     let level = Qf.compression_level(job.options.preset).unwrap() as i32;
     let version = if lab { 6 } else { 5 };
     let frames = qf::encode(out, level, threads, total, version, |stream| {
-        let mut buf = BufWriter::with_capacity(256 << 10, stream);
+        // Align sizable files to independent frames in the Small preset.
+        // A zero-capacity writer forwards every byte before a frame boundary.
+        let mut buf = BufWriter::with_capacity(if dense { 0 } else { 256 << 10 }, stream);
         for (batch_id, batch) in sources.chunks(BATCH).enumerate() {
             job.check()?;
             let start = batch_id * BATCH;
@@ -78,6 +89,9 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, lab: boo
                 job.check()?;
                 job.file_item(i, &s.entry.name, s.entry.size);
                 let size = s.entry.size;
+                if dense && size >= INLINE {
+                    buf.get_mut().submit()?;
+                }
                 let kind = if s.entry.dir {
                     Kind::Directory
                 } else if let Some((hash, bytes)) = data {
@@ -119,6 +133,9 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, lab: boo
                     }
                     Kind::File
                 };
+                if dense && size >= INLINE {
+                    buf.get_mut().submit()?;
+                }
                 let mtime = filetime::FileTime::from_system_time(s.metadata.modified()?)
                     .unix_seconds()
                     .clamp(-11_644_473_600, 253_402_300_799);

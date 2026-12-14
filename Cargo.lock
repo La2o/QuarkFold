@@ -3272,6 +3272,7 @@ dependencies = [
  "lzma-rust2 0.26.1",
  "memchr",
  "ms-cabinet",
+ "ppmd-rust",
  "rar-reader",
  "rayon",
  "sevenz-rust2",

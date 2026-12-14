@@ -42,7 +42,7 @@ impl Block {
         #[cfg(feature = "hybrid-lab")]
         let (kind, limit) = if lab {
             self.retain = kind & super::hybrid::RETAIN != 0;
-            (kind & !super::hybrid::RETAIN, super::hybrid::BRANCH)
+            (kind & !super::hybrid::RETAIN, super::dense::SHUFFLED)
         } else {
             (kind, limit)
         };
@@ -60,6 +60,10 @@ impl Block {
         let limit = if lab { LARGE } else { limit };
         if !(1..=limit).contains(&self.len) || !(1..=self.len).contains(&packed) {
             return Err(invalid());
+        }
+        // A slightly larger payload must not double every recycled allocation.
+        if self.payload.capacity() < packed {
+            self.payload = Vec::with_capacity(packed.next_multiple_of(64 << 10));
         }
         self.payload.resize(packed, 0);
         input.read_exact(&mut self.payload)
@@ -98,6 +102,10 @@ impl Block {
                 } else if self.kind == SHUFFLE {
                     self.bytes = shuffle::inverse(&self.bytes, stride);
                 }
+            }
+            #[cfg(feature = "hybrid-lab")]
+            super::dense::LZMA..=super::dense::SHUFFLED => {
+                super::dense::decode(self.kind, &self.payload, self.len, &mut self.bytes)?;
             }
             #[cfg(feature = "hybrid-lab")]
             super::hybrid::PATCH => {
@@ -146,6 +154,8 @@ pub(crate) struct Decoder<R> {
     legacy: bool,
     #[cfg(feature = "hybrid-lab")]
     history: VecDeque<Vec<u8>>,
+    #[cfg(feature = "hybrid-lab")]
+    dense: bool,
     version: u8,
     pool: Option<rayon::ThreadPool>,
     pending: VecDeque<Receiver<io::Result<Block>>>,
@@ -191,6 +201,17 @@ impl<R: Read> Decoder<R> {
                 "Unrecognized QuarkFold signature or unsupported version",
             ));
         }
+        #[cfg(feature = "hybrid-lab")]
+        let threads = if version == 6 {
+            let largest = frames
+                .as_ref()
+                .and_then(|v| v.iter().map(|f| f.raw).max())
+                .unwrap_or(1);
+            // Limit the decoded working set, including one block handed to the writer.
+            threads.min(((24 << 20) / largest.max(1)).saturating_sub(1).max(1) as usize)
+        } else {
+            threads
+        };
         let pool = if threads > 1 {
             Some(
                 rayon::ThreadPoolBuilder::new()
@@ -207,6 +228,8 @@ impl<R: Read> Decoder<R> {
             legacy: &magic == V1,
             #[cfg(feature = "hybrid-lab")]
             history: VecDeque::new(),
+            #[cfg(feature = "hybrid-lab")]
+            dense: false,
             version,
             pool,
             pending: VecDeque::new(),
@@ -216,6 +239,27 @@ impl<R: Read> Decoder<R> {
             bytes: 0,
             footer: None,
         })
+    }
+
+    /// Write validated slices without bouncing through io::copy's small buffer.
+    /// A frame can contain several entries or end in the middle of a file.
+    #[cfg(feature = "hybrid-lab")]
+    pub(crate) fn copy_entry(&mut self, mut n: u64, output: &mut impl io::Write) -> io::Result<()> {
+        while n > 0 {
+            if self
+                .current
+                .as_ref()
+                .is_none_or(|b| self.pos == b.bytes.len())
+            {
+                self.next()?;
+            }
+            let block = self.current.as_ref().ok_or_else(invalid)?;
+            let len = n.min((block.bytes.len() - self.pos) as u64) as usize;
+            output.write_all(&block.bytes[self.pos..self.pos + len])?;
+            self.pos += len;
+            n -= len as u64;
+        }
+        Ok(())
     }
 
     fn next(&mut self) -> io::Result<()> {
@@ -242,6 +286,8 @@ impl<R: Read> Decoder<R> {
             .pool
             .as_ref()
             .map_or(1, |p| p.current_num_threads() + 1);
+        #[cfg(feature = "hybrid-lab")]
+        let limit = if self.dense { limit.min(3) } else { limit };
         while self.pending.len() < limit && self.footer.is_none() {
             let [kind] = take(&mut self.input)?;
             if kind == END {
@@ -270,12 +316,20 @@ impl<R: Read> Decoder<R> {
             {
                 return Err(invalid());
             }
+            #[cfg(feature = "hybrid-lab")]
+            if block.kind >= super::dense::LZMA {
+                self.dense = true;
+            }
             if let Some(pool) = &self.pool {
                 let (tx, rx) = mpsc::sync_channel(1);
                 pool.spawn_fifo(move || {
                     let _ = tx.send(block.decode());
                 });
                 self.pending.push_back(rx);
+                #[cfg(feature = "hybrid-lab")]
+                if self.dense && self.pending.len() >= 3 {
+                    break;
+                }
             } else {
                 self.current = Some(block.decode()?);
                 break;

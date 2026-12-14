@@ -78,7 +78,8 @@ pub(crate) fn diverse(sample: &[u8]) -> bool {
 impl History {
     pub(super) fn prepare(&mut self, raw: &[u8], level: i32) -> Task {
         // Sparse sampling keeps the CDC search off ordinary text and numeric data.
-        let candidate = raw.len() >= 2 * MIN
+        let candidate = level != 12
+            && raw.len() >= 2 * MIN
             && [1, 3, 5, 7].iter().any(|i| {
                 let p = (raw.len() - 1024) * i / 8;
                 diverse(&raw[p..p + 1024])

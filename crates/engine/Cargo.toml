@@ -5,9 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
-hybrid-lab = ["dep:memchr"]
+hybrid-lab = ["dep:memchr", "dep:ppmd-rust"]
 
 [dependencies]
+ppmd-rust = { version = "1.6", optional = true }
 memchr = { version = "2", optional = true }
 age = { version = "0.13", default-features = false }
 crc32fast = "1.5"

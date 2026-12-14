@@ -312,7 +312,22 @@ quarkfold extract revisions.qfold restored-revisions
 
 ## Archive benchmarks
 
-### QFold v6 compared with v5 and other formats
+### QFold v6 Small and Balanced
+
+[All measurements and memory usage](benchmarks/v6-tuning/TABLES.md) · [Method, settings and raw data](benchmarks/v6-tuning/README.md)
+
+**Small** produced the smallest archive on all four public corpora in this comparison. It combines LZMA and PPMd with QFold's indexing and reversible transforms. It also took longer to extract than both alternatives on all four inputs. These tests used the updated [v6 hybrid build](QFOLD-V6.md#indexed-hybrid), solid 7-Zip 7z at level 9 and solid RAR at level 5.
+
+| Original input | v6 Small bytes | 7-Zip bytes | RAR bytes |
+|---|---:|---:|---:|
+| Canterbury | ✅ 416,848 | 483,668 | 503,739 |
+| Calgary | ✅ 758,125 | 853,151 | 924,612 |
+| Large Corpus | ✅ 2,327,179 | 2,556,415 | 2,788,156 |
+| Silesia | ✅ 46,085,463 | 48,688,206 | 53,119,113 |
+
+**Balanced** took 14–18% less time and used 5–32% less peak memory to extract Silesia, enwik9 and two large Windows libraries than the earlier v6 build. Creation took 8.6% longer on Silesia. Smaller inputs had mixed results. The two presets target different needs. The standard release still creates v5 archives.
+
+### Earlier QFold v6 Balanced compared with v5 and other formats
 
 [Seven settings on two datasets](benchmarks/hybrid/FORMATS.md) · [V5 and v6 on larger files](benchmarks/hybrid/README.md) · [Memory, ranges and raw results](benchmarks/hybrid/TABLES.md)
 

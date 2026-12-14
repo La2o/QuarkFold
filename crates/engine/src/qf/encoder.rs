@@ -59,6 +59,10 @@ impl Slot {
         }
         #[cfg(feature = "hybrid-lab")]
         if let Some(task) = self.hybrid.take() {
+            if self.level == 12 {
+                self.kind = super::dense::encode(raw, &mut self.packed)?;
+                return Ok(self);
+            }
             if let Some(kind) = task.encode(raw, &mut self.encoder, &mut self.packed)? {
                 self.kind = kind;
                 return Ok(self);
@@ -267,7 +271,16 @@ pub(crate) fn encode(
     let plan = Plan::new(level, threads, bytes);
     // Long balanced jobs have enough parallel waves to amortize larger frames.
     #[cfg(feature = "hybrid-lab")]
-    let plan = if version == 6 && bytes >= 96 << 20 && level == 3 {
+    let plan = if version == 6 && level == 12 {
+        Plan {
+            size: if threads == 1 {
+                super::BLOCK
+            } else {
+                super::LARGE
+            },
+            ..plan
+        }
+    } else if version == 6 && bytes >= 96 << 20 && level == 3 {
         Plan {
             size: if bytes >= 256 << 20 {
                 super::LARGE
@@ -303,7 +316,9 @@ pub(crate) fn encode(
         pool,
         // Keep larger frames inside a smaller queue. Leave enough ready
         // work to tolerate uneven frame costs and output stalls.
-        limit: if version == 6 && bytes >= 256 << 20 && level == 3 {
+        limit: if version == 6 && level == 12 {
+            workers + 1
+        } else if version == 6 && bytes >= 96 << 20 && level == 3 {
             workers + workers.div_ceil(2)
         } else {
             workers * 2
@@ -335,7 +350,7 @@ pub(crate) struct Encoder<'a> {
 }
 
 impl Encoder<'_> {
-    fn submit(&mut self) -> io::Result<()> {
+    pub(crate) fn submit(&mut self) -> io::Result<()> {
         let Some(slot) = self.current.take() else {
             return Ok(());
         };
