@@ -2,6 +2,10 @@
 
 <!-- Link a related issue if one exists. For UI changes, include a screenshot with private details removed. -->
 
+## Credits and sources
+
+<!-- Credit other contributors by handle. For third-party code, data or assets, link the source and license and describe any changes. Keep private details out of the PR. Delete this section if it does not apply. -->
+
 ## How did you verify it?
 
 <!-- List commands, platforms, results and checks you skipped. For docs, mention examples or links you checked. -->
