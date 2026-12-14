@@ -6,6 +6,8 @@ import tempfile
 import unittest
 from xml.etree import ElementTree
 
+import settings_report
+import development_report
 import archive_chart
 import archive_report
 from archive_trials import identity, verify
@@ -39,6 +41,29 @@ class ArchiveTests(unittest.TestCase):
                 verify(src, dest, False)
             (src / "a").rename(src / "c")
             self.assertNotEqual(digest, identity(src))
+
+    def test_program_defaults(self):
+        folder = Path(__file__).resolve().parents[1] / "benchmarks/43321a8"
+        self.assertEqual("\n".join(settings_report.report(folder)).strip(),
+                         (folder / "TABLES.md").read_text(encoding="utf-8").strip())
+
+    def test_development_results(self):
+        folder = Path(__file__).resolve().parents[1] / "benchmarks/3b886d9"
+        label = "dev 3b886d9"
+        data = archive_report.read_trials(folder)
+        self.assertEqual("\n".join(archive_report.report(data, label)).strip(),
+                         (folder / "README.md").read_text(encoding="utf-8").strip())
+        self.assertEqual(archive_chart.chart(folder, label),
+                         (folder / "silesia.svg").read_text(encoding="utf-8"))
+        self.assertEqual("\n".join(development_report.tables(folder)).strip(),
+                         (folder / "PAIRED.md").read_text(encoding="utf-8").strip())
+        # The development suite must retain the entire release comparison.
+        reference = archive_report.read_trials(folder.parent / "v0.3.0")
+        self.assertEqual(set(data), set(reference))
+        for name in reference:
+            self.assertEqual(set(data[name]), set(reference[name]))
+            self.assertEqual(data[name][archive_report.QF][0]["input_sha256"],
+                             reference[name][archive_report.QF][0]["input_sha256"])
 
     def test_published_results(self):
         folder = Path(__file__).resolve().parents[1] / "benchmarks/v0.3.0"

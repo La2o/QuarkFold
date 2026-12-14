@@ -1,0 +1,25 @@
+Zarr 3.4.2 | Numcodecs 0.17.1 | NumPy 2.5.5 | quarkfold-zarr 0.1.0.dev1
+Sentinel-2B B04 | 4194304 pixels | 16 chunks of 512 x 512 | uint16 source 8388608 bytes | float32 input 16777216 bytes
+Ratios use raw bytes / stored chunk bytes. Error units are digital numbers.
+Codec                    keepbits  Chunk bytes  u16/stored  f32/stored   Changed  Max abs          RMSE
+QFold fast                    off      5658414      1.4825      2.9650         0        0   0.000000000
+Blosc Zstd 3 shuffle          off      5988902      1.4007      2.8014         0        0   0.000000000
+Blosc Zstd 3 bitshuffle       off      5623624      1.4917      2.9833         0        0   0.000000000
+QFold fast                     23      5658414      1.4825      2.9650         0        0   0.000000000
+Blosc Zstd 3 shuffle           23      5988902      1.4007      2.8014         0        0   0.000000000
+Blosc Zstd 3 bitshuffle        23      5623624      1.4917      2.9833         0        0   0.000000000
+QFold fast                     12      5658414      1.4825      2.9650         0        0   0.000000000
+Blosc Zstd 3 shuffle           12      5988902      1.4007      2.8014         0        0   0.000000000
+Blosc Zstd 3 bitshuffle        12      5623624      1.4917      2.9833         0        0   0.000000000
+QFold fast                     11      5658414      1.4825      2.9650         0        0   0.000000000
+Blosc Zstd 3 shuffle           11      5988902      1.4007      2.8014         0        0   0.000000000
+Blosc Zstd 3 bitshuffle        11      5623624      1.4917      2.9833         0        0   0.000000000
+QFold fast                     10      5655272      1.4833      2.9667        34        8   0.022777156
+Blosc Zstd 3 shuffle           10      5988792      1.4007      2.8014        34        8   0.022777156
+Blosc Zstd 3 bitshuffle        10      5623712      1.4916      2.9833        34        8   0.022777156
+QFold fast                      9      5368184      1.5627      3.1253   1189578        8   1.796737002
+Blosc Zstd 3 shuffle            9      5377230      1.5600      3.1200   1189578        8   1.796737002
+Blosc Zstd 3 bitshuffle         9      5139584      1.6322      3.2643   1189578        8   1.796737002
+QFold fast                      8      6297224      1.3321      2.6642   2685294       24   3.562506057
+Blosc Zstd 3 shuffle            8      4850338      1.7295      3.4590   2685294       24   3.562506057
+Blosc Zstd 3 bitshuffle         8      4577581      1.8325      3.6651   2685294       24   3.562506057

@@ -103,9 +103,9 @@ def render_table(name, cases):
     yield ""
 
 
-def report(data):
+def report(data, label="0.3.0"):
     count = sum(len(cases) for cases in data.values())
-    yield "# Archive trials · QuarkFold 0.3.0"
+    yield f"# Archive trials · QuarkFold {label}"
     yield ""
     yield "[Method and reproduction](../../BENCHMARKS.md) · [Individual files](#individual-files) · [Synthetic inputs](#synthetic-inputs)"
     yield ""
@@ -155,6 +155,7 @@ def report(data):
 
 if __name__ == "__main__":
     directory = Path(sys.argv[1])
+    label = sys.argv[2] if len(sys.argv) > 2 else "0.3.0"
     results = read_trials(directory)
-    (directory / "README.md").write_text("\n".join(report(results)).rstrip() + "\n",
+    (directory / "README.md").write_text("\n".join(report(results, label)).rstrip() + "\n",
                                           encoding="utf-8", newline="\n")

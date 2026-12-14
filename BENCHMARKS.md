@@ -1,5 +1,7 @@
 # QuarkFold 0.3.0 benchmarks
 
+**Development builds** · [Five public corpora and external apps](benchmarks/3b886d9/RESULTS.md) · [Paired v5 and v6 lab trials on Windows, Linux and macOS](benchmarks/3b886d9/PAIRED.md). [Program defaults and Max CPU](benchmarks/43321a8/README.md) use a later build. The tables below cover the published 0.3.0 binary.
+
 [Full tables and raw runs](benchmarks/v0.3.0/README.md) · [Run the tests](#reproduce) · [Synthetic project snapshots](#project-versions) · [Zarr experiments](zarr/SENTINEL.md)
 
 ## What the comparison measures

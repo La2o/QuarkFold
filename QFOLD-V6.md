@@ -1,5 +1,7 @@
 # QFold v6 research lab
 
+[Verified measurements on Windows, Linux and macOS](benchmarks/3b886d9/PAIRED.md#windows-v6-lab) · [Findings](benchmarks/3b886d9/RESULTS.md#v6-lab)
+
 This opt-in Rust example evaluates codec ideas for a future archive format. **Use the current QuarkFold release for backups.** The lab encodes a single byte stream with its own `Q6LAB` signature. The desktop app, ordinary CLI, Zarr plugin and published `.qfold` readers do not use this framing. Expect it to change or disappear. A lab stream has no file index, random access, encryption or recovery records.
 
 ## Run a controlled trial
