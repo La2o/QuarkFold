@@ -755,7 +755,10 @@ impl App {
                     .id_salt("create-options")
                     .max_height((ctx.content_rect().height() - 196.).max(110.))
                     .auto_shrink([false, true])
-                    .show(ui, |ui| self.creation_options(ui, c));
+                    .show(ui, |ui| {
+                        self.creation_options(ui, c);
+                        self.cpu_option(ui, self.format.or(self.recommendation.map(|r| r.format)), c);
+                    });
                 action_row(ui, |ui| {
                     let allowed = !self.protect || self.format.is_some_and(Format::supports_password);
                     if let Some(format) = self.format.or(self.recommendation.map(|r| r.format)) {
@@ -825,7 +828,7 @@ impl App {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Copy results").on_hover_text("Copy numeric results for a spreadsheet, without filenames.").clicked() {
-                            ctx.copy_text(dialogs::comparison_tsv(&self.results, self.benchmark_preset, self.benchmark_indexed, self.thorough, self.memory_mib));
+                            ctx.copy_text(dialogs::comparison_tsv(&self.results, self.benchmark_preset, self.benchmark_indexed, self.thorough, self.memory_mib, if self.max_cpu { self.available_threads } else { self.available_threads.min(8) }));
                         }
                     });
                 });

@@ -19,6 +19,10 @@ struct Args {
     /// Maximum worker count for QuarkFold, ZIP and Zstandard creation
     #[arg(long,global=true,value_parser=clap::value_parser!(u32).range(1..=64))]
     threads: Option<u32>,
+    /// Request all available CPU threads (up to 64) for create and bench.
+    /// Codec, input size and QFold memory limits still apply.
+    #[arg(long, global = true, conflicts_with = "threads")]
+    max_threads: bool,
     /// QFold worker memory target in MiB (64-65536). Total process memory can be higher.
     #[arg(long, global=true, value_parser=clap::value_parser!(u32).range(64..=65536))]
     memory_mib: Option<u32>,
@@ -204,7 +208,13 @@ fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let mut job = Job::default();
     job.options.preset = args.effective_preset()?;
-    if let Some(n) = args.threads {
+    if args.max_threads {
+        ensure!(
+            matches!(&args.action, Action::Create { .. } | Action::Bench { .. }),
+            "--max-threads applies to create and bench."
+        );
+        job.options.threads = engine::Options::max_threads();
+    } else if let Some(n) = args.threads {
         job.options.threads = n as usize;
     }
     job.options.memory_mib = args.memory_mib.unwrap_or_default() as usize;
@@ -420,6 +430,18 @@ fn run(action: Action, job: &Job) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maximum_cpu_is_optional_and_conflicts_with_explicit_counts() {
+        let default = Args::try_parse_from(["qf", "bench", "a"]).unwrap();
+        assert!(!default.max_threads);
+        let max = Args::try_parse_from(["qf", "create", "a.zip", "a", "--max-threads"]).unwrap();
+        assert!(max.max_threads);
+        assert!(
+            Args::try_parse_from(["qf", "bench", "a", "--threads", "2", "--max-threads"]).is_err()
+        );
+        assert!((1..=64).contains(&engine::Options::max_threads()));
+    }
 
     #[test]
     fn format_defaults_respect_explicit_overrides_and_fair_benchmarks() -> anyhow::Result<()> {

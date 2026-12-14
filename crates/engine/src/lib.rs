@@ -268,7 +268,7 @@ impl Default for Options {
             deduplicate: false,
             deep_deduplicate: false,
             preset: Preset::Balanced,
-            threads: std::thread::available_parallelism().map_or(1, |n| n.get().min(8)),
+            threads: Self::max_threads().min(8),
             max_bytes: 256 << 30,
             max_entries: 1_000_000,
         }
@@ -276,6 +276,12 @@ impl Default for Options {
 }
 
 impl Options {
+    /// Maximum requested worker count, respecting process limits and
+    /// the engine's supported range. Codecs can use fewer workers.
+    pub fn max_threads() -> usize {
+        std::thread::available_parallelism().map_or(1, |n| n.get().min(64))
+    }
+
     // Capacity planning only. Codec workspaces and directory metadata vary by input.
     pub(crate) fn qfold_workers(self, decoding: bool) -> usize {
         if self.memory_mib == 0 {

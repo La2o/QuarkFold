@@ -72,6 +72,7 @@ impl App {
                         .on_hover_text("Scan all eligible files for shared sections.");
                 }
             });
+            self.cpu_option(ui, None, c);
             ui.checkbox(&mut self.extended, "Include 7Z, XZ and Bzip2");
             if self.extended {
                 let mode = if self.benchmark_preset == Preset::Small { "solid 7Z" } else { "non-solid 7Z" };

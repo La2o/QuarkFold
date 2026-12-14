@@ -290,10 +290,11 @@ pub(super) fn comparison_tsv(
     indexed: bool,
     thorough: bool,
     memory: usize,
+    threads: usize,
 ) -> String {
     use std::fmt::Write;
     let mut out = String::from(
-        "version\tformat\tpreset\tmatching\tmemory_target_mib\tinput_bytes\tarchive_bytes\tcreate_ms\ttest_ms\n",
+        "version\tformat\tpreset\tmatching\tmemory_target_mib\trequested_threads\tinput_bytes\tarchive_bytes\tcreate_ms\ttest_ms\n",
     );
     for m in results {
         let mode = match m.format {
@@ -309,12 +310,13 @@ pub(super) fn comparison_tsv(
         };
         writeln!(
             &mut out,
-            "{}\t{}\t{:?}\t{}\t{}\t{}\t{}\t{:.4}\t{:.4}",
+            "{}\t{}\t{:?}\t{}\t{}\t{}\t{}\t{}\t{:.4}\t{:.4}",
             env!("CARGO_PKG_VERSION"),
             m.format.ext(),
             preset,
             mode,
             budget,
+            threads,
             m.summary.bytes,
             m.summary.packed,
             m.packing.as_secs_f64() * 1000.,
@@ -426,6 +428,27 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], indexed: bool, 
 }
 
 impl App {
+    pub(super) fn cpu_option(&mut self, ui: &mut Ui, format: Option<Format>, c: Palette) {
+        let hint = match format {
+            Some(Format::Zip) => "Parallel across files. Large entries use one stream.",
+            Some(Format::Qf) => "Block count, preset and memory still limit workers.",
+            Some(Format::Zstd) => "Uses more threads on large inputs.",
+            Some(_) => {
+                ui.small("This encoder uses one CPU thread.");
+                return;
+            }
+            None => "Applies to ZIP, QFold and Zstandard.",
+        };
+        let threads = self.available_threads;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.max_cpu, "Max CPU")
+                .on_hover_text(format!("Request up to {threads} CPU threads instead of {}. Uses more power and memory. Choose Fast for less compression work.", threads.min(8)));
+            ui.label(RichText::new(if threads <= 8 {
+                "Already using the available thread limit."
+            } else { hint }).color(c.muted).size(12.));
+        });
+    }
+
     pub(super) fn creation_options(&mut self, ui: &mut Ui, c: Palette) {
         ui.horizontal(|ui| {
             ui.strong("Archive format");
@@ -646,9 +669,9 @@ fn comparison_export_keeps_numeric_results_and_mode() {
         packing: Duration::from_micros(1750),
         testing: Duration::from_micros(225),
     };
-    let text = comparison_tsv(&[row], Preset::Balanced, true, true, 64);
+    let text = comparison_tsv(&[row], Preset::Balanced, true, true, 64, 16);
     assert_eq!(text.lines().count(), 2);
-    assert!(text.ends_with("\tqfold\tBalanced\tv5 thorough\t64\t1024\t256\t1.7500\t0.2250\n"));
+    assert!(text.ends_with("\tqfold\tBalanced\tv5 thorough\t64\t16\t1024\t256\t1.7500\t0.2250\n"));
 }
 
 #[test]
