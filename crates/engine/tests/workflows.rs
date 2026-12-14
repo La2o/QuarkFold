@@ -207,3 +207,39 @@ fn multithreaded_zstd() -> anyhow::Result<()> {
     assert_eq!(create(&output, &[path], &job)?, test(&output, &job)?);
     Ok(())
 }
+
+#[test]
+fn save_verified_winner_is_a_snapshot() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("data.txt");
+    let original = "test file".repeat(700);
+    fs::write(&input, &original)?;
+    let job = Job::default();
+    let (results, winner) = compare_and_keep(std::slice::from_ref(&input), &job)?;
+    assert_eq!(results.len(), Format::BENCH.len());
+    let smallest = results.iter().min_by_key(|m| m.summary.packed).unwrap();
+    assert_eq!(winner.smallest(), smallest.format);
+    fs::write(&input, "changed after the comparison")?;
+    let dest = dir.path().join(format!("best.{}", winner.smallest().ext()));
+    let cancelled = Job::default();
+    cancelled.cancel();
+    assert!(winner.save(&dest, &cancelled).is_err());
+    assert!(!dest.exists());
+    assert!(winner.save(&dir.path().join("bad.rar"), &job).is_err());
+    assert_eq!(winner.save(&dest, &job)?, smallest.summary);
+    assert!(winner.save(&dest, &job).is_err());
+    let zip = dir.path().join("share.zip");
+    let shared = winner.save(&zip, &job)?;
+    assert_eq!(
+        shared.packed - smallest.summary.packed,
+        winner.zip_extra_bytes()
+    );
+    let share_dir = dir.path().join("shared");
+    extract(&zip, &share_dir, &job)?;
+    assert_eq!(fs::read_to_string(share_dir.join("data.txt"))?, original);
+    drop(winner);
+    let output = dir.path().join("restored");
+    extract(&dest, &output, &job)?;
+    assert_eq!(fs::read_to_string(output.join("data.txt"))?, original);
+    Ok(())
+}

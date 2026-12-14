@@ -1,270 +1,248 @@
 # QuarkFold benchmarks
 
-[Per-file results](#individual-files) · [Test setup](#public-data) · [All formats](#all-writable-formats) · [Earlier measurements](#earlier-measurements)
+[Whole folders](#whole-folders) · [Small files](#small-files-without-process-startup) · [All six tools](#all-writable-formats) · [Reproduce](#public-data) · [Earlier measurements](https://github.com/La2o/QuarkFold/blob/3f21ef4/BENCHMARKS.md)
 
 ## QuarkFold vs Zstandard
 
-**QFold** creates `.qfold` archives. **Zstd** creates `.tar.zst` archives with streaming Zstandard level 3. Both use the same QuarkFold CLI, TAR writer and Balanced preset. QFold also uses Zstandard for ordinary and transformed binary blocks. Its [block sizes and search effort](QFOLD.md#writer-choices) vary with the input.
+Both writers use the Balanced preset in the same Windows x64 release build on a Ryzen 7 9800X3D with up to eight workers. QFold means experimental `.qfold` v2. It can use its own numeric row encoder, Zstandard with or without transforms, or stored blocks. Zstd means streaming `.tar.zst` with checksums. It can use multiple workers for inputs of 8 MiB or more. These results apply to those configurations.
 
 ### Whole folders
 
-Each row measures one archive. **Smaller** gives the reduction in bytes relative to the larger archive. **Faster** gives the reduction in median creation time relative to the slower method. A gap under 1 ms is marked **Close** to avoid overstating small differences. This cutoff is a display convention. Times include process startup and file I/O.
-
 | Input | QFold (bytes) | Zstd (bytes) | Smaller | QFold (ms) | Zstd (ms) | Faster |
 |---|---:|---:|---|---:|---:|---|
-| Silesia | 63,588,768 | 66,217,133 | QFold by 4.0% | 136.64 | 144.71 | QFold by 5.6% |
-| Canterbury | 629,760 | 632,879 | QFold by 0.5% | 16.85 | 20.10 | QFold by 16.2% |
-| Rust source | 35,254 | 38,006 | QFold by 7.2% | 13.71 | 12.39 | Zstd by 9.6% |
+| Silesia | 63,588,768 | 66,217,133 | ![Best](assets/best.svg) QFold by 4.0% | 138.43 | 155.68 | ![Best](assets/best.svg) QFold by 11.1% |
+| Canterbury | 629,760 | 632,879 | ![Best](assets/best.svg) QFold by 0.5% | 14.81 | 16.86 | ![Best](assets/best.svg) QFold by 12.2% |
+| Rust source | 35,254 | 38,006 | ![Best](assets/best.svg) QFold by 7.2% | 10.93 | 10.47 | Close |
+| Extra checks | 67,799,186 | 67,805,631 | ![Best](assets/best.svg) QFold by <0.1% | 44.96 | 54.92 | ![Best](assets/best.svg) QFold by 18.1% |
 
-### What changed since the previous build
+The CLI times include startup and local I/O. The script rotates the order, discards a warm-up and reports median creation time over nine runs. Size comes from the last run. Each percentage gives the reduction from the larger value. **Close** means the medians differ by less than 1 ms. This display threshold is not a significance test.
 
-Short files now usually fit in a single block. This keeps repeated phrases available throughout the file. On Canterbury the count of individual files smaller than Zstd rose from **3 of 11 to 11 of 11**. The largest reduction was 14,761 bytes on `plrabn12.txt`. On `lcet10.txt` the lead over Zstd was only 14 bytes.
+During warm-up, the script tested each archive, extracted it and compared SHA-256 hashes against the source files. All 45 individual files and all four folders also produced byte-identical QFold archives to [the previous build](https://github.com/La2o/QuarkFold/commit/3f21ef4). Silesia creation was slightly slower than the previous 135.71 ms. This update focused on parallel reading and short-file overhead.
 
-When a medium-sized input needs two batches of workers, the second batch uses a faster search. This reduced creation time for `nci` and `samba` by about 18% each. Their archives grew by 4.3% and 1.3% compared with the [previous build](https://github.com/La2o/QuarkFold/commit/4a71586d8956514940eaa38ea7407acce1c51a7b). Both stayed smaller than Zstd.
+### Small files without process startup
 
-| Individual input | Previous bytes | New bytes | Previous time | New time |
-|---|---:|---:|---:|---:|
-| plrabn12.txt | 204,278 | **189,517** | **11.95 ms** | 12.94 ms |
-| lcet10.txt | 149,831 | **141,122** | **12.28 ms** | 12.86 ms |
-| alice29.txt | 57,128 | **53,526** | **11.98 ms** | 13.32 ms |
-| nci | **2,634,400** | 2,748,728 | 28.59 ms | **23.36 ms** |
-| samba | **4,877,657** | 4,943,374 | 35.11 ms | **28.59 ms** |
+The [engine example](crates/engine/examples/small_files.rs) alternates the two writers, verifies the first round by testing and extracting, then measures 31 rounds per file. Times cover one complete creation with file I/O. The badges identify the lower current median, even for tiny differences. The previous column uses the same harness with the engine at `3f21ef4`. The sum of medians summarizes separate jobs.
+
+- Canterbury QFold creation fell from 19.26 to 18.80 ms in total. QFold beat Zstd on 3 of 11 files.
+- Rust source fell from 17.42 to 16.39 ms. QFold beat Zstd on 7 of 17 files.
+- Zstd still led both groups overall. Individual regressions and timing variation remain visible. The 28 files include `kennedy.xls`, which exceeds the 768 KiB single-file optimization limit.
+
+[Current medians and quartiles](benchmarks/engine-current.csv) · [Previous medians and quartiles](benchmarks/engine-previous.csv)
+
+| File | Previous QFold (µs) | QFold (µs) | Zstd (µs) |
+|---|---:|---:|---:|
+| alice29.txt | 2,381.4 | 2,244.6 | ![Best](assets/best.svg) 1,579.9 |
+| asyoulik.txt | 1,945.0 | 1,890.7 | ![Best](assets/best.svg) 1,467.3 |
+| cp.html | 1,435.0 | 1,338.4 | ![Best](assets/best.svg) 979.9 |
+| fields.c | 1,376.0 | 1,103.3 | ![Best](assets/best.svg) 875.5 |
+| grammar.lsp | 782.2 | ![Best](assets/best.svg) 783.8 | 837.2 |
+| kennedy.xls | 2,366.3 | ![Best](assets/best.svg) 2,516.2 | 2,782.5 |
+| lcet10.txt | 2,533.2 | 2,473.9 | ![Best](assets/best.svg) 2,323.5 |
+| plrabn12.txt | 3,094.7 | 3,029.5 | ![Best](assets/best.svg) 2,792.7 |
+| ptt5 | 1,570.5 | 1,563.5 | ![Best](assets/best.svg) 1,533.0 |
+| sum | 954.3 | 983.8 | ![Best](assets/best.svg) 949.2 |
+| xargs.1 | 816.4 | ![Best](assets/best.svg) 868.5 | 886.1 |
+| Sum of medians | 19,255.0 | 18,796.2 | ![Best](assets/best.svg) 17,006.8 |
+
+| File | Previous QFold (µs) | QFold (µs) | Zstd (µs) |
+|---|---:|---:|---:|
+| crates-app-src-drives.rs | 814.8 | ![Best](assets/best.svg) 747.4 | 861.9 |
+| crates-app-src-icons.rs | 1,179.3 | 894.2 | ![Best](assets/best.svg) 889.8 |
+| crates-app-src-main.rs | 1,131.1 | 1,098.6 | ![Best](assets/best.svg) 867.4 |
+| crates-app-src-tasks.rs | 886.7 | ![Best](assets/best.svg) 782.7 | 895.8 |
+| crates-app-src-theme.rs | 873.6 | ![Best](assets/best.svg) 809.7 | 882.9 |
+| crates-app-src-view.rs | 1,719.4 | 1,464.0 | ![Best](assets/best.svg) 943.8 |
+| crates-cli-src-main.rs | 880.2 | ![Best](assets/best.svg) 859.3 | 873.2 |
+| crates-engine-src-lib.rs | 1,015.8 | ![Best](assets/best.svg) 1,103.9 | 1,122.3 |
+| crates-engine-src-pack-auto.rs | 880.1 | 885.4 | ![Best](assets/best.svg) 864.7 |
+| crates-engine-src-pack.rs | 1,255.8 | 1,199.6 | ![Best](assets/best.svg) 922.5 |
+| crates-engine-src-qf-delta.rs | 809.9 | ![Best](assets/best.svg) 752.3 | 851.3 |
+| crates-engine-src-qf-encoder.rs | 980.5 | 970.0 | ![Best](assets/best.svg) 887.9 |
+| crates-engine-src-qf-rows.rs | 1,252.0 | 1,222.2 | ![Best](assets/best.svg) 898.9 |
+| crates-engine-src-qf-shuffle.rs | 828.1 | ![Best](assets/best.svg) 727.9 | 852.2 |
+| crates-engine-src-qf.rs | 937.8 | 940.4 | ![Best](assets/best.svg) 924.5 |
+| crates-engine-src-read.rs | 975.1 | 979.2 | ![Best](assets/best.svg) 942.4 |
+| crates-engine-tests-workflows.rs | 1,004.7 | 954.9 | ![Best](assets/best.svg) 861.9 |
+| Sum of medians | 17,424.9 | 16,391.7 | ![Best](assets/best.svg) 15,343.4 |
 
 ### Individual files
 
-These runs created a separate archive for each file. Headers, dictionary resets and startup time affect the results. Individual archives and a single combined archive have different overhead.
-
-#### Canterbury
-
-[Raw runs including the previous build](benchmarks/tuned-canterbury.csv)
-
-| Input | QFold (bytes) | Zstd (bytes) | Smaller | QFold (ms) | Zstd (ms) | Faster |
-|---|---:|---:|---|---:|---:|---|
-| alice29.txt | 53,526 | 55,926 | QFold by 4.3% | 13.32 | 11.70 | Zstd by 12.2% |
-| asyoulik.txt | 49,934 | 50,133 | QFold by 0.4% | 12.54 | 11.74 | Close |
-| cp.html | 8,012 | 8,556 | QFold by 6.4% | 12.22 | 11.15 | Zstd by 8.8% |
-| fields.c | 3,196 | 3,492 | QFold by 8.5% | 10.56 | 10.67 | Close |
-| grammar.lsp | 1,341 | 1,392 | QFold by 3.7% | 10.29 | 10.26 | Close |
-| kennedy.xls | 111,175 | 111,424 | QFold by 0.2% | 11.96 | 12.38 | Close |
-| lcet10.txt | 141,122 | 141,136 | QFold by <0.1% | 12.86 | 12.83 | Close |
-| plrabn12.txt | 189,517 | 191,807 | QFold by 1.2% | 12.94 | 12.89 | Close |
-| ptt5 | 53,647 | 54,517 | QFold by 1.6% | 12.21 | 11.89 | Close |
-| sum | 13,009 | 13,472 | QFold by 3.4% | 10.12 | 9.86 | Close |
-| xargs.1 | 1,853 | 1,927 | QFold by 3.8% | 9.92 | 9.70 | Close |
+QFold produced smaller archives on all 12 Silesia files, all 11 Canterbury files, 16 of 17 Rust files and five extra files. Zstd beat it by one byte on `crates-engine-src-qf-shuffle.rs`. Already compressed data can grow in both formats.
 
 #### Silesia
 
-[Raw runs including the previous build](benchmarks/tuned-silesia.csv)
+| Input | QFold (bytes) | Zstd (bytes) | Smaller | QFold (ms) | Zstd (ms) | Faster |
+|---|---:|---:|---|---:|---:|---|
+| dickens | 3,605,269 | 3,664,350 | ![Best](assets/best.svg) QFold by 1.6% | 26.09 | 43.63 | ![Best](assets/best.svg) QFold by 40.2% |
+| mozilla | 18,231,512 | 18,278,237 | ![Best](assets/best.svg) QFold by 0.3% | 58.08 | 57.48 | Close |
+| mr | 2,580,400 | 3,547,989 | ![Best](assets/best.svg) QFold by 27.3% | 31.52 | 38.99 | ![Best](assets/best.svg) QFold by 19.2% |
+| nci | 2,748,728 | 2,835,761 | ![Best](assets/best.svg) QFold by 3.1% | 25.17 | 29.14 | ![Best](assets/best.svg) QFold by 13.6% |
+| ooffice | 3,051,319 | 3,136,448 | ![Best](assets/best.svg) QFold by 2.7% | 20.78 | 33.52 | ![Best](assets/best.svg) QFold by 38.0% |
+| osdb | 3,486,824 | 3,501,624 | ![Best](assets/best.svg) QFold by 0.4% | 23.41 | 34.01 | ![Best](assets/best.svg) QFold by 31.2% |
+| reymont | 1,905,623 | 1,946,774 | ![Best](assets/best.svg) QFold by 2.1% | 18.98 | 31.05 | ![Best](assets/best.svg) QFold by 38.9% |
+| samba | 4,943,374 | 4,959,294 | ![Best](assets/best.svg) QFold by 0.3% | 29.22 | 35.20 | ![Best](assets/best.svg) QFold by 17.0% |
+| sao | 4,923,679 | 5,544,253 | ![Best](assets/best.svg) QFold by 11.2% | 30.39 | 45.53 | ![Best](assets/best.svg) QFold by 33.3% |
+| webster | 12,082,785 | 12,108,481 | ![Best](assets/best.svg) QFold by 0.2% | 45.53 | 56.97 | ![Best](assets/best.svg) QFold by 20.1% |
+| x-ray | 3,780,615 | 6,085,582 | ![Best](assets/best.svg) QFold by 37.9% | 28.91 | 47.60 | ![Best](assets/best.svg) QFold by 39.3% |
+| xml | 603,272 | 635,743 | ![Best](assets/best.svg) QFold by 5.1% | 15.30 | 17.58 | ![Best](assets/best.svg) QFold by 13.0% |
+
+[CSV with all CLI timings](benchmarks/current-silesia.csv)
+
+#### Canterbury
 
 | Input | QFold (bytes) | Zstd (bytes) | Smaller | QFold (ms) | Zstd (ms) | Faster |
 |---|---:|---:|---|---:|---:|---|
-| dickens | 3,605,269 | 3,664,350 | QFold by 1.6% | 25.66 | 44.63 | QFold by 42.5% |
-| mozilla | 18,231,512 | 18,278,237 | QFold by 0.3% | 43.13 | 51.43 | QFold by 16.1% |
-| mr | 2,580,400 | 3,547,989 | QFold by 27.3% | 28.30 | 35.08 | QFold by 19.3% |
-| nci | 2,748,728 | 2,835,761 | QFold by 3.1% | 23.36 | 26.22 | QFold by 10.9% |
-| ooffice | 3,051,319 | 3,136,448 | QFold by 2.7% | 20.61 | 35.19 | QFold by 41.4% |
-| osdb | 3,486,824 | 3,501,624 | QFold by 0.4% | 23.31 | 34.55 | QFold by 32.5% |
-| reymont | 1,905,623 | 1,946,774 | QFold by 2.1% | 19.31 | 31.95 | QFold by 39.6% |
-| samba | 4,943,374 | 4,959,294 | QFold by 0.3% | 28.59 | 34.34 | QFold by 16.7% |
-| sao | 4,923,679 | 5,544,253 | QFold by 11.2% | 30.48 | 47.83 | QFold by 36.3% |
-| webster | 12,082,785 | 12,108,481 | QFold by 0.2% | 42.36 | 55.58 | QFold by 23.8% |
-| x-ray | 3,780,615 | 6,085,582 | QFold by 37.9% | 28.75 | 51.12 | QFold by 43.8% |
-| xml | 603,272 | 635,743 | QFold by 5.1% | 16.24 | 18.11 | QFold by 10.3% |
+| alice29.txt | 53,526 | 55,926 | ![Best](assets/best.svg) QFold by 4.3% | 10.00 | 9.39 | Close |
+| asyoulik.txt | 49,934 | 50,133 | ![Best](assets/best.svg) QFold by 0.4% | 9.53 | 9.14 | Close |
+| cp.html | 8,012 | 8,556 | ![Best](assets/best.svg) QFold by 6.4% | 8.95 | 8.65 | Close |
+| fields.c | 3,196 | 3,492 | ![Best](assets/best.svg) QFold by 8.5% | 8.67 | 8.52 | Close |
+| grammar.lsp | 1,341 | 1,392 | ![Best](assets/best.svg) QFold by 3.7% | 8.50 | 8.44 | Close |
+| kennedy.xls | 111,175 | 111,424 | ![Best](assets/best.svg) QFold by 0.2% | 10.56 | 10.41 | Close |
+| lcet10.txt | 141,122 | 141,136 | ![Best](assets/best.svg) QFold by <0.1% | 10.15 | 10.20 | Close |
+| plrabn12.txt | 189,517 | 191,807 | ![Best](assets/best.svg) QFold by 1.2% | 10.68 | 10.64 | Close |
+| ptt5 | 53,647 | 54,517 | ![Best](assets/best.svg) QFold by 1.6% | 9.37 | 9.38 | Close |
+| sum | 13,009 | 13,472 | ![Best](assets/best.svg) QFold by 3.4% | 9.05 | 8.78 | Close |
+| xargs.1 | 1,853 | 1,927 | ![Best](assets/best.svg) QFold by 3.8% | 8.47 | 8.39 | Close |
 
-#### Other inputs
+[CSV with all CLI timings](benchmarks/current-canterbury.csv)
 
-QFold was smaller on 16 of 17 individual Rust files. Zstd won on `shuffle.rs` by one byte. For an already compressed 65.45 MB ZIP, both outputs exceeded the original size. The archive, screenshot and executable samples below are local spot checks. They cannot represent whole file types.
-
-[Raw Rust results](benchmarks/tuned-rust-source.csv) · [Raw spot checks](benchmarks/tuned-extra-checks.csv)
+#### Rust source
 
 | Input | QFold (bytes) | Zstd (bytes) | Smaller | QFold (ms) | Zstd (ms) | Faster |
 |---|---:|---:|---|---:|---:|---|
-| code.7z | 22,963 | 22,992 | QFold by 0.1% | 9.98 | 10.14 | Close |
-| code.tar | 20,478 | 21,763 | QFold by 5.9% | 10.21 | 9.94 | Close |
-| QuarkFold-6bd4e9d.exe | 2,077,340 | 2,221,127 | QFold by 6.5% | 23.47 | 30.83 | QFold by 23.9% |
-| QuarkFold-qfold.png | 96,961 | 103,023 | QFold by 5.9% | 11.71 | 11.13 | Close |
-| silesia.zip | 65,451,088 | 65,452,420 | QFold by <0.1% | 46.02 | 50.63 | QFold by 9.1% |
+| crates-app-src-drives.rs | 896 | 900 | ![Best](assets/best.svg) QFold by 0.4% | 8.35 | 8.50 | Close |
+| crates-app-src-icons.rs | 1,476 | 1,582 | ![Best](assets/best.svg) QFold by 6.7% | 8.39 | 8.43 | Close |
+| crates-app-src-main.rs | 3,266 | 3,516 | ![Best](assets/best.svg) QFold by 7.1% | 8.67 | 8.57 | Close |
+| crates-app-src-tasks.rs | 1,022 | 1,044 | ![Best](assets/best.svg) QFold by 2.1% | 8.41 | 8.48 | Close |
+| crates-app-src-theme.rs | 1,599 | 1,644 | ![Best](assets/best.svg) QFold by 2.7% | 9.98 | 9.94 | Close |
+| crates-app-src-view.rs | 6,652 | 7,454 | ![Best](assets/best.svg) QFold by 10.8% | 9.12 | 8.72 | Close |
+| crates-cli-src-main.rs | 1,706 | 1,745 | ![Best](assets/best.svg) QFold by 2.2% | 8.52 | 8.61 | Close |
+| crates-engine-src-lib.rs | 2,990 | 3,122 | ![Best](assets/best.svg) QFold by 4.2% | 8.42 | 8.51 | Close |
+| crates-engine-src-pack-auto.rs | 1,983 | 2,078 | ![Best](assets/best.svg) QFold by 4.6% | 8.53 | 8.54 | Close |
+| crates-engine-src-pack.rs | 4,584 | 4,923 | ![Best](assets/best.svg) QFold by 6.9% | 8.74 | 8.77 | Close |
+| crates-engine-src-qf-delta.rs | 845 | 854 | ![Best](assets/best.svg) QFold by 1.1% | 8.54 | 8.46 | Close |
+| crates-engine-src-qf-encoder.rs | 2,400 | 2,562 | ![Best](assets/best.svg) QFold by 6.3% | 8.53 | 8.53 | Equal |
+| crates-engine-src-qf-rows.rs | 4,280 | 4,629 | ![Best](assets/best.svg) QFold by 7.5% | 8.94 | 8.59 | Close |
+| crates-engine-src-qf-shuffle.rs | 814 | 813 | ![Best](assets/best.svg) Zstd by 0.1% | 8.34 | 8.61 | Close |
+| crates-engine-src-qf.rs | 2,746 | 2,927 | ![Best](assets/best.svg) QFold by 6.2% | 8.48 | 8.60 | Close |
+| crates-engine-src-read.rs | 3,035 | 3,250 | ![Best](assets/best.svg) QFold by 6.6% | 8.85 | 8.59 | Close |
+| crates-engine-tests-workflows.rs | 2,526 | 2,678 | ![Best](assets/best.svg) QFold by 5.7% | 8.71 | 8.61 | Close |
 
-<details>
-<summary>All 17 Rust source files</summary>
+[CSV with all CLI timings](benchmarks/current-rust-source.csv)
+
+#### Extra checks
 
 | Input | QFold (bytes) | Zstd (bytes) | Smaller | QFold (ms) | Zstd (ms) | Faster |
 |---|---:|---:|---|---:|---:|---|
-| crates-app-src-drives.rs | 896 | 900 | QFold by 0.4% | 9.04 | 9.30 | Close |
-| crates-app-src-icons.rs | 1,476 | 1,582 | QFold by 6.7% | 9.38 | 9.20 | Close |
-| crates-app-src-main.rs | 3,266 | 3,516 | QFold by 7.1% | 10.24 | 10.01 | Close |
-| crates-app-src-tasks.rs | 1,022 | 1,044 | QFold by 2.1% | 10.54 | 10.63 | Close |
-| crates-app-src-theme.rs | 1,599 | 1,644 | QFold by 2.7% | 10.54 | 9.77 | Close |
-| crates-app-src-view.rs | 6,652 | 7,454 | QFold by 10.8% | 10.00 | 9.33 | Close |
-| crates-cli-src-main.rs | 1,706 | 1,745 | QFold by 2.2% | 9.32 | 9.18 | Close |
-| crates-engine-src-lib.rs | 2,990 | 3,122 | QFold by 4.2% | 9.80 | 9.54 | Close |
-| crates-engine-src-pack-auto.rs | 1,983 | 2,078 | QFold by 4.6% | 9.22 | 9.44 | Close |
-| crates-engine-src-pack.rs | 4,584 | 4,923 | QFold by 6.9% | 9.82 | 9.29 | Close |
-| crates-engine-src-qf-delta.rs | 845 | 854 | QFold by 1.1% | 8.52 | 8.47 | Close |
-| crates-engine-src-qf-encoder.rs | 2,400 | 2,562 | QFold by 6.3% | 8.60 | 8.47 | Close |
-| crates-engine-src-qf-rows.rs | 4,280 | 4,629 | QFold by 7.5% | 8.87 | 8.69 | Close |
-| crates-engine-src-qf-shuffle.rs | 814 | 813 | Zstd by 0.1% | 8.57 | 8.73 | Close |
-| crates-engine-src-qf.rs | 2,746 | 2,927 | QFold by 6.2% | 8.62 | 8.35 | Close |
-| crates-engine-src-read.rs | 3,035 | 3,250 | QFold by 6.6% | 8.63 | 8.34 | Close |
-| crates-engine-tests-workflows.rs | 2,526 | 2,678 | QFold by 5.7% | 9.53 | 9.61 | Close |
+| code.7z | 22,963 | 22,992 | ![Best](assets/best.svg) QFold by 0.1% | 8.44 | 8.54 | Close |
+| code.tar | 20,478 | 21,763 | ![Best](assets/best.svg) QFold by 5.9% | 9.12 | 8.81 | Close |
+| QuarkFold-6bd4e9d.exe | 2,077,340 | 2,221,127 | ![Best](assets/best.svg) QFold by 6.5% | 22.40 | 28.56 | ![Best](assets/best.svg) QFold by 21.6% |
+| QuarkFold-qfold.png | 96,961 | 103,023 | ![Best](assets/best.svg) QFold by 5.9% | 9.57 | 9.10 | Close |
+| silesia.zip | 65,451,088 | 65,452,420 | ![Best](assets/best.svg) QFold by <0.1% | 43.97 | 48.86 | ![Best](assets/best.svg) QFold by 10.0% |
 
-</details>
+[CSV with all CLI timings](benchmarks/current-extra-checks.csv)
 
-### Public data
+### Synthetic data
 
-The [Silesia corpus](https://github.com/MiloszKrajewski/SilesiaCorpus/tree/3f3fa2cdbbb3795c903b74e774acb309e1360337) and [Canterbury corpus](https://corpus.canterbury.ac.nz/descriptions/) both informed tuning. These are local results, with no claim of a universal win. The additional Rust inputs are the 17 tracked `.rs` files under `crates/` at commit `4a71586`, saved with Git's original bytes and slashes in their paths replaced with hyphens.
+The [synthetic script](scripts/qf_benchmark.py) measures five CLI runs after warm-up, alternating writers and checking the restored bytes. Numeric prediction helped on logs and sensor rows. Zstd compressed repeated text more tightly. Both expanded random noise.
 
-The Windows x64 release build ran on a Ryzen 7 9800X3D with up to eight compression workers. The script rotates the method order, discards one warm-up, and reports the median of nine timed runs. On warm-up it tests the archives, extracts them and compares SHA-256 against each input. Archive sizes come from the final run. TAR metadata can affect them. The previous build is the CLI from `4a71586`. Streaming Zstandard can use multiple threads starting at 8 MiB. See the raw CSVs for timing spread.
-
-To reproduce, unpack the 12 individual ZIPs from the linked Silesia revision into a directory named `silesia` containing just the 12 files. Unpack [cantrbry.tar.gz](https://corpus.canterbury.ac.nz/resources/cantrbry.tar.gz) into `canterbury`. Use the extracted files only as input data. The scripts also accept other directories. Optionally add `--previous PATH` for an older CLI.
-
-```sh
-python scripts/corpus_benchmark.py target/release/quarkfold.exe artifacts/silesia --runs 9 > silesia.csv
-python scripts/corpus_benchmark.py target/release/quarkfold.exe artifacts/canterbury --runs 9 > canterbury.csv
-python scripts/corpus_table.py --combined silesia.csv canterbury.csv
-python scripts/corpus_table.py canterbury.csv
-```
+| Input | QFold (bytes) | Zstd (bytes) | QFold (ms) | Zstd (ms) |
+|---|---:|---:|---:|---:|
+| Sensor CSV | ![Best](assets/best.svg) 1,296,038 | 3,563,343 | ![Best](assets/best.svg) 28.4 | 46.1 |
+| Event log | ![Best](assets/best.svg) 332,586 | 1,013,232 | ![Best](assets/best.svg) 18.5 | 20.7 |
+| Repeated text | 1,247 | ![Best](assets/best.svg) 890 | 12.1 | 12.2 |
+| Random noise | ![Best](assets/best.svg) 8,389,278 | 8,389,340 | 14.6 | 14.3 |
 
 ## All writable formats
 
-This earlier run compared the [QuarkFold v2 build](https://github.com/La2o/QuarkFold/commit/f6b5d2402ba6e59ccfdcd9e3d3a9062577219ebf) with [7-Zip Extra 26.06 x64](https://www.7-zip.org/download.html) on Windows x64, Ryzen 7 9800X3D, 16 logical processors. The QuarkFold rows use the release CLI's balanced preset. The external 7-Zip rows use `7za` at its default compression levels. Both tools were given an eight-worker limit for creation. Some codecs are single-threaded. RAR is read-only in QuarkFold.
+This separate comparison covers 11 QuarkFold writers and seven external tool and format combinations. Green badges mark the smallest archive and the shortest times among compressed formats. TAR provides a baseline. All times include startup and I/O. Space saved is the percentage removed from the original.
 
-The script hashes the input files once to warm the file cache. It rotates method order over three passes with no discarded runs. Each pass uses a new destination and times creation, testing and extraction separately with the same tool. Times include process startup and file I/O. After extraction the script compares every file path and SHA-256 with the source outside the timed section. Each column reports its own median. **Bold numbers** mark the smallest or fastest compressed result. TAR is an uncompressed reference. Space saved is the percentage of original bytes removed, including the cost of archive headers. The computer was in normal use and a desktop build overlapped part of the third Silesia pass. Small timing gaps can reverse. The raw files show all individual timings.
+### Silesia results
 
-### Silesia
-
-12 files, 211,938,580 bytes. [Raw runs](benchmarks/formats-silesia.csv)
+12 files, 211,938,580 bytes. [Raw measurements](benchmarks/apps-silesia.csv)
 
 | Format | App | Archive (bytes) | Space saved | Create (ms) | Test (ms) | Extract (ms) |
 |---|---|---:|---:|---:|---:|---:|
-| **QuarkFold v2** (`.qfold`) | QuarkFold | 63,588,768 | 70.0% | **126.50** | 180.63 | 239.50 |
-| Zstandard (`.tar.zst`) | QuarkFold | 66,217,133 | 68.8% | 130.51 | 189.77 | 251.69 |
-| Snappy (`.tar.sz`) | QuarkFold | 103,114,145 | 51.3% | 343.92 | 135.71 | 191.97 |
-| LZ4 (`.tar.lz4`) | QuarkFold | 101,809,576 | 52.0% | 362.31 | **85.78** | **152.57** |
-| Gzip (`.tar.gz`) | QuarkFold | 68,915,321 | 67.5% | 1,986.23 | 284.72 | 350.67 |
-| ZIP (`.zip`) | QuarkFold | 68,896,184 | 67.5% | 2,021.91 | 300.22 | 364.38 |
-| Brotli (`.tar.br`) | QuarkFold | 69,433,357 | 67.2% | 4,233.32 | 404.15 | 423.84 |
-| ZIP (`.zip`) | 7-Zip | 65,636,396 | 69.0% | 4,258.41 | 625.12 | 692.76 |
-| Bzip2 (`.tar.bz2`) | QuarkFold | 55,375,713 | 73.9% | 9,199.36 | 3,236.98 | 3,339.19 |
-| 7Z (`.7z`) | 7-Zip | 49,597,377 | 76.6% | 15,675.82 | 737.86 | 829.51 |
-| XZ (`.tar.xz`) | QuarkFold | 49,964,932 | 76.4% | 42,205.78 | 1,808.26 | 1,899.45 |
-| 7Z (`.7z`) | QuarkFold | **49,207,166** | 76.8% | 51,469.70 | 1,528.34 | 1,573.42 |
-| TAR (no compression) (`.tar`) | QuarkFold | 211,948,544 | None | 94.22 | 33.90 | 93.76 |
+| QuarkFold v2 (`.qfold`) | QuarkFold | 63,588,768 | 70.0% | ![Best](assets/best.svg) 109.32 | ![Best](assets/best.svg) 35.79 | ![Best](assets/best.svg) 81.53 |
+| Zstandard (`.tar.zst`) | QuarkFold | 66,217,133 | 68.8% | 123.34 | 160.44 | 221.40 |
+| Snappy (`.tar.sz`) | QuarkFold | 103,114,145 | 51.3% | 306.17 | 128.18 | 184.60 |
+| LZ4 (`.tar.lz4`) | QuarkFold | 101,809,576 | 52.0% | 335.99 | 83.87 | 141.19 |
+| Zstandard (`.tar.zst`) | bsdtar | 66,497,519 | 68.6% | 647.22 | 163.47 | 219.23 |
+| ZIP (`.zip`) | QuarkFold | 68,896,184 | 67.5% | 1,806.34 | 312.83 | 374.86 |
+| ZIP (`.zip`) | HatchZip | 68,896,369 | 67.5% | 1,935.10 | 87.80 | 148.50 |
+| Gzip (`.tar.gz`) | QuarkFold | 68,915,321 | 67.5% | 2,076.98 | 345.60 | 419.63 |
+| RAR (`.rar`) | WinRAR | 54,211,743 | 74.4% | 2,217.54 | 348.72 | 386.51 |
+| Brotli (`.tar.br`) | QuarkFold | 69,433,357 | 67.2% | 3,659.34 | 360.14 | 423.68 |
+| ZIP (`.zip`) | 7-Zip | 65,636,396 | 69.0% | 3,894.26 | 583.78 | 640.04 |
+| ZIP (`.zip`) | bsdtar | 68,198,883 | 67.8% | 4,292.27 | 230.66 | 282.45 |
+| ZIP (`.zip`) | Python zipfile | 68,221,753 | 67.8% | 5,545.46 | 577.27 | 603.27 |
+| Bzip2 (`.tar.bz2`) | QuarkFold | 55,375,713 | 73.9% | 7,993.84 | 2,975.67 | 3,434.47 |
+| 7Z (`.7z`) | 7-Zip | 49,597,377 | 76.6% | 14,545.73 | 683.11 | 728.23 |
+| XZ (`.tar.xz`) | QuarkFold | 49,964,932 | 76.4% | 41,478.50 | 1,669.14 | 1,774.38 |
+| 7Z (`.7z`) | QuarkFold | ![Best](assets/best.svg) 49,207,164 | 76.8% | 48,906.35 | 1,403.05 | 1,478.82 |
+| TAR (no compression) (`.tar`) | QuarkFold | 211,948,544 | None | 86.43 | 31.09 | 90.77 |
 
-### Canterbury
+### Canterbury results
 
-11 files, 2,810,784 bytes. [Raw runs](benchmarks/formats-canterbury.csv)
+11 files, 2,810,784 bytes. [Raw measurements](benchmarks/apps-canterbury.csv)
 
 | Format | App | Archive (bytes) | Space saved | Create (ms) | Test (ms) | Extract (ms) |
 |---|---|---:|---:|---:|---:|---:|
-| LZ4 (`.tar.lz4`) | QuarkFold | 1,234,343 | 56.1% | **17.26** | **11.75** | 19.08 |
-| Snappy (`.tar.sz`) | QuarkFold | 1,279,943 | 54.5% | 17.30 | 12.55 | **18.42** |
-| **QuarkFold v2** (`.qfold`) | QuarkFold | 629,760 | 77.6% | 17.63 | 13.14 | 20.01 |
-| ZIP (`.zip`) | QuarkFold | 745,585 | 73.5% | 21.22 | 14.95 | 21.44 |
-| Zstandard (`.tar.zst`) | QuarkFold | 632,879 | 77.5% | 21.50 | 13.90 | 20.46 |
-| Gzip (`.tar.gz`) | QuarkFold | 746,541 | 73.4% | 39.24 | 15.37 | 24.44 |
-| Brotli (`.tar.br`) | QuarkFold | 568,791 | 79.8% | 73.45 | 15.69 | 21.51 |
-| ZIP (`.zip`) | 7-Zip | 681,407 | 75.8% | 74.43 | 22.90 | 29.05 |
-| Bzip2 (`.tar.bz2`) | QuarkFold | 557,701 | 80.2% | 100.47 | 44.72 | 53.56 |
-| 7Z (`.7z`) | 7-Zip | **485,804** | 82.7% | 279.04 | 28.85 | 34.87 |
-| XZ (`.tar.xz`) | QuarkFold | 487,028 | 82.7% | 567.08 | 34.26 | 41.42 |
-| 7Z (`.7z`) | QuarkFold | 493,167 | 82.5% | 623.26 | 30.68 | 37.65 |
-| TAR (no compression) (`.tar`) | QuarkFold | 2,821,632 | None | 13.69 | 11.05 | 17.54 |
+| Snappy (`.tar.sz`) | QuarkFold | 1,279,943 | 54.5% | ![Best](assets/best.svg) 14.37 | 10.63 | 16.39 |
+| LZ4 (`.tar.lz4`) | QuarkFold | 1,234,343 | 56.1% | 15.20 | ![Best](assets/best.svg) 9.92 | 16.45 |
+| QuarkFold v2 (`.qfold`) | QuarkFold | 629,760 | 77.6% | 15.92 | 11.20 | 17.05 |
+| Zstandard (`.tar.zst`) | QuarkFold | 632,879 | 77.5% | 18.10 | 11.51 | 17.08 |
+| ZIP (`.zip`) | QuarkFold | 745,585 | 73.5% | 19.97 | 12.20 | 18.55 |
+| Zstandard (`.tar.zst`) | bsdtar | 632,885 | 77.5% | 20.05 | 14.32 | ![Best](assets/best.svg) 15.65 |
+| Gzip (`.tar.gz`) | QuarkFold | 746,541 | 73.4% | 33.36 | 12.13 | 17.97 |
+| ZIP (`.zip`) | HatchZip | 745,447 | 73.5% | 51.01 | 14.51 | 35.67 |
+| Brotli (`.tar.br`) | QuarkFold | 568,791 | 79.8% | 60.84 | 12.68 | 17.74 |
+| RAR (`.rar`) | WinRAR | 514,484 | 81.7% | 68.48 | 47.65 | 50.36 |
+| ZIP (`.zip`) | 7-Zip | 681,407 | 75.8% | 69.23 | 19.35 | 24.31 |
+| ZIP (`.zip`) | bsdtar | 737,209 | 73.8% | 70.88 | 15.43 | 16.40 |
+| Bzip2 (`.tar.bz2`) | QuarkFold | 557,701 | 80.2% | 85.50 | 38.46 | 47.07 |
+| ZIP (`.zip`) | Python zipfile | 732,278 | 73.9% | 133.55 | 69.92 | 63.09 |
+| 7Z (`.7z`) | 7-Zip | ![Best](assets/best.svg) 485,804 | 82.7% | 264.97 | 25.61 | 31.60 |
+| XZ (`.tar.xz`) | QuarkFold | 487,028 | 82.7% | 494.95 | 30.68 | 36.79 |
+| 7Z (`.7z`) | QuarkFold | 493,157 | 82.5% | 548.31 | 26.80 | 32.50 |
+| TAR (no compression) (`.tar`) | QuarkFold | 2,821,632 | None | 11.20 | 9.07 | 14.07 |
 
-### Reproduce the tables
+### What the differences mean
 
-See [public data](#public-data) above for corpus preparation. Use Python 3.10 or newer. Omit `--seven` to run just the 11 QuarkFold formats. Substitute `canterbury` for `silesia` for the second table. The separate two-format comparison above uses a different run order, a discarded warm-up and more repetitions, so its timing medians will differ.
+- For a fast local copy, QFold led all three time columns on Silesia. On Canterbury, Snappy created the archive faster but used more than twice as much space.
+- For storage, RAR produced a smaller archive than QFold on both folders. Standalone 7-Zip won Canterbury for size. On Silesia, QuarkFold's 7Z saved less than 1% over standalone 7-Zip and took over three times as long to create.
+- For sharing, the recipient's software matters. Desktop **Compare formats** tests ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and QFold. It offers the smallest of those seven and ZIP. External apps and the slower 7Z, XZ and Bzip2 trials are only in the extended script.
 
-```sh
-cargo build --release --locked -p quarkfold
-python scripts/format_benchmark.py target/release/quarkfold.exe artifacts/silesia --seven /path/to/7za.exe --runs 3 > silesia.csv
-python scripts/format_table.py silesia.csv --detailed
-```
+### How we measured
 
-## Earlier measurements
+The script runs three passes, rotates the starting position and reports medians without a discarded warm-up. Each pass creates, tests and extracts each archive. Every extraction must match the relative file paths and SHA-256 hashes of the inputs. The test commands provide different checks. For bsdtar the script reads all file contents to the null device. HatchZip omits the parent folder, so the verification adjusts paths. Other header and metadata differences can affect sizes.
 
-These results predate the short-file and second-batch changes. See [the earlier revision](https://github.com/La2o/QuarkFold/tree/4a71586) for the matching code.
+These are local measurements on the same Windows machine. Some builds and development work overlapped the Silesia runs. That suite used a development build before the last desktop and single-file changes, which do not affect these folder operations. The separate nine-run table above gives another estimate of the two main writers' speed. Both public corpora informed tuning.
 
-### Synthetic ZIP and 7Z comparison
+| Tool | Settings |
+|---|---|
+| QuarkFold | Rust release build, Balanced, up to eight workers. Some writers are single-threaded. |
+| [7-Zip Extra 26.06 x64](https://www.7-zip.org/download.html) | `7za`, ZIP and 7Z, default levels, eight-worker limit for creation |
+| [WinRAR 7.23 x64](https://www.rarlab.com/download.htm) | Trial `Rar.exe`, default RAR compression, configuration disabled, eight workers. QuarkFold only reads RAR. |
+| HatchZip 0.1.14 | ZIP with `--keep-source` and `--keep-archive` |
+| Windows bsdtar 3.8.9 | libarchive ZIP and TAR with Zstandard, default levels |
+| Python 3.12.10 | Standard `python -m zipfile` interface |
 
+### Public data
 
-Windows x64, Ryzen 7 9800X3D, 16 logical processors. Rust release builds used the balanced preset and up to eight workers. [7-Zip Extra 26.06 x64](https://www.7-zip.org/download.html) used its command-line defaults with the format specified. Times are median wall-clock seconds over three runs after a warm-up. They include process startup and local file I/O. The order alternates each round. The warm-up checks SHA-256 after extraction and uses 7-Zip to test ZIP and 7Z archives.
+Unpack the 12 ZIPs at this [Silesia revision](https://github.com/MiloszKrajewski/SilesiaCorpus/tree/3f3fa2cdbbb3795c903b74e774acb309e1360337) into a directory called `silesia` containing just the 12 files. Unpack [cantrbry.tar.gz](https://corpus.canterbury.ac.nz/resources/cantrbry.tar.gz) into `canterbury`. The Rust set contains the 17 tracked `.rs` files under `crates/` at [4a71586](https://github.com/La2o/QuarkFold/tree/4a71586) using their original Git bytes with slashes in the paths replaced by hyphens. The extra set contains local test artifacts (7Z, TAR, EXE, PNG and ZIP). Only their measurements are included. Names and timestamps can affect results.
 
-| 32 MiB input | Writer | Seconds | Output bytes |
-|---|---|---:|---:|
-| Logs | QuarkFold QFOLD | 0.045 | 1,392,740 |
-| Logs | QuarkFold ZIP | 0.051 | 4,250,998 |
-| Logs | 7-Zip ZIP | 0.292 | 3,816,111 |
-| Mixed | QuarkFold QFOLD | 0.036 | 17,475,813 |
-| Mixed | QuarkFold ZIP | 0.041 | 18,903,457 |
-| Mixed | 7-Zip ZIP | 0.260 | 18,685,836 |
-| Logs | QuarkFold TAR.ZST | 0.034 | 4,214,248 |
-| Logs | 7-Zip 7Z | 3.106 | 2,425,322 |
-| Mixed | QuarkFold TAR.ZST | 0.033 | 18,887,873 |
-| Mixed | 7-Zip 7Z | 2.102 | 17,988,324 |
-
-The initial .NET prototype took 0.265 s and 0.154 s to write the two ZIPs in a separate run. It compressed entries serially. The Rust implementation also changed the compression library and concurrency, so language alone cannot explain the difference.
-
-Each workload has eight 4 MiB files. The first uses synthetic event logs. The second replaces four files with seeded random bytes. QuarkFold ZIP was faster on both and wrote larger files. TAR.ZST and 7Z use different formats and represent different speed and size choices. These samples favor parallel entry compression. The .qfold writer made the smallest archives in this synthetic comparison. Streaming Zstandard was faster. Performance on other operating systems and memory consumption need separate measurements.
-
-Run with Python 3.10 or newer after building the release binaries. Supply your own 7za executable.
+Use Python 3.10+ and a release build. Replace paths as needed. Omit external flags for the built-in writers. Repeat with `canterbury` for the second corpus. To check exact compatibility, add `--previous PATH --check-identical` to the corpus command with a CLI built from `3f21ef4`.
 
 ```sh
-python scripts/compare.py target/release/quarkfold.exe /path/to/7za.exe --runs 3
+cargo build --release --workspace --locked
+python scripts/corpus_benchmark.py target/release/quarkfold artifacts/silesia --runs 9 > silesia.csv
+python scripts/corpus_table.py --combined silesia.csv
+python scripts/corpus_table.py silesia.csv
+python scripts/format_benchmark.py target/release/quarkfold artifacts/silesia --seven /path/to/7za --rar /path/to/rar --hatchzip /path/to/hatchzip --bsdtar /path/to/bsdtar --python-zip --runs 3 > apps.csv
+python scripts/format_table.py apps.csv --detailed
+python scripts/qf_benchmark.py target/release/quarkfold
+cargo run --release --locked -p quarkfold-engine --example small_files -- artifacts/canterbury/* artifacts/rust-source/*
 ```
 
-### Original v2 comparison
-
-These Windows x64 measurements used the same Ryzen 7 9800X3D, Rust release profile and CLI for both formats. The Zstandard baseline uses streaming libzstd 1.6.0 with checksums. QuarkFold v2 uses the same library for ordinary and transformed binary blocks. It also has its own row encoder and raw storage. The comparison measures archive creation. It does not establish a lead over every Zstandard configuration or measure extraction speed.
-
-#### Original public corpus runs
-
-The [Silesia corpus](https://github.com/MiloszKrajewski/SilesiaCorpus/tree/3f3fa2cdbbb3795c903b74e774acb309e1360337) was used for tuning. Canterbury was a holdout in this earlier run. It later informed the small-file changes above. Each row below covers one archive containing the whole directory. MB uses decimal units.
-
-| Corpus | Writer | Archive bytes | Median creation time |
-|---|---|---:|---:|
-| Silesia, 211.94 MB | [QuarkFold v1](https://github.com/La2o/QuarkFold/commit/6bd4e9d) | 69,682,063 | 786.42 ms |
-| Silesia | QuarkFold v2 | 63,588,768 | 130.03 ms |
-| Silesia | TAR.ZST | 66,217,133 | 138.94 ms |
-| Canterbury, 2.81 MB | QuarkFold v2 | 629,760 | 14.85 ms |
-| Canterbury | TAR.ZST | 632,879 | 16.85 ms |
-
-On Silesia v2 took 6.4% less time and used 4.0% fewer bytes than TAR.ZST. For [individual Silesia files](benchmarks/silesia.csv), v2 was smaller on 12 of 12 and faster on 10 of 12. The slowdowns were on nci and samba. The largest size reductions were on x-ray and mr. On [individual Canterbury files](benchmarks/canterbury.csv), v2 was smaller on 3 of 11 and faster on 6 of 11. Startup takes up much of the time for those small files. Sub-millisecond leads can reverse across runs. In a [single-worker run](benchmarks/silesia-single.csv) on all of Silesia, v2 took 620.49 ms and TAR.ZST took 661.62 ms.
-
-The CLI script rotates method order, performs one warm-up followed by seven measured runs (five for single-worker), and includes process startup and file I/O. On warm-up the new reader tests and extracts each archive, including v1, then the script compares SHA-256 for every original file. Archive sizes are from the final run and can vary with TAR metadata. Both formats use the balanced preset with up to eight workers unless specified. Streaming Zstandard uses level 3 and starts multiple workers at 8 MiB. [QuarkFold](QFOLD.md) can use more workers on small inputs and select levels 3–5. Both whole Silesia runs used level 3. V1 processes blocks serially.
-
-### Compression in memory
-
-Both writers received the same 211,948,544-byte Silesia TAR in 128 KiB chunks. This test includes encoder initialization, worker setup, compression, checksum calculation and finalization. The input and output buffers were allocated before timing. Each method ran one verified warm-up and seven timed passes in alternating order. The table gives median throughput in decimal MB/s. Fast uses Zstandard level 1 and Balanced uses level 3 on this input.
-
-| Workers | Preset | v2 MB/s | Zstandard MB/s | v2 bytes | Zstandard bytes |
-|---:|---|---:|---:|---:|---:|
-| 1 | Fast | 452.3 | 488.2 | 68,940,794 | 73,221,740 |
-| 1 | Balanced | 314.5 | 305.9 | 63,588,768 | 66,497,469 |
-| 8 | Fast | 2,839.4 | 3,188.0 | 68,940,794 | 73,306,178 |
-| 8 | Balanced | 2,062.8 | 1,985.1 | 63,588,768 | 66,217,133 |
-
-The Balanced lead was small. Streaming Zstandard was faster in Fast mode at both worker counts. To repeat in PowerShell, choose a TAR destination that does not exist yet.
-
-```powershell
-target/release/quarkfold.exe create artifacts/input.tar artifacts/silesia
-$env:QF_BENCH_INPUT = (Resolve-Path artifacts/input.tar).Path
-cargo test --release --locked -p quarkfold-engine --lib compare_in_memory -- --ignored --nocapture
-```
-
-### Synthetic inputs
-
-The script alternates order and checks extracted bytes on warm-up. Times are medians of five CLI runs with the balanced preset.
-
-| Input | Input bytes | .qfold bytes | .tar.zst bytes | .qfold time | .tar.zst time |
-|---|---:|---:|---:|---:|---:|
-| Correlated sensor CSV | 9,027,777 | 1,296,038 | 3,563,923 | 27.6 ms | 46.4 ms |
-| Event log | 7,987,465 | 332,586 | 1,013,234 | 18.8 ms | 20.7 ms |
-| Repeated text | 8,400,000 | 1,247 | 890 | 11.6 ms | 12.3 ms |
-| Seeded random bytes | 8,388,608 | 8,389,278 | 8,389,340 | 15.9 ms | 15.6 ms |
-
-The row encoder won all eight blocks in each structured workload. The synthetic sensor columns deliberately have a predictable relationship. The log contains a counter and changing numeric fields. The repeated text used eight independent Zstandard frames, losing compression across block boundaries. Neither format shrank the random input.
-
-```sh
-python scripts/qf_benchmark.py target/release/quarkfold.exe
-```
+The last command uses shell wildcard expansion. In PowerShell, pass the list of file paths from `Get-ChildItem -File` to the example executable.

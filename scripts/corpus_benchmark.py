@@ -17,7 +17,11 @@ parser.add_argument("--runs", type=int, default=5)
 parser.add_argument("--threads", type=int, default=8)
 parser.add_argument("--preset", choices=["fast", "balanced", "small"], default="balanced")
 parser.add_argument("--combined-only", action="store_true")
+parser.add_argument("--check-identical", action="store_true",
+                    help="require exact .qfold byte equality to --previous on warm-up")
 args = parser.parse_args()
+if args.check_identical and not args.previous:
+    parser.error("--check-identical needs --previous")
 if args.runs < 1:
     parser.error("--runs must be positive")
 
@@ -42,6 +46,7 @@ def compare(source, files):
         methods.append(("previous", args.previous, "qfold"))
     cases = {name: [] for name, _, _ in methods}
     sizes = {}
+    fingerprints = {}
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         for i in range(args.runs + 1):
@@ -53,6 +58,8 @@ def compare(source, files):
                     cases[name].append(elapsed)
                 else:
                     # Use the new reader for every method, including older .qfold files.
+                    if args.check_identical and ext == "qfold":
+                        fingerprints[name] = digest(dest)
                     out = root / name
                     run(args.cli, "test", dest)
                     run(args.cli, "extract", dest, out)
@@ -61,6 +68,8 @@ def compare(source, files):
                             raise ValueError(f"Content mismatch: {name} / {path}")
                 sizes[name] = dest.stat().st_size
                 dest.unlink()
+            if args.check_identical and not i and fingerprints["qfold"] != fingerprints["previous"]:
+                raise ValueError(f"Archive bytes changed for {source}")
             methods.append(methods.pop(0))
     for name, times in cases.items():
         writer.writerow([source.name, sum(p.stat().st_size for p in files), name, sizes[name],

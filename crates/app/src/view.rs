@@ -131,9 +131,7 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(14.);
                         ui.label(RichText::new("QuarkFold").strong().size(17.).color(c.ink));
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(34.), Sense::hover());
-                        ui.painter().rect_filled(r, 8., ACCENT);
-                        draw(ui.painter(), r.center(), Icon::Box, 23., Color32::WHITE);
+                        ui.add(Image::new(&self.logo).fit_to_exact_size(Vec2::splat(38.)));
                         ui.add_space(14.);
                         let label = if self.dark { "Light mode" } else { "Dark mode" };
                         let wide = ui.available_width() >= 122.;
@@ -628,6 +626,9 @@ impl App {
                         );
                     }
                 }
+                if self.format == Some(Format::Qf) {
+                    ui.colored_label(c.amber, "Experimental. The recipient needs QuarkFold v2.");
+                }
                 ui.add_space(18.);
                 ui.horizontal(|ui| {
                     if let Some(format) = self.format.or(self.recommendation.map(|r| r.format)) {
@@ -653,6 +654,12 @@ impl App {
                     } else if primary(ui, "Analyze files") {
                         self.start(ctx, Task::Analyze(self.pending.clone()));
                     }
+                    if ui.button("Compare formats")
+                        .on_hover_text("Test seven formats and keep the smallest plus ZIP. Needs space for two temporary archives.")
+                        .clicked() {
+                        let files = std::mem::take(&mut self.pending);
+                        self.start(ctx, Task::Bench(files));
+                    }
                     if ui.button("Cancel").clicked() {
                         self.pending.clear();
                     }
@@ -661,39 +668,109 @@ impl App {
             if response.should_close() {
                 self.pending.clear();
             }
-        } else if !self.results.is_empty() {
+        } else if let Some(winner) = self.winner.clone() {
             let response = Modal::new("bench".into()).show(ctx, |ui| {
-                ui.heading("Benchmark results");
+                ui.heading("Compare formats");
+                let original = self.results[0].summary.bytes;
+                let smallest = self.results.iter().map(|m| m.summary.packed).min().unwrap();
+                let fastest = self.results.iter().map(|m| m.packing).min().unwrap();
+                let quickest_test = self.results.iter().map(|m| m.testing).min().unwrap();
                 ui.label(format!(
-                    "{} original size   ·   {:?} preset",
-                    size(self.results[0].summary.bytes),
+                    "{} original   ·   {:?}   ·   All archives verified",
+                    size(original),
                     self.preset
                 ));
-                ui.add_space(12.);
+                ui.add_space(10.);
+                let value = |ui: &mut Ui, text: String, best: bool| {
+                    if best {
+                        ui.label(
+                            RichText::new(format!(" ✓ {text} "))
+                                .color(Color32::from_rgb(5, 46, 32))
+                                .background_color(Color32::from_rgb(66, 228, 144)),
+                        );
+                    } else {
+                        ui.label(text);
+                    }
+                };
                 Grid::new("stats")
                     .striped(true)
-                    .spacing(vec2(22., 10.))
+                    .spacing(vec2(18., 5.))
                     .show(ui, |ui| {
-                        for h in ["Format", "Packed", "Pack MiB/s", "Test MiB/s"] {
+                        for h in ["Format", "Archive size", "Saved", "Create", "Test"] {
                             ui.strong(h);
                         }
                         ui.end_row();
                         for m in &self.results {
-                            let mib = m.summary.bytes as f64 / 1048576.;
-                            ui.label(m.format.ext());
-                            ui.label(size(m.summary.packed));
-                            ui.label(format!("{:.1}", mib / m.packing.as_secs_f64()));
-                            ui.label(format!("{:.1}", mib / m.testing.as_secs_f64()));
+                            ui.label(format!(".{}", m.format.ext()));
+                            value(ui, size(m.summary.packed), m.summary.packed == smallest);
+                            if original == 0 {
+                                ui.label("—");
+                            } else {
+                                ui.label(format!(
+                                    "{:.1}%",
+                                    100. * (1. - m.summary.packed as f64 / original as f64)
+                                ));
+                            }
+                            value(
+                                ui,
+                                format!("{:.2} ms", m.packing.as_secs_f64() * 1000.),
+                                m.packing == fastest,
+                            );
+                            value(
+                                ui,
+                                format!("{:.2} ms", m.testing.as_secs_f64() * 1000.),
+                                m.testing == quickest_test,
+                            );
                             ui.end_row();
                         }
                     });
-                ui.add_space(14.);
-                if primary(ui, "Close") {
-                    self.results.clear();
+                ui.add_space(10.);
+                let format = winner.smallest();
+                ui.label("Green checks mark the smallest archive and the fastest times.");
+                ui.label("Save a tested copy without compressing again.");
+                if format == Format::Qf {
+                    ui.colored_label(
+                        c.amber,
+                        "Experimental format. Requires QuarkFold v2 to open.",
+                    );
                 }
+                ui.add_space(8.);
+                ui.horizontal(|ui| {
+                    let choice = if primary(ui, &format!("Save .{}…", format.ext())) {
+                        Some(format)
+                    } else if format != Format::Zip
+                        && ui
+                            .button(format!("Save ZIP (+{})…", size(winner.zip_extra_bytes())))
+                            .on_hover_text(format!(
+                                "{} extra bytes for wider compatibility",
+                                winner.zip_extra_bytes()
+                            ))
+                            .clicked()
+                    {
+                        Some(Format::Zip)
+                    } else {
+                        None
+                    };
+                    if let Some(chosen) = choice
+                        && let Some(mut out) = FileDialog::new()
+                            .set_directory(&self.folder)
+                            .set_file_name(format!("Archive.{}", chosen.ext()))
+                            .save_file()
+                    {
+                        if Format::detect(&out).ok() != Some(chosen) {
+                            out.as_mut_os_string().push(format!(".{}", chosen.ext()));
+                        }
+                        self.start(ctx, Task::Save(winner, out));
+                    }
+                    if ui.button("Close").clicked() {
+                        self.results.clear();
+                        self.winner = None;
+                    }
+                });
             });
             if response.should_close() {
                 self.results.clear();
+                self.winner = None;
             }
         }
     }

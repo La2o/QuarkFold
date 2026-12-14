@@ -5,7 +5,7 @@ mod delta;
 mod encoder;
 mod rows;
 mod shuffle;
-pub(super) use encoder::encode;
+pub(super) use encoder::{COMPACT_LIMIT, encode, single};
 const V1: &[u8; 8] = b"QFAR\r\n\x1a\x01";
 const MAGIC: &[u8; 8] = b"QFAR\r\n\x1a\x02";
 const BLOCK: usize = 2 << 20;
@@ -36,116 +36,8 @@ fn take<const N: usize>(input: &mut impl Read) -> io::Result<[u8; N]> {
     Ok(bytes)
 }
 
-pub(super) struct Decoder<R> {
-    legacy: bool,
-    zstd: zstd::bulk::Decompressor<'static>,
-    payload: Vec<u8>,
-    input: R,
-    buf: Vec<u8>,
-    pos: usize,
-    checksum: crc32fast::Hasher,
-    bytes: u64,
-    ended: bool,
-}
-
-impl<R: Read> Decoder<R> {
-    pub(super) fn new(mut input: R) -> io::Result<Self> {
-        let magic = take::<8>(&mut input)?;
-        if &magic != MAGIC && &magic != V1 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Unrecognized QuarkFold signature or unsupported version",
-            ));
-        }
-        Ok(Self {
-            legacy: &magic == V1,
-            zstd: zstd::bulk::Decompressor::new()?,
-            payload: Vec::new(),
-            input,
-            buf: vec![],
-            pos: 0,
-            checksum: crc32fast::Hasher::new(),
-            bytes: 0,
-            ended: false,
-        })
-    }
-    fn next(&mut self) -> io::Result<()> {
-        let [kind] = take(&mut self.input)?;
-        if kind == END {
-            let size = u64::from_le_bytes(take(&mut self.input)?);
-            let crc = u32::from_le_bytes(take(&mut self.input)?);
-            if self.bytes != size
-                || self.checksum.clone().finalize() != crc
-                || self.input.read(&mut [0])? != 0
-            {
-                return Err(invalid());
-            }
-            self.ended = true;
-            return Ok(());
-        }
-        let len = u32::from_le_bytes(take(&mut self.input)?) as usize;
-        let packed = u32::from_le_bytes(take(&mut self.input)?) as usize;
-        let crc = u32::from_le_bytes(take(&mut self.input)?);
-        let limit = if self.legacy { 256 << 10 } else { BLOCK };
-        if !(1..=limit).contains(&len) || !(1..=len).contains(&packed) {
-            return Err(invalid());
-        }
-        self.payload.resize(packed, 0);
-        self.input.read_exact(&mut self.payload)?;
-        match kind {
-            RAW => std::mem::swap(&mut self.buf, &mut self.payload),
-            ROWS => self.buf = rows::decode(&self.payload, len)?,
-            ZSTD | DELTA16 | SHUFFLE if !self.legacy || kind == ZSTD => {
-                let (stride, data) = if kind == SHUFFLE {
-                    let stride = usize::from(self.payload[0]);
-                    if !(2..=64).contains(&stride) || stride > len {
-                        return Err(invalid());
-                    }
-                    (stride, &self.payload[1..])
-                } else {
-                    (0, self.payload.as_slice())
-                };
-                self.buf.resize(len, 0);
-                if self
-                    .zstd
-                    .decompress_to_buffer(data, self.buf.as_mut_slice())?
-                    != len
-                {
-                    return Err(invalid());
-                }
-                if kind == DELTA16 {
-                    self.buf = delta::inverse(&self.buf);
-                } else if kind == SHUFFLE {
-                    self.buf = shuffle::inverse(&self.buf, stride);
-                }
-            }
-            _ => return Err(invalid()),
-        };
-        if self.buf.len() != len || crc32fast::hash(&self.buf) != crc {
-            return Err(invalid());
-        }
-        self.checksum
-            .combine(&crc32fast::Hasher::new_with_initial_len(crc, len as u64));
-        self.bytes = self.bytes.checked_add(len as u64).ok_or_else(invalid)?;
-        self.pos = 0;
-        Ok(())
-    }
-}
-
-impl<R: Read> Read for Decoder<R> {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if self.ended || out.is_empty() {
-            return Ok(0);
-        }
-        if self.pos == self.buf.len() {
-            self.next()?;
-        }
-        let n = (self.buf.len() - self.pos).min(out.len());
-        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
-        self.pos += n;
-        Ok(n)
-    }
-}
+mod decoder;
+pub(super) use decoder::Decoder;
 
 #[cfg(test)]
 mod tests {
@@ -215,6 +107,19 @@ mod tests {
         let serial = roundtrip(&data, 1);
         let parallel = roundtrip(&data, 2);
         assert!(parallel == serial);
+        for threads in [2, 8] {
+            let mut reader = Decoder::with_threads(parallel.as_slice(), threads).unwrap();
+            let mut restored = vec![];
+            reader.read_to_end(&mut restored).unwrap();
+            assert!(restored == data);
+        }
+        let mut corrupt = parallel.clone();
+        let second = 21 + u32::from_le_bytes(corrupt[13..17].try_into().unwrap()) as usize;
+        corrupt[second + 9] ^= 1;
+        let mut reader = Decoder::with_threads(corrupt.as_slice(), 4).unwrap();
+        let mut restored = vec![];
+        assert!(reader.read_to_end(&mut restored).is_err());
+        assert_eq!(restored.len(), BLOCK);
         assert!(decode(&parallel[..parallel.len() - 1]).is_err());
     }
 

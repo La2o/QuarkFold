@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 384" width="384" height="384" role="img" aria-label="QuarkFold">
+  <defs>
+    <linearGradient id="ribbon" x1="0" y1="0" x2=".85" y2="1">
+      <stop stop-color="#0079ff"/><stop offset="1" stop-color="#0033e8"/>
+    </linearGradient>
+    <linearGradient id="fold" x1=".2" y1=".9" x2=".9" y2=".18">
+      <stop stop-color="#0035ed"/><stop offset=".76" stop-color="#0024bf"/><stop offset="1" stop-color="#00158f"/>
+    </linearGradient>
+    <linearGradient id="tip" x1=".1" y1=".2" x2="1" y2=".75">
+      <stop stop-color="#00baff"/><stop offset="1" stop-color="#00e2fc"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#fold)" fill-rule="evenodd" d="M18 114 113 23H264L356 110V226L248 345H114L18 258ZM111 158V248L139 270 251 241 264 254V147L226 109H157Z"/>
+  <path fill="url(#ribbon)" d="M18 114 113 23H264L157 109 111 158 18 258Z"/>
+  <path fill="url(#ribbon)" d="M264 23 356 110V226L226 109Z"/>
+  <path fill="url(#ribbon)" d="M18 258 111 213V248L139 270 248 345H114Z"/>
+  <path fill="url(#tip)" d="M139 270 251 241 367 362H279Z"/>
+</svg>

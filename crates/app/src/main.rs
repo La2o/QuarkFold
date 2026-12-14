@@ -59,6 +59,8 @@ struct App {
     recommendation: Option<Recommendation>,
     preset: Preset,
     results: Vec<Measurement>,
+    winner: Option<std::sync::Arc<quarkfold_engine::VerifiedArchives>>,
+    logo: TextureHandle,
     destination: Option<PathBuf>,
     anchor: Option<usize>,
 }
@@ -71,7 +73,14 @@ impl App {
             .nth(1)
             .map(PathBuf::from)
             .unwrap_or_else(home);
+        let icon = app_icon();
+        let image = ColorImage::from_rgba_unmultiplied(
+            [icon.width as usize, icon.height as usize],
+            &icon.rgba,
+        );
         let mut app = Self {
+            winner: None,
+            logo: ctx.load_texture("QuarkFold", image, TextureOptions::LINEAR),
             dark,
             drives: drives::roots(),
             folder: home(),
@@ -172,6 +181,8 @@ impl App {
                 self.message = "Viewing archive".into();
             }
             Ok(Done::Created(p, s)) => {
+                self.results.clear();
+                self.winner = None;
                 self.remember(&p);
                 self.browse(p.parent().unwrap().to_owned());
                 if let Some(i) = self.rows.iter().position(|e| e.name == filename(&p)) {
@@ -191,7 +202,8 @@ impl App {
             Ok(Done::Tested(s)) => {
                 self.message = format!("Test passed   ·   {} entries   ·   {duration}", s.count)
             }
-            Ok(Done::Bench(results)) => {
+            Ok(Done::Bench(results, winner)) => {
+                self.winner = Some(winner);
                 self.results = results;
                 self.message = "Benchmark complete".into();
             }
@@ -315,11 +327,17 @@ impl eframe::App for App {
     }
 }
 
+fn app_icon() -> IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/quarkfold.png"))
+        .expect("Embedded app icon")
+}
+
 fn main() -> eframe::Result<()> {
     eframe::run_native(
         "QuarkFold",
         eframe::NativeOptions {
             viewport: ViewportBuilder::default()
+                .with_icon(app_icon())
                 .with_inner_size([1050., 660.])
                 .with_min_inner_size([830., 480.])
                 .with_drag_and_drop(true),

@@ -27,7 +27,7 @@ def winner(a, b, *, timing=False):
     label = "QFold" if a < b else "Zstd"
     percent = 100 * abs(a - b) / max(a, b)
     gap = f"{percent:.1f}%" if percent >= 0.1 else "<0.1%"
-    return f"{label} by {gap}"
+    return f"![Best](assets/best.svg) {label} by {gap}"
 
 
 def render(paths, combined):

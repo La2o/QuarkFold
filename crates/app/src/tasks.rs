@@ -17,6 +17,7 @@ pub enum Task {
     Extract(PathBuf, PathBuf),
     Test(PathBuf),
     Bench(Vec<PathBuf>),
+    Save(Arc<engine::VerifiedArchives>, PathBuf),
 }
 pub enum Done {
     Analyzed(Recommendation),
@@ -24,7 +25,7 @@ pub enum Done {
     Created(PathBuf, Summary),
     Extracted(PathBuf, Summary),
     Tested(Summary),
-    Bench(Vec<Measurement>),
+    Bench(Vec<Measurement>, Arc<engine::VerifiedArchives>),
 }
 pub struct Running {
     pub label: &'static str,
@@ -40,6 +41,7 @@ impl Running {
             Task::Create(..) => "Creating archive",
             Task::Extract(..) => "Extracting",
             Task::Test(_) => "Testing archive",
+            Task::Save(..) => "Saving verified archive",
             Task::Bench(_) => "Benchmarking formats",
         };
         let (tx, rx) = mpsc::channel();
@@ -64,9 +66,12 @@ impl Running {
                     }
                     Task::Test(path) => Done::Tested(engine::test(&path, &active)?),
                     Task::Bench(paths) => {
-                        let mut results = Vec::new();
-                        engine::benchmark(&paths, &active, |m| results.push(m))?;
-                        Done::Bench(results)
+                        let (results, winner) = engine::compare_and_keep(&paths, &active)?;
+                        Done::Bench(results, Arc::new(winner))
+                    }
+                    Task::Save(archive, out) => {
+                        let summary = archive.save(&out, &active)?;
+                        Done::Created(out, summary)
                     }
                 })
             };

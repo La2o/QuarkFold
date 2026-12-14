@@ -13,15 +13,30 @@ struct Source {
     modified: SystemTime,
 }
 
+fn validate_type(meta: &fs::Metadata) -> Result<()> {
+    ensure!(
+        meta.is_file() || meta.is_dir(),
+        "Unsupported link or special file"
+    );
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(
+            meta.file_attributes() & 0x400 == 0,
+            "Reparse points are unsupported"
+        );
+    }
+
+    Ok(())
+}
+
 fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<Source>, Index)> {
     job.check()?;
     let mut index = Index::default();
     let mut sources = Vec::new();
     for input in inputs {
-        ensure!(
-            !input.symlink_metadata()?.is_symlink(),
-            "Cannot archive symbolic links"
-        );
+        let initial = input.symlink_metadata()?;
+        ensure!(!initial.is_symlink(), "Cannot archive symbolic links");
         let root = input
             .canonicalize()
             .with_context(|| input.display().to_string())?;
@@ -32,25 +47,33 @@ fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<
         let parent = root
             .parent()
             .context("Choose a file or folder below the drive root")?;
+        if initial.is_file() {
+            validate_type(&initial)?;
+            let name = root
+                .file_name()
+                .and_then(|n| n.to_str())
+                .context("Filename is not UTF-8")?
+                .to_owned();
+            let entry = Entry {
+                name,
+                dir: false,
+                size: initial.len(),
+            };
+            index.register(&entry, job)?;
+            sources.push(Source {
+                path: root,
+                entry,
+                modified: initial.modified()?,
+            });
+            continue;
+        }
         for item in walkdir::WalkDir::new(&root)
             .follow_links(false)
             .sort_by_file_name()
         {
             let item = item?;
             let meta = item.metadata()?;
-            ensure!(
-                meta.is_file() || meta.is_dir(),
-                "Unsupported link or special file: {}",
-                item.path().display()
-            );
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                ensure!(
-                    meta.file_attributes() & 0x400 == 0,
-                    "Reparse points are unsupported"
-                );
-            }
+            validate_type(&meta)?;
             let path = item.into_path();
             let name = path
                 .strip_prefix(parent)?
@@ -86,28 +109,40 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
     let (sources, index) = collect(inputs, Some(&output), job)?;
     job.total.store(index.bytes, Relaxed);
     job.done.store(0, Relaxed);
-    let mut stage = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
-    let mut file = BufWriter::with_capacity(256 << 10, stage.as_file_mut());
-    match format {
-        Zip => write_zip(&mut file, &sources, job)?,
-        Seven => {
-            let mut archive = sevenz_rust2::ArchiveWriter::new(&mut file)?;
-            for s in &sources {
-                job.check()?;
-                let entry = sevenz_rust2::ArchiveEntry::from_path(&s.path, s.entry.name.clone());
-                let data = if s.entry.dir {
-                    None
-                } else {
-                    Some(Tracked(File::open(&s.path)?, job))
-                };
-                archive.push_archive_entry(entry, data)?;
+    let parent = output.parent().unwrap();
+    let stage = if format == Qf
+        && let [s] = sources.as_slice()
+        && !s.entry.dir
+        && s.entry.size <= qf::COMPACT_LIMIT
+        && s.entry.name.len() <= 100
+    {
+        compact_archive(s, parent, job)?
+    } else {
+        let mut stage = tempfile::NamedTempFile::new_in(parent)?;
+        let mut file = BufWriter::with_capacity(256 << 10, stage.as_file_mut());
+        match format {
+            Zip => write_zip(&mut file, &sources, job)?,
+            Seven => {
+                let mut archive = sevenz_rust2::ArchiveWriter::new(&mut file)?;
+                for s in &sources {
+                    job.check()?;
+                    let entry =
+                        sevenz_rust2::ArchiveEntry::from_path(&s.path, s.entry.name.clone());
+                    let data = if s.entry.dir {
+                        None
+                    } else {
+                        Some(Tracked(File::open(&s.path)?, job))
+                    };
+                    archive.push_archive_entry(entry, data)?;
+                }
+                archive.finish()?;
             }
-            archive.finish()?;
+            _ => write_tar(&mut file, &sources, format, job)?,
         }
-        _ => write_tar(&mut file, &sources, format, job)?,
-    }
-    file.flush()?;
-    drop(file);
+        file.flush()?;
+        drop(file);
+        stage
+    };
     for s in &sources {
         job.check()?;
         if !s.entry.dir {
@@ -122,6 +157,56 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
     let summary = index.summary(stage.as_file().metadata()?.len());
     stage.persist_noclobber(output)?;
     Ok(summary)
+}
+
+// A regular file with a short name needs exactly one GNU header, its
+// 512-byte-aligned payload and two zero records. Long names continue through
+// tar::Builder so the GNU extended name records are preserved.
+fn compact_archive(s: &Source, parent: &Path, job: &Job) -> Result<tempfile::NamedTempFile> {
+    let pack = || -> Result<Vec<u8>> {
+        let mut file = File::open(&s.path)?;
+        let mut header = tar::Header::new_gnu();
+        header.set_metadata(&file.metadata()?);
+        header.set_size(s.entry.size);
+        header.set_path(&s.entry.name)?;
+        header.set_cksum();
+        let n = s.entry.size as usize;
+        let length = 512 + n.next_multiple_of(512) + 1024;
+        let mut raw = Vec::with_capacity(length);
+        raw.extend_from_slice(header.as_bytes());
+        job.check()?;
+        let count = Read::by_ref(&mut file)
+            .take(s.entry.size + 1)
+            .read_to_end(&mut raw)?;
+        ensure!(count == n, "Source changed during compression");
+        job.done.store(s.entry.size, Relaxed);
+        raw.resize(length, 0);
+        let mut encoded = Vec::with_capacity(length + 34);
+        let level = job.options.preset.level(1, 3, 12) as i32;
+        qf::single(&mut encoded, level, s.entry.size, raw)?;
+        Ok(encoded)
+    };
+    let stage = || tempfile::NamedTempFile::new_in(parent);
+    // Hide temporary file creation behind the read and compression. For a
+    // very short file the thread startup costs more than the work it hides.
+    let (mut output, packed) = if job.options.threads > 1 && s.entry.size >= 4 << 10 {
+        std::thread::scope(|scope| -> Result<_> {
+            let Ok(task) = std::thread::Builder::new().spawn_scoped(scope, stage) else {
+                return Ok((stage()?, pack()?));
+            };
+            let data = pack()?;
+            Ok((
+                task.join()
+                    .map_err(|_| anyhow::anyhow!("Staging worker stopped"))??,
+                data,
+            ))
+        })?
+    } else {
+        (stage()?, pack()?)
+    };
+    job.check()?;
+    output.write_all(&packed)?;
+    Ok(output)
 }
 
 fn zip_entry<W: Write + Seek>(zip: &mut ZipWriter<W>, s: &Source, job: &Job) -> Result<()> {
@@ -398,6 +483,32 @@ fn compare_in_memory() -> Result<()> {
                     input.len() as f64 / seconds / 1e6
                 );
             }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn compact_file_matches_streaming_encoder() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let input = tmp.path().join("short file.txt");
+    for n in [0, 1, 511, 512, 513, 4096, 32768, 196609, 768 << 10] {
+        let data: Vec<_> = (0..n).map(|i| (i % 251) as u8).collect();
+        fs::write(&input, &data)?;
+        for preset in [Preset::Fast, Preset::Balanced, Preset::Small] {
+            let mut job = Job::default();
+            job.options.preset = preset;
+            job.options.threads = 2;
+            let inputs = std::slice::from_ref(&input);
+            let output = tmp.path().join(format!("{n}-{preset:?}.qfold"));
+            create(&output, inputs, &job)?;
+            let (sources, _) = collect(inputs, None, &job)?;
+            let mut expected = vec![];
+            write_tar(&mut expected, &sources, Qf, &job)?;
+            ensure!(
+                fs::read(output)? == expected,
+                "Framing differs at {n} bytes"
+            );
         }
     }
     Ok(())

@@ -34,7 +34,8 @@ def summarize(path):
 
 
 FORMATS = {
-    "qfold": "**QuarkFold v2**",
+    "qfold": "QuarkFold v2",
+    "rar": "RAR",
     "tar.zst": "Zstandard",
     "tar.lz4": "LZ4",
     "tar.sz": "Snappy",
@@ -65,7 +66,7 @@ def render(path, detailed):
         fields.extend(f"{t:,.2f}" if detailed else f"{t:,.1f}" for t in values[1:])
         for i, value in enumerate(values):
             if ext != "tar" and value == best[i]:
-                fields[i] = f"**{fields[i]}**"
+                fields[i] = f"![Best](assets/best.svg) {fields[i]}"
         if not detailed:
             del fields[2]
         name = FORMATS.get(ext, ext)

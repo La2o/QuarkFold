@@ -22,6 +22,10 @@ A v2 block expands to 1–2,097,152 bytes. Its stored size must be positive and 
 
 Blocks are independent. For kinds 2–4 the Zstandard output length must equal the original block length. A decoder must check each reconstructed length and CRC before returning the block. The final CRC covers the concatenated original bytes, including TAR padding. Both CRCs use the IEEE CRC-32 implemented by `crc32fast`. They detect accidental changes and do not authenticate the sender.
 
+## Reading blocks
+
+For archives at least 1 MiB on disk, the reader can decode up to eight blocks in parallel. It keeps at most one more block in flight than the number of workers, reuses buffers and delivers checked blocks in their original order. It combines the verified CRCs using each block's original length, then checks the total length, stream CRC and end of file. Smaller archives and single-threaded jobs decode sequentially.
+
 ## Binary transforms
 
 **Kind 3** interprets each pair of original bytes as a little-endian u16. Subtract the preceding sample modulo 2^16, starting with zero. Interpret the result as a signed 16-bit value and zigzag encode it. Store all low bytes in order, then all high bytes, then the original trailing byte if the length is odd. To decode, pair the two planes, undo zigzag and accumulate the differences modulo 2^16. Append the trailing byte unchanged.
@@ -29,6 +33,8 @@ Blocks are independent. For kinds 2–4 the Zstandard output length must equal t
 **Kind 4** uses a stride from 2 through 64, no larger than the original block length. For each column index `i` from 0 to stride minus one, concatenate original bytes at offsets `i`, `i + stride` and so on until the block ends. To decode, fill the output at those offsets in the same order. The last record can be incomplete. The stride byte counts towards the stored length.
 
 ## Writer choices
+
+For a single regular file of at most 768 KiB with a name of at most 100 UTF-8 bytes, the writer can build the GNU TAR header, content, padding and two end records directly in one buffer. When at least two threads are available, it can prepare the output file while compressing inputs of 4 KiB or more. The same block selection, levels and checksums apply to both paths.
 
 For selections up to 768 KiB the writer adds 4 KiB for TAR metadata and rounds up to a multiple of 64 KiB. This usually keeps a small input in a single block so matches can span the whole file. Extra headers spill into subsequent blocks. For larger inputs the writer targets eight blocks, rounding up to multiples of 64 KiB and clamping the block size to 256 KiB–2 MiB.
 

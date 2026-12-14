@@ -202,7 +202,14 @@ impl<'a> Scan<'a> {
             f => {
                 let reader: Box<dyn Read> = match f {
                     Tar => Box::new(input),
-                    Qf => Box::new(qf::Decoder::new(input)?),
+                    Qf => {
+                        let threads = if packed >= 1 << 20 {
+                            self.job.options.threads
+                        } else {
+                            1
+                        };
+                        Box::new(qf::Decoder::with_threads(input, threads)?)
+                    }
                     Zstd => Box::new(zstd::Decoder::with_buffer(input)?),
                     Lz4 => Box::new(lz4_flex::frame::FrameDecoder::new(input)),
                     Gzip => Box::new(flate2::read::MultiGzDecoder::new(input)),

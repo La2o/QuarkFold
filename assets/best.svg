@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="62" height="20" viewBox="0 0 62 20" role="img" aria-label="Best">
+  <rect width="62" height="20" rx="5" fill="#42e490"/>
+  <path d="m6 10 3 3 6-7" fill="none" stroke="#052e20" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="37" y="14.2" text-anchor="middle" font-family="Arial,Helvetica,sans-serif" font-size="12" font-weight="bold" letter-spacing=".45" fill="#052e20">BEST</text>
+</svg>

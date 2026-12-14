@@ -257,8 +257,73 @@ pub struct Measurement {
     pub testing: Duration,
 }
 pub fn benchmark(paths: &[PathBuf], job: &Job, mut report: impl FnMut(Measurement)) -> Result<()> {
+    run_trials(paths, job, false, &mut report).map(|_| ())
+}
+
+/// Keeps the smallest tested archive and a ZIP for sharing until dismissed.
+pub struct VerifiedArchives {
+    dir: tempfile::TempDir,
+    smallest: Format,
+    summary: Summary,
+    zip: Summary,
+}
+
+impl VerifiedArchives {
+    pub fn smallest(&self) -> Format {
+        self.smallest
+    }
+
+    pub fn zip_extra_bytes(&self) -> u64 {
+        self.zip.packed - self.summary.packed
+    }
+
+    /// Copy the snapshot matching the selected extension without re-reading the inputs.
+    pub fn save(&self, output: &Path, job: &Job) -> Result<Summary> {
+        let format = Format::detect(output)?;
+        let summary = match format {
+            Zip => self.zip,
+            f if f == self.smallest => self.summary,
+            _ => anyhow::bail!("No saved archive with this extension"),
+        };
+        let path = self.dir.path().join(format!("sample.{}", format.ext()));
+        let output = destination(output)?;
+        job.check()?;
+        job.total.store(summary.packed, Relaxed);
+        job.done.store(0, Relaxed);
+        let mut stage = tempfile::NamedTempFile::new_in(output.parent().unwrap())?;
+        let mut source = Tracked(File::open(path)?, job);
+        let copied = io::copy(&mut source, &mut stage)?;
+        ensure!(copied == summary.packed, "Incomplete archive copy");
+        job.check()?;
+        stage.persist_noclobber(output)?;
+        Ok(summary)
+    }
+}
+
+pub fn compare_and_keep(
+    paths: &[PathBuf],
+    job: &Job,
+) -> Result<(Vec<Measurement>, VerifiedArchives)> {
+    let mut results = vec![];
+    let winner =
+        run_trials(paths, job, true, &mut |m| results.push(m))?.context("No benchmark result")?;
+    Ok((results, winner))
+}
+
+fn run_trials(
+    paths: &[PathBuf],
+    job: &Job,
+    retain: bool,
+    report: &mut impl FnMut(Measurement),
+) -> Result<Option<VerifiedArchives>> {
     let dir = tempfile::tempdir()?;
-    for format in Format::BENCH {
+    let mut best: Option<(PathBuf, Format, Summary)> = None;
+    // Try ZIP last to keep temporary storage bounded to two archives.
+    let mut formats = Format::BENCH;
+    if retain {
+        formats.sort_by_key(|&f| f == Zip);
+    }
+    for format in formats {
         let output = dir.path().join(format!("sample.{}", format.ext()));
         let start = Instant::now();
         let summary = create(&output, paths, job)?;
@@ -274,7 +339,32 @@ pub fn benchmark(paths: &[PathBuf], job: &Job, mut report: impl FnMut(Measuremen
             packing,
             testing: start.elapsed(),
         });
-        fs::remove_file(output)?;
+        if retain && format == Zip {
+            let (old, smallest, best_summary) = best.context("No previous trial")?;
+            let (smallest, best_summary) = if summary.packed <= best_summary.packed {
+                fs::remove_file(old)?;
+                (Zip, summary)
+            } else {
+                (smallest, best_summary)
+            };
+            return Ok(Some(VerifiedArchives {
+                dir,
+                smallest,
+                summary: best_summary,
+                zip: summary,
+            }));
+        }
+        if retain
+            && best
+                .as_ref()
+                .is_none_or(|(_, _, prior)| summary.packed < prior.packed)
+        {
+            if let Some((old, _, _)) = best.replace((output, format, summary)) {
+                fs::remove_file(old)?;
+            }
+        } else {
+            fs::remove_file(output)?;
+        }
     }
-    Ok(())
+    Ok(None)
 }

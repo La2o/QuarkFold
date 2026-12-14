@@ -16,7 +16,7 @@ struct Slot {
 }
 
 impl Slot {
-    fn new(plan: &Plan, position: usize) -> io::Result<Self> {
+    fn new(plan: &Plan, position: usize, raw: Vec<u8>) -> io::Result<Self> {
         let size = plan.size;
         let level = plan.level_for(position);
         let mut encoder = zstd::bulk::Compressor::new(level)?;
@@ -25,7 +25,7 @@ impl Slot {
             encoder.set_parameter(zstd::zstd_safe::CParameter::MinMatch(6))?;
         }
         Ok(Self {
-            raw: Vec::with_capacity(size),
+            raw,
             packed: Vec::with_capacity(zstd::zstd_safe::compress_bound(size)),
             encoder,
             kind: RAW,
@@ -94,6 +94,8 @@ impl Slot {
     }
 }
 
+pub(crate) const COMPACT_LIMIT: u64 = 768 << 10;
+
 struct Plan {
     size: usize,
     workers: usize,
@@ -105,7 +107,7 @@ impl Plan {
     fn new(level: i32, threads: usize, bytes: u64) -> Self {
         // Keep a short file's history together. Allow room for TAR headers,
         // padding and the end marker. Extra metadata can still spill safely.
-        let compact = bytes <= 768 << 10;
+        let compact = bytes <= COMPACT_LIMIT;
         let target = if compact {
             bytes + 4096
         } else {
@@ -166,6 +168,24 @@ impl Plan {
     }
 }
 
+/// Compress an already framed short TAR in its source buffer. This uses the
+/// same plan, filters, headers and CRCs as streaming, with no additional copy.
+pub(crate) fn single(out: &mut dyn Write, level: i32, bytes: u64, raw: Vec<u8>) -> io::Result<()> {
+    let plan = Plan::new(level, 1, bytes);
+    debug_assert!(!raw.is_empty() && raw.len() <= plan.size);
+    let mut slot = Slot::new(&plan, 0, raw)?.compress()?;
+    let mut checksum = crc32fast::Hasher::new();
+    out.write_all(MAGIC)?;
+    slot.emit(out, &mut checksum)?;
+    finish(out, checksum)
+}
+
+fn finish(out: &mut dyn Write, checksum: crc32fast::Hasher) -> io::Result<()> {
+    out.write_all(&[END])?;
+    out.write_all(&checksum.total_len().to_le_bytes())?;
+    out.write_all(&checksum.finalize().to_le_bytes())
+}
+
 pub(crate) fn encode(
     out: &mut dyn Write,
     level: i32,
@@ -196,13 +216,7 @@ pub(crate) fn encode(
     };
     fill(&mut writer)?;
     writer.flush()?;
-    writer.out.write_all(&[END])?;
-    writer
-        .out
-        .write_all(&writer.checksum.total_len().to_le_bytes())?;
-    writer
-        .out
-        .write_all(&writer.checksum.finalize().to_le_bytes())?;
+    finish(writer.out, writer.checksum)?;
     Ok(())
 }
 
@@ -257,7 +271,11 @@ impl Write for Encoder<'_> {
             self.current = Some(if self.pending.len() >= self.limit {
                 self.receive()?
             } else {
-                Slot::new(&self.plan, self.pending.len())?
+                Slot::new(
+                    &self.plan,
+                    self.pending.len(),
+                    Vec::with_capacity(self.plan.size),
+                )?
             });
         }
         let buf = &mut self.current.as_mut().unwrap().raw;

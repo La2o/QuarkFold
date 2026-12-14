@@ -1,48 +1,65 @@
-# QuarkFold
+# <img src="assets/quarkfold.png" width="48" alt=""> QuarkFold
 
-QuarkFold is a desktop archiver and command-line utility written in Rust. The desktop and CLI use the same engine. The layout follows the shared-engine approach of [Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager). The project has no external archiver dependency at runtime.
+QuarkFold is a desktop archiver and command-line tool for Windows, macOS and Linux. Both use one Rust engine, following the architecture of [Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager). No external archiver is required.
+
+## Compare once, save your choice
+
+Select files and click **Add → Compare formats**. QuarkFold creates and tests seven archives using your files. Green checks identify the smallest archive and the fastest creation and test times.
+
+- **Save the smallest** to keep the most space. The app warns you when the recipient needs QuarkFold for an experimental `.qfold` archive.
+- **Save ZIP** for easier sharing. The button shows how much extra space ZIP takes. If ZIP is already smallest, you get one button.
+
+Both choices save the copy from the comparison without recompressing. Keep the inputs unchanged during the run. The comparison needs temporary space for up to two archives. Closing the results discards them. For a quick recommendation from a sample, use [Auto](#quarkfold-auto).
+
+[Build and run](#try-it) · [Full benchmark results](BENCHMARKS.md) · [Current limits](#current-limits)
 
 ## Archive benchmarks
 
 ### QuarkFold vs Zstandard
 
-Each row is one archive containing the entire folder. **Bold** marks the smaller archive and the faster median creation time. Both writers use QuarkFold's Balanced preset. The experimental `.qfold` format uses Zstandard internally alongside its own predictors.
+Each row covers one folder. We compared `.qfold` and `.tar.zst` using the same app and Balanced preset. QFold uses Zstandard internally alongside its own predictors. A green badge marks a win. Time gaps under 1 ms are labeled **Close**.
 
-| Input | .qfold size | .tar.zst size | .qfold time | .tar.zst time |
-|---|---:|---:|---:|---:|
-| Silesia · 12 files | **63.59 MB** | 66.22 MB | **136.64 ms** | 144.71 ms |
-| Canterbury · 11 files | **629.76 KB** | 632.88 KB | **16.85 ms** | 20.10 ms |
-| Rust source · 17 files | **35.25 KB** | 38.01 KB | 13.71 ms | **12.39 ms** |
+| Input | QFold (bytes) | Zstd (bytes) | Smaller | QFold (ms) | Zstd (ms) | Faster |
+|---|---:|---:|---|---:|---:|---|
+| Silesia | 63,588,768 | 66,217,133 | ![Best](assets/best.svg) QFold by 4.0% | 138.43 | 155.68 | ![Best](assets/best.svg) QFold by 11.1% |
+| Canterbury | 629,760 | 632,879 | ![Best](assets/best.svg) QFold by 0.5% | 14.81 | 16.86 | ![Best](assets/best.svg) QFold by 12.2% |
+| Rust source | 35,254 | 38,006 | ![Best](assets/best.svg) QFold by 7.2% | 10.93 | 10.47 | Close |
+| Extra checks | 67,799,186 | 67,805,631 | ![Best](assets/best.svg) QFold by <0.1% | 44.96 | 54.92 | ![Best](assets/best.svg) QFold by 18.1% |
 
-When compressed **one file at a time**, QuarkFold made smaller archives than Zstandard on 11 of 11 Canterbury files, up from 3 of 11 before tuning. Tiny files can still take longer. On repeated text, Zstandard made the smaller archive.
+On individual files, QFold made smaller archives in 44 of 45 cases. All 49 QFold outputs matched the previous build byte for byte. Small files still favor Zstandard for speed. With process startup removed, QFold was faster on 10 of 28 Canterbury and Rust files.
 
-[Per-file comparisons and changes since the previous build](BENCHMARKS.md#quarkfold-vs-zstandard) · [How to reproduce](BENCHMARKS.md#public-data)
+[Individual files](BENCHMARKS.md#individual-files) · [Small-file timings](BENCHMARKS.md#small-files-without-process-startup) · [How to reproduce](BENCHMARKS.md#public-data)
 
 ### All formats on Silesia
 
-This earlier three-run comparison covers all 11 writable formats and two standalone 7-Zip tests. The input was **211.94 MB**. Rows are sorted by creation time. **Bold numbers** mark the best results among compressed formats.
+Six tools compressed the same 211.94 MB folder. Among compressed formats, `.qfold` finished first for creation and extraction. QuarkFold's 7Z writer saved another 14.38 MB but took almost 49 seconds to create the archive. On [Canterbury](BENCHMARKS.md#canterbury-results), standalone 7-Zip produced the smallest file.
 
 | Format | App | Archive (MB) | Space saved | Create (ms) | Extract (ms) |
 |---|---|---:|---:|---:|---:|
-| **QuarkFold v2** | QuarkFold | 63.59 | 70.0% | **126.5** | 239.5 |
-| Zstandard | QuarkFold | 66.22 | 68.8% | 130.5 | 251.7 |
-| Snappy | QuarkFold | 103.11 | 51.3% | 343.9 | 192.0 |
-| LZ4 | QuarkFold | 101.81 | 52.0% | 362.3 | **152.6** |
-| Gzip | QuarkFold | 68.92 | 67.5% | 1,986.2 | 350.7 |
-| ZIP | QuarkFold | 68.90 | 67.5% | 2,021.9 | 364.4 |
-| Brotli | QuarkFold | 69.43 | 67.2% | 4,233.3 | 423.8 |
-| ZIP | 7-Zip | 65.64 | 69.0% | 4,258.4 | 692.8 |
-| Bzip2 | QuarkFold | 55.38 | 73.9% | 9,199.4 | 3,339.2 |
-| 7Z | 7-Zip | 49.60 | 76.6% | 15,675.8 | 829.5 |
-| XZ | QuarkFold | 49.96 | 76.4% | 42,205.8 | 1,899.5 |
-| 7Z | QuarkFold | **49.21** | 76.8% | 51,469.7 | 1,573.4 |
-| TAR (no compression) | QuarkFold | 211.95 | None | 94.2 | 93.8 |
+| QuarkFold v2 | QuarkFold | 63.59 | 70.0% | ![Best](assets/best.svg) 109.3 | ![Best](assets/best.svg) 81.5 |
+| Zstandard | QuarkFold | 66.22 | 68.8% | 123.3 | 221.4 |
+| Snappy | QuarkFold | 103.11 | 51.3% | 306.2 | 184.6 |
+| LZ4 | QuarkFold | 101.81 | 52.0% | 336.0 | 141.2 |
+| Zstandard | bsdtar | 66.50 | 68.6% | 647.2 | 219.2 |
+| ZIP | QuarkFold | 68.90 | 67.5% | 1,806.3 | 374.9 |
+| ZIP | HatchZip | 68.90 | 67.5% | 1,935.1 | 148.5 |
+| Gzip | QuarkFold | 68.92 | 67.5% | 2,077.0 | 419.6 |
+| RAR | WinRAR | 54.21 | 74.4% | 2,217.5 | 386.5 |
+| Brotli | QuarkFold | 69.43 | 67.2% | 3,659.3 | 423.7 |
+| ZIP | 7-Zip | 65.64 | 69.0% | 3,894.3 | 640.0 |
+| ZIP | bsdtar | 68.20 | 67.8% | 4,292.3 | 282.4 |
+| ZIP | Python zipfile | 68.22 | 67.8% | 5,545.5 | 603.3 |
+| Bzip2 | QuarkFold | 55.38 | 73.9% | 7,993.8 | 3,434.5 |
+| 7Z | 7-Zip | 49.60 | 76.6% | 14,545.7 | 728.2 |
+| XZ | QuarkFold | 49.96 | 76.4% | 41,478.5 | 1,774.4 |
+| 7Z | QuarkFold | ![Best](assets/best.svg) 49.21 | 76.8% | 48,906.3 | 1,478.8 |
+| TAR (no compression) | QuarkFold | 211.95 | None | 86.4 | 90.8 |
 
-**Space saved** is the percentage removed from the original size. Lower times are better. TAR is the uncompressed reference. QuarkFold and Zstandard had overlapping creation times in this run.
+Lower sizes and times are better. Space saved measures the reduction from the input size. Uncompressed TAR is a reference and earns no badges. The RAR row uses WinRAR's console tool. QuarkFold reads RAR.
 
-Both comparisons used Windows x64, a Ryzen 7 9800X3D and up to eight compression workers. The first table uses nine runs after a warm-up. Both include startup and file I/O. Small time differences can vary across runs. Each comparison verifies the extracted file contents.
+These are local Windows x64 measurements on a Ryzen 7 9800X3D. The first table uses nine runs after a warm-up, the second uses three runs. Both include startup and disk I/O. Some development work overlapped the Silesia comparison. Results depend on the files, hardware and settings.
 
-[Full tables, settings and raw measurements](BENCHMARKS.md#all-writable-formats)
+[Full results with test times, versions and raw data](BENCHMARKS.md#all-writable-formats)
 
 ## Try it
 
@@ -50,7 +67,7 @@ Run `quarkfold-desktop` and select files or folders, then choose **Add**. Use Ct
 
 Use **Dark mode** or **Light mode** in the toolbar to switch themes. QuarkFold remembers the setting. Under **Drives**, click a drive letter to browse its root. Refresh updates the drive list. On macOS and Linux, this section shows the file system root and folders in common mount locations.
 
-Double-click an archive to browse its entries. **Test** reads the contents, checks declared sizes and verifies checksums where supported. **Extract all** asks for a new directory name. The up arrow returns to the file browser. **Benchmark** compares seven formats using the selected files and temporary storage. Compression and decompression run on a worker thread.
+Double-click an archive to browse its entries. **Test** reads the contents, checks declared sizes and verifies checksums where supported. **Extract all** asks for a new directory name. The up arrow returns to the file browser. **Benchmark** opens the same comparison as **Add → Compare formats**. Compression and decompression run on a worker thread.
 
 ```sh
 cargo build --release --workspace --locked
