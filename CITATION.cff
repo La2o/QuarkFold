@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "Please cite La2o as the creator of QuarkFold and the QFold (.qfold) archive format."
+type: software
+title: "QuarkFold"
+authors:
+  - family-names: "La2o"
+    website: "https://github.com/La2o"
+repository-code: "https://github.com/La2o/QuarkFold"
+url: "https://github.com/La2o/QuarkFold"
+abstract: "QuarkFold is a cross-platform desktop and command-line archiver by La2o, featuring the QFold (.qfold) archive format."

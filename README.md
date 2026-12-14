@@ -3,6 +3,10 @@
 </p>
 <h1 align="center">QuarkFold</h1>
 <p align="center">
+  QuarkFold and the <a href="QFOLD.md"><code>.qfold</code> archive format</a> were created by <strong><a href="https://github.com/La2o">La2o</a></strong>.<br>
+  <sub><a href="AUTHORS.md">Project history and credits</a> · <a href="CITATION.cff">How to cite QuarkFold</a></sub>
+</p>
+<p align="center">
   <strong>Compare archives on your own files. Save the smallest or share a ZIP.</strong><br>
   A desktop archiver and command-line tool for Windows, macOS and Linux, built in Rust.
 </p>
