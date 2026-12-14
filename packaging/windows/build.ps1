@@ -19,7 +19,7 @@ try {
         }
         if (-not (Test-Path -LiteralPath $MakeNSIS)) {
             # Use the portable compiler. No installation or PATH changes.
-            $url = 'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip'
+            $url = 'https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.13/nsis-3.13.zip'
             $hash = 'BA63DFFC4410EE89193E1CB5A41989991BD77C61068DA17E3156D136B7B0B3D8'
             Invoke-WebRequest -Uri $url -OutFile artifacts/nsis.zip
             if ((Get-FileHash artifacts/nsis.zip).Hash -ne $hash) { throw 'NSIS download checksum mismatch' }
