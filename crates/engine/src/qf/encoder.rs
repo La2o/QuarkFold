@@ -119,6 +119,10 @@ impl Plan {
         let compact = bytes <= COMPACT_LIMIT;
         let target = if compact {
             bytes + 4096
+        } else if level >= 10 {
+            // Size-first mode keeps up to 2 MiB of related bytes together.
+            // Account for TAR framing without exceeding the reader limit.
+            bytes.saturating_add(4096).min(BLOCK as u64)
         } else {
             bytes.div_ceil(8).clamp(256 << 10, BLOCK as u64)
         };
@@ -346,6 +350,16 @@ mod tests {
             assert!(plan.size as u64 >= bytes + 4096);
             assert!(plan.size <= BLOCK);
         }
+    }
+
+    #[test]
+    fn small_preset_retains_more_history_within_the_existing_limit() {
+        let length = 1024 * 1024;
+        let plan = Plan::new(12, 8, length);
+        assert!(plan.size as u64 >= length + 4096);
+        assert!(plan.size > Plan::new(3, 8, length).size);
+        assert_eq!(Plan::new(12, 8, 3 << 20).size, BLOCK);
+        assert_eq!(Plan::new(12, 8, u64::MAX).size, BLOCK);
     }
 
     #[test]

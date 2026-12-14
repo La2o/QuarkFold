@@ -3,6 +3,7 @@ use icons::{Icon, draw};
 
 mod dialogs;
 mod password;
+mod tools;
 use dialogs::{action_row, dialog, dialog_title, progress, result_table, selection};
 pub(super) use password::PasswordPrompt;
 
@@ -157,14 +158,19 @@ impl App {
                                 .unwrap_or_default();
                         }
                         if !files.is_empty() {
-                            self.start(ctx, Task::Bench(files));
+                            self.benchmark_inputs = files;
                         }
                     }
+                    if toolbar(ui, Icon::Parts, "Split / Join", c.violet, true) {
+                        self.parts_dialog = true;
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(14.);
-                        ui.label(RichText::new("QuarkFold").strong().size(17.).color(c.ink));
-                        ui.add(Image::new(&self.logo).fit_to_exact_size(Vec2::splat(38.)));
-                        ui.add_space(14.);
+                        if ui.available_width() >= 210. {
+                            ui.add_space(12.);
+                            ui.label(RichText::new("QuarkFold").strong().size(17.).color(c.ink));
+                            ui.add(Image::new(&self.logo).fit_to_exact_size(Vec2::splat(38.)));
+                        }
+                        ui.add_space(12.);
                         let label = if self.dark { "Light mode" } else { "Dark mode" };
                         let wide = ui.available_width() >= 122.;
                         let (rect, response) = ui.allocate_exact_size(
@@ -590,6 +596,10 @@ impl App {
             if response.should_close() {
                 self.error = None;
             }
+        } else if self.parts_dialog {
+            self.show_parts(ctx, c);
+        } else if !self.benchmark_inputs.is_empty() {
+            self.show_benchmark(ctx, c);
         } else if let Some(path) = self.extract_prompt.clone() {
             let response = dialog(ctx, "extract", c).show(ctx, |ui| {
                 ui.set_width(468.);
@@ -652,10 +662,10 @@ impl App {
                     }
                     if ui.add_enabled(!self.protect, Button::new("Compare formats"))
                         .on_disabled_hover_text("Comparison creates unencrypted temporary archives. Turn off password protection to compare.")
-                        .on_hover_text("Test seven formats and keep the smallest plus ZIP. Needs space for two temporary archives.")
+                        .on_hover_text("Compare seven or ten formats and keep the smallest plus ZIP.")
                         .clicked() {
                         let files = std::mem::take(&mut self.pending);
-                        self.start(ctx, Task::Bench(files));
+                        self.benchmark_inputs = files;
                     }
                     if ui.button("Cancel").clicked() {
                         self.pending.clear();
@@ -687,11 +697,32 @@ impl App {
                 ui.add_space(6.);
                 ScrollArea::both()
                     .id_salt("comparison-table")
-                    .max_height((ctx.content_rect().height() - 245.).max(128.))
+                    .max_height((ctx.content_rect().height() - 272.).max(128.))
                     .auto_shrink([false, true])
                     .show(ui, |ui| result_table(ui, &self.results, c));
                 ui.add_space(8.);
-                ui.label(RichText::new("Checks mark the smallest archive and the fastest creation and test times.").color(c.muted).size(13.));
+                ui.horizontal(|ui| {
+                    ui.label("Part size");
+                    ui.add(DragValue::new(&mut self.part_mib).range(1..=262144).suffix(" MiB"))
+                        .on_hover_text("Use this limit in Split / Join after saving. The checksum file is separate.");
+                    let best = self.results.iter().find(|m| m.format == format).unwrap().summary.packed;
+                    let parts = |n: u64| n.div_ceil(self.part_mib << 20).max(1);
+                    let count = parts(best);
+                    let zip = parts(best + winner.zip_extra_bytes());
+                    if count > quarkfold_engine::volumes::MAX_PARTS as u64 {
+                        ui.colored_label(c.amber, "Increase the size to stay under 10,000 parts.");
+                    } else {
+                        let label = if count == 1 { "part" } else { "parts" };
+                        ui.colored_label(c.blue, format!(".{} fits in {count} {label}", format.ext()));
+                        if format != Format::Zip {
+                            if zip > quarkfold_engine::volumes::MAX_PARTS as u64 {
+                                ui.colored_label(c.amber, "ZIP exceeds 9,999 parts");
+                            } else {
+                                ui.label(format!("·   ZIP needs {zip}"));
+                            }
+                        }
+                    }
+                });
                 if format == Format::Zip {
                     ui.label("ZIP is the smallest. Save the tested copy without recompressing.");
                 } else {

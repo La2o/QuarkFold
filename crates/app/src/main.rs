@@ -92,6 +92,10 @@ struct App {
     password_prompt: Option<view::PasswordPrompt>,
     recommendation: Option<Recommendation>,
     preset: Preset,
+    benchmark_inputs: Vec<PathBuf>,
+    extended: bool,
+    parts_dialog: bool,
+    part_mib: u64,
     results: Vec<Measurement>,
     winner: Option<std::sync::Arc<quarkfold_engine::VerifiedArchives>>,
     logo: TextureHandle,
@@ -137,6 +141,10 @@ impl App {
             password_prompt: None,
             recommendation: None,
             preset: Preset::Balanced,
+            benchmark_inputs: vec![],
+            extended: false,
+            parts_dialog: false,
+            part_mib: 100,
             results: vec![],
             destination: None,
             anchor: None,
@@ -189,6 +197,7 @@ impl App {
         let mut job = Job::default();
         job.track_items();
         job.options.preset = self.preset;
+        job.options.extended_benchmark = self.extended && matches!(task, Task::Bench(_));
         job.options.deduplicate = self.deduplicate
             && self.format == Some(Format::Qf)
             && matches!(task, Task::Create(_, path) if Format::detect(path).ok() == Some(Format::Qf));
@@ -265,6 +274,17 @@ impl App {
             Ok(Done::Extracted(p, s)) => {
                 self.message = format!("Extracted {} items in {duration}", s.count);
                 self.destination = Some(p);
+            }
+            Ok(Done::Parts(path, count, joined)) => {
+                self.browse(path.parent().unwrap_or(&self.folder).to_owned());
+                if let Some(i) = self.rows.iter().position(|e| e.name == filename(&path)) {
+                    self.selected.insert(i);
+                }
+                self.message = if joined {
+                    format!("Verified and joined {count} parts in {duration}")
+                } else {
+                    format!("Saved {count} parts and SHA256SUMS in {duration}")
+                };
             }
             Ok(Done::Tested(s)) => {
                 self.message = format!("Test passed   ·   {} entries   ·   {duration}", s.count)
@@ -350,6 +370,8 @@ impl eframe::App for App {
             && self.password_prompt.is_none()
             && self.pending.is_empty()
             && self.extract_prompt.is_none()
+            && self.benchmark_inputs.is_empty()
+            && !self.parts_dialog
             && self.error.is_none()
             && self.results.is_empty()
         {

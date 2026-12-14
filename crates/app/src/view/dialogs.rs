@@ -69,7 +69,7 @@ fn format_hint(f: Format) -> &'static str {
     }
 }
 
-fn preset_selector(ui: &mut Ui, selected: &mut Preset, c: Palette) {
+pub(super) fn preset_selector(ui: &mut Ui, selected: &mut Preset, c: Palette) {
     let width = (ui.available_width() - ui.spacing().item_spacing.x * 2.) / 3.;
     ui.horizontal(|ui| {
         for (preset, label, help) in [
@@ -375,6 +375,16 @@ impl App {
             preset_selector(ui, &mut self.preset, c);
         } else {
             ui.label(RichText::new("This format uses a fixed compression setting.").color(c.muted));
+        }
+        if self.format == Some(Format::Seven) {
+            let detail = match self.preset {
+                Preset::Fast => "LZMA2 with a smaller dictionary for faster compression.",
+                Preset::Balanced => "Compress each file separately for independent access.",
+                Preset::Small => {
+                    "Solid 7Z groups related data in blocks up to 32 MiB. Extracting a single file may take longer."
+                }
+            };
+            ui.label(RichText::new(detail).size(13.).color(c.muted));
         }
         if previous != (self.format, self.preset) {
             self.recommendation = None;

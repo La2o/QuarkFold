@@ -18,6 +18,7 @@ mod progress;
 pub use progress::Progress;
 mod qf;
 mod read;
+pub mod volumes;
 pub use pack::{Recommendation, create, recommend};
 pub use read::{extract, list, test};
 
@@ -43,6 +44,7 @@ impl Format {
         Zip, Zstd, Seven, Gzip, Lz4, Brotli, Bzip2, Xz, Snappy, Tar, Qf, Rar,
     ];
     pub const BENCH: [Self; 7] = [Zip, Zstd, Lz4, Gzip, Brotli, Snappy, Qf];
+    pub const BENCH_EXTRA: [Self; 3] = [Seven, Xz, Bzip2];
     pub fn ext(self) -> &'static str {
         match self {
             Zip => "zip",
@@ -79,7 +81,7 @@ impl Format {
         matches!(self, Zip | Seven | Qf)
     }
     pub fn tunable(self) -> bool {
-        !matches!(self, Seven | Lz4 | Snappy | Tar | Rar)
+        !matches!(self, Lz4 | Snappy | Tar | Rar)
     }
     pub fn detect(path: &Path) -> Result<Self> {
         let name = path.to_string_lossy().to_ascii_lowercase();
@@ -119,6 +121,8 @@ impl Preset {
 
 #[derive(Clone, Copy)]
 pub struct Options {
+    /// Include 7Z, XZ and Bzip2 in comparisons. These can take much longer.
+    pub extended_benchmark: bool,
     pub deduplicate: bool,
     pub deep_deduplicate: bool,
     pub preset: Preset,
@@ -129,6 +133,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            extended_benchmark: false,
             deduplicate: false,
             deep_deduplicate: false,
             preset: Preset::Balanced,
@@ -339,16 +344,29 @@ fn run_trials(
     );
     let dir = tempfile::tempdir()?;
     let mut best: Option<(PathBuf, Format, Summary)> = None;
+    let mut formats = Vec::with_capacity(Format::BENCH.len() + Format::BENCH_EXTRA.len());
+    formats.extend(Format::BENCH);
+    if job.options.extended_benchmark {
+        formats.extend(Format::BENCH_EXTRA);
+    }
     // Try ZIP last to keep temporary storage bounded to two archives.
-    let mut formats = Format::BENCH;
     if retain {
         formats.sort_by_key(|&f| f == Zip);
     }
+    let mut expected = None;
     for format in formats {
+        job.check()?;
         let output = dir.path().join(format!("sample.{}", format.ext()));
         let start = Instant::now();
         let summary = create(&output, paths, job)?;
         let packing = start.elapsed();
+        // Catch additions, removals and size changes between trials without
+        // rescanning the selection or including this check in the timings.
+        let input = (summary.count, summary.bytes);
+        ensure!(
+            *expected.get_or_insert(input) == input,
+            "The number of entries or input size changed during comparison"
+        );
         let start = Instant::now();
         ensure!(
             test(&output, job)? == summary,

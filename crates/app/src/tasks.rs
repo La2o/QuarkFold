@@ -17,6 +17,8 @@ pub enum Task {
     Create(Vec<PathBuf>, PathBuf),
     Extract(PathBuf, PathBuf),
     Test(PathBuf),
+    Split(PathBuf, PathBuf, u64),
+    Join(PathBuf, PathBuf),
     Bench(Vec<PathBuf>),
     Save(Arc<engine::VerifiedArchives>, PathBuf),
 }
@@ -27,6 +29,7 @@ pub enum Done {
     Created(PathBuf, Summary),
     Extracted(PathBuf, Summary),
     Tested(Summary),
+    Parts(PathBuf, usize, bool),
     Bench(Vec<Measurement>, Arc<engine::VerifiedArchives>),
 }
 pub struct Running {
@@ -60,6 +63,8 @@ impl Running {
         let archive = match &task {
             Task::Open(path)
             | Task::Test(path)
+            | Task::Split(path, ..)
+            | Task::Join(_, path)
             | Task::Create(_, path)
             | Task::Extract(path, _)
             | Task::Save(_, path) => Some(path.clone()),
@@ -71,6 +76,8 @@ impl Running {
             Task::Create(..) => "Creating archive",
             Task::Extract(..) => "Extracting",
             Task::Test(_) => "Testing archive",
+            Task::Split(..) => "Splitting file",
+            Task::Join(..) => "Verifying and joining parts",
             Task::Save(..) => "Saving verified archive",
             Task::Bench(_) => "Benchmarking formats",
         };
@@ -95,6 +102,14 @@ impl Running {
                         Done::Extracted(out.clone(), s)
                     }
                     Task::Test(path) => Done::Tested(engine::test(path, &active)?),
+                    Task::Split(path, folder, bytes) => {
+                        let count = engine::volumes::split(path, folder, *bytes, &active)?;
+                        Done::Parts(folder.clone(), count, false)
+                    }
+                    Task::Join(folder, path) => {
+                        let count = engine::volumes::join(folder, path, &active)?;
+                        Done::Parts(path.clone(), count, true)
+                    }
                     Task::Bench(paths) => {
                         let (results, winner) = engine::compare_and_keep(paths, &active)?;
                         Done::Bench(results, Arc::new(winner))

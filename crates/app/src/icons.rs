@@ -21,6 +21,7 @@ pub enum Icon {
     Sun,
     Moon,
     Lock,
+    Parts,
 }
 
 pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
@@ -44,6 +45,13 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
     };
     use Icon::*;
     match icon {
+        Parts => {
+            rect(2., 4., 9., 20.);
+            rect(15., 4., 22., 20.);
+            for y in [4., 9., 14., 19.] {
+                line(12., y, 12., y + 1.);
+            }
+        }
         Lock => {
             rect(4., 10., 20., 21.);
             path(&[

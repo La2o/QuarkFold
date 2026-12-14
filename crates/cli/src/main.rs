@@ -61,8 +61,24 @@ enum Action {
     },
     /// Compare archive formats using temporary files
     Bench {
+        /// Also test 7Z, XZ and Bzip2. These can take much longer.
+        #[arg(long)]
+        extended: bool,
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
+    },
+    /// Split a file into numbered parts and a SHA256SUMS manifest in a new folder
+    Split {
+        archive: PathBuf,
+        destination: PathBuf,
+        /// Maximum part size in MiB
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u64).range(1..=262144))]
+        size_mib: u64,
+    },
+    /// Verify all parts in a QuarkFold split folder and restore the original file
+    Join {
+        folder: PathBuf,
+        output: PathBuf,
     },
     Formats,
 }
@@ -83,7 +99,7 @@ fn prompt_password(
         Action::List { archive } | Action::Test { archive } | Action::Extract { archive, .. } => {
             (archive, false)
         }
-        Action::Formats | Action::Bench { .. } => {
+        Action::Formats | Action::Bench { .. } | Action::Split { .. } | Action::Join { .. } => {
             anyhow::bail!("Use --password only with create, list, test or extract.")
         }
     };
@@ -130,6 +146,9 @@ fn main() -> anyhow::Result<()> {
     };
     if let Some(n) = args.threads {
         job.options.threads = n as usize;
+    }
+    if let Action::Bench { extended, .. } = &args.action {
+        job.options.extended_benchmark = *extended;
     }
     if let Action::Create {
         deduplicate,
@@ -206,13 +225,30 @@ fn run(action: Action, job: &Job) -> anyhow::Result<()> {
             }
             return Ok(());
         }
+        Action::Split {
+            archive,
+            destination,
+            size_mib,
+        } => {
+            let count = engine::volumes::split(&archive, &destination, size_mib << 20, job)?;
+            println!(
+                "Saved {count} parts and SHA256SUMS in {}",
+                destination.display()
+            );
+            return Ok(());
+        }
+        Action::Join { folder, output } => {
+            let count = engine::volumes::join(&folder, &output, job)?;
+            println!("Verified {count} parts and restored {}", output.display());
+            return Ok(());
+        }
         Action::Formats => {
             for f in Format::ALL {
                 println!("{:<12} {}", f.ext(), f.method());
             }
             return Ok(());
         }
-        Action::Bench { inputs } => {
+        Action::Bench { inputs, .. } => {
             println!(
                 "{:<12} {:>14} {:>10} {:>13} {:>13}",
                 "Format", "Bytes", "Packed %", "Pack MiB/s", "Test MiB/s"
@@ -243,6 +279,25 @@ fn run(action: Action, job: &Job) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extended_is_opt_in_for_bench_only() -> anyhow::Result<()> {
+        let default = Args::try_parse_from(["qf", "bench", "folder"])?;
+        assert!(matches!(
+            default.action,
+            Action::Bench {
+                extended: false,
+                ..
+            }
+        ));
+        let extended = Args::try_parse_from(["qf", "bench", "--extended", "folder"])?;
+        assert!(matches!(
+            extended.action,
+            Action::Bench { extended: true, .. }
+        ));
+        assert!(Args::try_parse_from(["qf", "create", "--extended", "a.zip", "file"]).is_err());
+        Ok(())
+    }
 
     #[test]
     fn password_is_an_opt_in_flag_without_a_value() {

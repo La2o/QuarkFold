@@ -1,6 +1,29 @@
 # QuarkFold benchmarks
 
-[Whole folders](#whole-folders) · [New workloads](#extended-benchmark) · [Small files](#small-files-without-process-startup) · [All six tools](#all-writable-formats) · [Reproduce](#public-data) · [0.1.0 measurements](https://github.com/La2o/QuarkFold/blob/4dd8c20/BENCHMARKS.md)
+[Small preset](#small-preset) · [Whole folders](#whole-folders) · [New workloads](#extended-benchmark) · [Small files](#small-files-without-process-startup) · [All six tools](#all-writable-formats) · [Reproduce](#public-data) · [0.1.0 measurements](https://github.com/La2o/QuarkFold/blob/4dd8c20/BENCHMARKS.md)
+
+## Small preset
+
+Windows x64 release builds, eight-worker limit. These are archive sizes in bytes. The [previous writer](https://github.com/La2o/QuarkFold/tree/dbdf9f7) used shorter QFold blocks for medium inputs and compressed 7Z files separately. The new Small preset uses up to 2 MiB of QFold history per block and groups 7Z files in solid blocks. Each archive passed Test, then the previous build extracted it and we compared every file byte for byte.
+
+| Input | Format | Previous | New | Reduction |
+|---|---|---:|---:|---:|
+| Canterbury folder | QFold | 608,652 | 597,542 | 1.83% |
+| Canterbury folder | 7Z | 493,169 | 485,356 | 1.58% |
+| Silesia xml | QFold | 531,651 | 513,174 | 3.48% |
+| Silesia dickens | QFold | 3,350,273 | 3,284,477 | 1.96% |
+| Silesia ooffice | QFold | 2,988,632 | 2,901,447 | 2.92% |
+| Silesia sao | QFold | 4,896,427 | 4,751,034 | 2.97% |
+| Silesia x-ray | QFold | 3,769,164 | 3,768,290 | 0.02% |
+| Silesia reymont | QFold | 1,675,395 | 1,625,127 | 3.00% |
+| Silesia osdb | QFold | 3,311,674 | 3,276,502 | 1.06% |
+| Silesia mr | QFold | 2,568,034 | 2,560,473 | 0.29% |
+| Synthetic revisions | QFold | 891,292 | 181,696 | 79.61% |
+| Synthetic revisions | 7Z | 1,622,493 | 181,587 | 88.81% |
+
+The eight Silesia files above are the ones smaller than 16 MiB, where the QFold block size could change. The synthetic case deliberately rewards shared history. Python 3.12 `random.Random(235)` generated one 128 KiB prefix and twelve independent 4 KiB suffixes with `randbytes`. Each file used the same prefix and one suffix. QFold deduplication was off. That result is specific to the construction.
+
+Run `quarkfold bench canterbury --extended --preset small` for a ten-format comparison. In one run XZ was smallest at 485,084 bytes, followed by 7Z at 485,350, Brotli at 518,967, Bzip2 at 568,398, Zstandard at 592,686 and QFold at 597,542. Metadata can shift sizes slightly between runs, particularly 7Z timestamps. The tables below use Balanced unless specified otherwise.
 
 ## QuarkFold vs Zstandard
 

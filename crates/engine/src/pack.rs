@@ -6,6 +6,7 @@ use zip::{ZipArchive, ZipWriter, write::FileOptions};
 mod auto;
 mod dedup;
 mod sections;
+mod seven;
 pub use auto::{Recommendation, recommend};
 
 struct Source {
@@ -139,43 +140,7 @@ pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
         let mut file = BufWriter::with_capacity(256 << 10, stage.as_file_mut());
         match format {
             Zip => write_zip(&mut file, &sources, job)?,
-            Seven => {
-                use sevenz_rust2::{EncoderMethod, encoder_options::AesEncoderOptions};
-
-                let mut archive = sevenz_rust2::ArchiveWriter::new(&mut file)?;
-                // Use 7-Zip's work factor and one random salt per archive. Give
-                // each encrypted stream a fresh IV, including the header.
-                let header = job.password().map(|password| {
-                    let mut aes = AesEncoderOptions::new(password.into());
-                    aes.num_cycles_power = 19;
-                    aes
-                });
-                for (i, s) in sources.iter().enumerate() {
-                    job.check()?;
-                    job.item(i, &s.entry.name);
-                    let entry =
-                        sevenz_rust2::ArchiveEntry::from_path(&s.path, s.entry.name.clone());
-                    let data = if s.entry.dir {
-                        None
-                    } else {
-                        if let Some(header) = &header {
-                            let mut aes = AesEncoderOptions::new(header.password.clone());
-                            aes.salt = header.salt;
-                            aes.num_cycles_power = header.num_cycles_power;
-                            archive
-                                .set_content_methods(vec![aes.into(), EncoderMethod::LZMA2.into()]);
-                        }
-                        Some(Tracked(File::open(&s.path)?, job))
-                    };
-                    archive.push_archive_entry(entry, data)?;
-                }
-                job.phase("Writing archive", sources.len());
-                if let Some(header) = header {
-                    archive.set_content_methods(vec![header.into(), EncoderMethod::LZMA2.into()]);
-                    archive.set_encrypt_header(true);
-                }
-                archive.finish()?;
-            }
+            Seven => seven::write(&mut file, &sources, job)?,
             Qf if job.has_password() => {
                 let mut encrypted = protection::writer(&mut file, job)?;
                 write_tar(&mut encrypted, &sources, format, job)?;

@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">QuarkFold</h1>
 <p align="center">
-  <strong>Compare seven archive formats on your files. Save the smallest or share a ZIP.</strong><br>
+  <strong>Compare archives on your own files. Save the smallest or share a ZIP.</strong><br>
   A desktop archiver and command-line tool for Windows, macOS and Linux, built in Rust.
 </p>
 <p align="center">
@@ -38,7 +38,7 @@ Every package includes the [CLI](#command-line). No external archiver is require
 [SHA-256 checksums](https://github.com/La2o/QuarkFold/releases/download/v0.1.0/SHA256SUMS.txt) · [Third-party notices](https://github.com/La2o/QuarkFold/releases/download/v0.1.0/THIRD-PARTY-NOTICES.txt) · [All releases](https://github.com/La2o/QuarkFold/releases)
 
 > [!NOTE]
-> **0.1.1 preview** adds [password protection](#password-protection), [matching sections](#find-matching-sections), an updated interface and a quiet [update check](#check-for-updates). For these features, [build from source](#development) or open a [successful main build](https://github.com/La2o/QuarkFold/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess) and download the artifact for your platform. GitHub may require sign-in.
+> **0.1.1 preview** adds [solid 7Z](#solid-7z), [Split / Join](#split-and-join-files), a ten-format comparison, [password protection](#password-protection), [matching sections](#find-matching-sections), an updated interface and a quiet [update check](#check-for-updates). For these features, [build from source](#development) or open a [successful main build](https://github.com/La2o/QuarkFold/actions/workflows/ci.yml?query=branch%3Amain+is%3Asuccess) and download the artifact for your platform. GitHub may require sign-in.
 
 ## Try it
 
@@ -59,6 +59,26 @@ QuarkFold creates and tests ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and QFold 
 - **Save ZIP** for wider compatibility. The button shows the extra space it costs and disappears if ZIP already wins.
 
 Keep the inputs unchanged during the run. Allow temporary space for up to two archives. Closing the results discards the temporary copies.
+
+In **0.1.1 preview**, check **Include 7Z, XZ and Bzip2** to compare ten formats. This can take considerably longer. Set a part size in the results to see how many pieces the smallest archive and ZIP would need. Save your choice, then use **Split / Join** with the same limit.
+
+### Solid 7Z
+
+Choose **Add → .7z → Small size** in the preview. Files can share an LZMA2 history, which helps when they have similar contents. A group contains up to 32 MiB or 256 entries, whichever comes first. Larger files stream alone. Reading a single file can require decoding earlier files in its group. **Balanced** and **Fast** compress files individually. All three presets support passwords.
+
+### Split and join files
+
+In the preview, select one file, click **Split / Join**, choose a maximum part size in MiB and save to a new folder. Send the numbered parts and `SHA256SUMS` together. To restore, click **Split / Join → Choose parts folder** and save under a new name. The app verifies each part and the full file before publishing the result.
+
+```sh
+quarkfold bench photos --extended --preset small
+quarkfold create backup.7z photos --preset small
+quarkfold split backup.7z parts --size-mib 100
+quarkfold join parts restored.7z
+quarkfold test restored.7z
+```
+
+The parts are contiguous slices of an existing file. Encrypted archives stay encrypted. The original archive name and sizes are visible. QuarkFold requires its own manifest for joining and supports up to 9,999 parts and 256 GiB by default. Checksums can identify transfer damage. They cannot replace missing data or authenticate the sender.
 
 ### Install on Windows
 
@@ -134,7 +154,7 @@ QuarkFold writes 11 formats and can also read a subset of RAR 4 and 5 archives.
 |---|---|---|
 | .qfold | QuarkFold v2 / v3 / v4 (experimental) | Create, list, test, extract |
 | .zip | Deflate or Store, chosen per file | Create, list, test, extract |
-| .7z | LZMA2 | Create, list, test, extract |
+| .7z | LZMA2, optional solid groups in preview | Create, list, test, extract |
 | .tar.zst | Zstandard | Create, list, test, extract |
 | .tar.lz4 | LZ4 | Create, list, test, extract |
 | .tar.gz | Gzip | Create, list, test, extract |
@@ -145,7 +165,7 @@ QuarkFold writes 11 formats and can also read a subset of RAR 4 and 5 archives.
 | .tar | Uncompressed | Create, list, test, extract |
 | .rar | A subset of RAR 4 and 5 via [rar-reader](https://crates.io/crates/rar-reader) | List, test, extract |
 
-Detection uses the extension. TAR archives also accept `.tgz`, `.txz` and `.tbz2`. Fast, Balanced and Small apply to QFold, ZIP, Zstandard, Gzip, Brotli, Bzip2 and XZ.
+Detection uses the extension. TAR archives also accept `.tgz`, `.txz` and `.tbz2`. Fast, Balanced and Small apply to QFold, ZIP, Zstandard, Gzip, Brotli, Bzip2, XZ and, in the preview, 7Z.
 
 ## Experimental QuarkFold archives
 
@@ -237,7 +257,7 @@ Lower sizes and times are better. Space saved is the reduction from the input si
 
 ## Current limits
 
-- Desktop builds support Windows, macOS and Linux. Mobile builds, split volumes and editing existing archives are unavailable.
+- Desktop builds support Windows, macOS and Linux. Mobile builds and editing existing archives are unavailable. Join split files before opening them.
 - Use new destinations for creation and full extraction. QuarkFold stages output beside the destination. Links and device entries are unsupported. Names must be portable UTF-8.
 - Default limits are one million entries and 256 GiB of uncompressed data. Some parser allocations and CPU time remain unbounded. Use trusted input while these checks undergo testing.
 - The round-trip target is file bytes and empty directories. Ownership, permissions, alternate streams and timestamps can change. TAR and some codecs lack content checksums. Verify critical backups independently.
