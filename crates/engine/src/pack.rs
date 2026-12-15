@@ -116,6 +116,9 @@ struct Output<'a, W> {
 
 impl<W: Write> Write for Output<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        // Compression can still be draining queued frames after the last
+        // source read. Respect cancellation during that phase as well.
+        self.job.check()?;
         let n = self.inner.write(buf)?;
         self.pos += n as u64;
         if self.pos > self.extent {
@@ -156,6 +159,9 @@ fn output_counts_extent_across_header_patches() -> Result<()> {
     assert_eq!(job.progress().unwrap().archive_bytes, Some(136));
     job.begin("Verifying", Zip);
     assert_eq!(job.progress().unwrap().archive_bytes, None);
+    job.cancel();
+    assert!(out.write_all(&[1; 128]).is_err());
+    assert_eq!(out.inner.get_ref().len(), 136);
     Ok(())
 }
 

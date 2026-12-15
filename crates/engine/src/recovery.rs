@@ -204,24 +204,43 @@ fn restore(
     record: &mut [u8],
     pool: Option<&rayon::ThreadPool>,
     job: &Job,
-) -> Result<bool> {
+) -> Result<usize> {
     let (table, parity) = record.split_at_mut(data.len().div_ceil(CHUNK) * HASH);
     let mut missing = None;
+    let mut repaired = 0;
+    let mut full_zero_digest: Option<Hash> = None;
     for (i, (hash, expected)) in hashes(data, pool)
         .iter()
         .zip(table.as_chunks::<HASH>().0)
         .enumerate()
     {
+        job.check()?;
         if ((i + 1) * CHUNK).min(data.len()) > present || hash.as_slice() != expected {
+            repaired += 1;
+            // A proven zero chunk contributes nothing to XOR. Restore it
+            // without consuming the single parity equation. The stored digest
+            // covers the exact original length, including a short final chunk.
+            let start = i * CHUNK;
+            let end = (start + CHUNK).min(data.len());
+            let chunk = &mut data[start..end];
+            chunk.fill(0);
+            let zeros: Hash = if chunk.len() == CHUNK {
+                *full_zero_digest.get_or_insert_with(|| Sha256::digest(&*chunk).into())
+            } else {
+                Sha256::digest(&*chunk).into()
+            };
+            if zeros.as_slice() == expected {
+                continue;
+            }
             ensure!(
                 missing.is_none(),
-                "Multiple damaged chunks in one stripe. Only one can be repaired."
+                "Multiple damaged chunks of unknown content in one stripe. Only one can be repaired."
             );
             missing = Some(i);
         }
     }
     let Some(index) = missing else {
-        return Ok(false);
+        return Ok(repaired);
     };
     for (i, chunk) in data.chunks(CHUNK).enumerate() {
         job.check()?;
@@ -238,11 +257,11 @@ fn restore(
         "Repaired chunk failed SHA-256 verification"
     );
     data[start..start + len].copy_from_slice(recovered);
-    Ok(true)
+    Ok(repaired)
 }
 
-/// Verify every chunk, recovering at most one per stripe, and write a new
-/// file. A clean input produces a verified copy and returns zero.
+/// Recover verified zero chunks plus at most one unknown chunk per stripe.
+/// Write a new file and return the number of repaired chunks.
 pub fn repair(archive: &Path, records: &Path, output: &Path, job: &Job) -> Result<usize> {
     job.check()?;
     let output = destination(output)?;
@@ -290,11 +309,8 @@ pub fn repair(archive: &Path, records: &Path, output: &Path, job: &Job) -> Resul
         remaining -= present as u64;
         read_stripe(&mut input, &mut data[..present], job)?;
         data[present..].fill(0);
-        if restore(data, present, record, work.pool.as_ref(), job)
-            .with_context(|| format!("Cannot repair stripe {}", i + 1))?
-        {
-            repaired += 1;
-        }
+        repaired += restore(data, present, record, work.pool.as_ref(), job)
+            .with_context(|| format!("Cannot repair stripe {}", i + 1))?;
         job.done.fetch_add((len - present) as u64, Relaxed);
         for chunk in data.chunks(CHUNK) {
             job.check()?;
@@ -372,6 +388,32 @@ mod tests {
             assert!(repair(&input, &records, &output, &job).is_err());
             assert_eq!(fs::read(&input)?, bytes);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn zero_chunks_leave_parity_available_and_cancellation_allows_retry() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let source = temp.path().join("source");
+        let side = temp.path().join("source.qfr");
+        let out = temp.path().join("fixed");
+        let mut original = vec![0; 3 * CHUNK + 173];
+        original[CHUNK + 7] = 17;
+        fs::write(&source, &original)?;
+        create(&source, &side, &Job::default())?;
+        let damaged = vec![99; CHUNK + 128];
+        fs::write(&source, &damaged)?;
+        let cancelled = Job::default();
+        cancelled.cancel();
+        assert!(repair(&source, &side, &out, &cancelled).is_err());
+        assert!(!out.exists());
+        assert_eq!(repair(&source, &side, &out, &Job::default())?, 4);
+        assert_eq!(fs::read(&source)?, damaged);
+        assert_eq!(fs::read(&out)?, original);
+        fs::write(&source, &original[..2 * CHUNK])?;
+        let tail = temp.path().join("tail");
+        assert_eq!(repair(&source, &side, &tail, &Job::default())?, 2);
+        assert_eq!(fs::read(tail)?, original);
         Ok(())
     }
 
