@@ -2,7 +2,7 @@
 
 ## Indexed hybrid
 
-The QuarkFold 0.5.0 candidate creates indexed v6 `.qfold` archives by default. Balanced combines [v5 file matching and indexing](QFOLD.md) with a rolling window of recent data. The Zarr chunk format is unchanged. [Earlier preview measurements](benchmarks/hybrid/README.md).
+QuarkFold 0.5.0 creates indexed v6 `.qfold` archives by default. Balanced combines [v5 file matching and indexing](QFOLD.md) with a rolling window of recent data. The Zarr chunk format is unchanged. [Earlier preview measurements](benchmarks/hybrid/README.md).
 
 Select **Add → .qfold → v6** in the desktop app. Enable password protection before choosing the destination. Open the archive, select files or folders, then choose **Extract selected**. Choose **v5** for recipients using QuarkFold 0.4.0 or earlier. Version 0.2.0 reads unencrypted v5 and 0.2.1 adds encrypted v5.
 
