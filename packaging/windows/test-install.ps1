@@ -26,7 +26,8 @@ $types = '.qfold','.zip','.7z','.rar','.tar','.cab','.tgz','.epub','.cbz','.gz',
 $zipDefault = (Get-Item 'Registry::HKEY_CLASSES_ROOT\.zip').GetValue('')
 function Assert-Viewer([bool]$Installed) {
     if ((Get-Item 'Registry::HKEY_CLASSES_ROOT\.zip').GetValue('') -ne $zipDefault) { throw 'ZIP default changed' }
-    $registration = Get-ItemPropertyValue -LiteralPath $apps -Name QuarkFold -ErrorAction SilentlyContinue
+    $registered = Get-Item -LiteralPath $apps -ErrorAction SilentlyContinue
+    $registration = if ($registered) { $registered.GetValue('QuarkFold') }
     if ($Installed) {
         if ($registration -ne $caps) { throw 'Missing Default Apps registration' }
         $command = (Get-Item -LiteralPath "$classes\$prog\shell\open\command").GetValue('')
