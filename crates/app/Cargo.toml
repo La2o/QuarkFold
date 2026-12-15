@@ -18,10 +18,13 @@ ureq = { version = "~3.4.2", default-features = false, features = ["rustls"] }
 preview = ["eframe/__screenshot"]
 
 [target.'cfg(windows)'.dependencies]
+ring = "0.17"
+tempfile.workspace = true
 windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem"] }
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3.0.12"
 
 [dev-dependencies]
+ring = "0.17"
 tempfile.workspace = true

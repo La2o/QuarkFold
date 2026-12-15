@@ -483,7 +483,9 @@ impl App {
                         self.browse(p.clone());
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.updates.button(ui);
+                        let idle =
+                            self.browser_ready() && !self.queue.busy() && !self.queue.showing();
+                        self.updates.button(ui, idle);
                         ui.separator();
                         ui.label(
                             RichText::new(format!(

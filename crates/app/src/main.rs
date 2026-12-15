@@ -546,6 +546,14 @@ impl eframe::App for App {
         if self.update_jobs(ctx) {
             return;
         }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if self.browser_ready()
+            && !self.queue.busy()
+            && !self.queue.showing()
+            && self.updates.install_when_ready(ctx)
+        {
+            return;
+        }
         if ctx.input(|i| {
             i.viewport().focused == Some(true)
                 && i.events
