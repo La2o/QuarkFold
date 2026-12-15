@@ -1,0 +1,31 @@
+# QuarkFold benchmarks
+
+[How to reproduce the comparisons](../BENCHMARKS.md#reproduce) · [Sample data and sources](../BENCHMARKS.md#public-data) · [Run a comparison on your files](../README.md#compare-once-save-your-choice)
+
+## Pick a workload
+
+| Question | Results | What to compare |
+| --- | --- | --- |
+| How long does a full restore take? | [Small](full-070/RESULTS.md#full-extraction) · [Balanced](full-070/RESULTS.md#balanced-full-extraction) | Archive bytes, extraction time and peak working set on the same five collections. |
+| How much does the computer matter? | [Hosted Windows](full-070/RESULTS.md#hosted-windows-full-extraction) · [Repeat run](full-070/RESULTS.md#hosted-windows-repeat) | The same workloads on another Windows machine. |
+| What if I restrict parallelism? | [One requested thread](full-070/RESULTS.md#full-extraction-with-one-requested-thread) · [Single frames](full-070/RESULTS.md#single-frames-from-silesia) | A whole archive decoded with one requested thread and an input that fits in one frame are different tests. |
+| Can I restore just one file? | [Selected files](selection-070/README.md) | Individual files from indexed QFold, solid 7z and non-solid 7z archives. |
+| What if RAM is limited? | [Memory targets](full-070/RESULTS.md#silesia-memory-targets) · [Compact archives](compact-070/README.md) | Compare process peak memory alongside restore time. A worker memory target covers only part of process memory. |
+| Do separate archives change the result? | [Twelve packages](full-070/RESULTS.md#separate-package-archives) | Each package gets its own archive. Grouping files can change both size and parallelism. |
+| How do other archive programs compare? | [Cross-application methodology](../BENCHMARKS.md) · [Earlier comparison](v0.3.0/README.md) | Check the recorded application versions and settings before comparing numbers. |
+
+## Reading the 0.7.0 results
+
+The [full extraction study](full-070/README.md) compares development builds leading to 0.7.0. It uses warm-cache trials and reports medians. A green check identifies the best result in a measured column for that workload.
+
+- **QFold Small** produced smaller archives than solid 7z level 9 on all five local collections. It extracted Silesia faster on the local PC. 7-Zip won the other four and the hosted Silesia comparison.
+- **QFold Balanced** extracted all five faster locally, with larger archives than 7z. A faster restore can cost more storage.
+- **Selected extraction** can benefit from parallel decoding while increasing peak memory. If you usually restore one file, start with the [per-file timings](selection-070/RESULTS.md).
+
+The desktop **Benchmark** action measures creation and testing. Full extraction also creates files on disk. Compare results within a single table before drawing conclusions across machines or versions.
+
+## Research and historical data
+
+[Boundary selection](v6-split/README.md) and [v7 patch recovery](../QFOLD-V7.md) describe research workloads. The shipping default in 0.7.0 is v6 Balanced. A patch recovery measurement assumes access to a base archive.
+
+Use each study’s linked source revision, input hashes, settings and raw data to reproduce it. For a new comparison, include the hardware, software versions, input identity, presets, thread counts, memory settings, verification method and repeated timings. Keep results for every tested method, including cases where QuarkFold loses.

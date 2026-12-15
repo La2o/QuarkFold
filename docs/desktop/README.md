@@ -1,0 +1,57 @@
+# Creating and managing archives
+
+[Download QuarkFold](../../README.md#downloads) · [Windows integration](../../packaging/windows/README.md) · [Format guide](../../README.md#formats) · [Command line](../../README.md#command-line)
+
+## Make your first archive
+
+1. Select files or folders and click **Add**. You can also drag a folder into QuarkFold.
+2. Choose **QFold v6 Balanced** for a backup you will open in QuarkFold. Choose **ZIP** if you need to share it with someone using a standard file manager.
+3. Click **Estimate** for a preview, or go straight to **Choose destination…**. Save under a new name outside the input folder.
+4. Open the finished archive and click **Test**. A successful test shows the archive name, entry count, bytes checked and elapsed time. Press **Enter** or click **OK** to dismiss it.
+
+For important data, extract a copy to a new folder and check it against the originals before removing anything. A successful archive test checks the data and integrity information available inside the archive. It cannot tell you whether you included every file you intended to back up.
+
+## Estimate, analyze or compare?
+
+| If you want to… | Choose | What happens |
+| --- | --- | --- |
+| Preview the time and size for one format | **Add → Estimate** | QuarkFold scans the selection and compresses up to 2 MiB of samples in memory. |
+| Get a format recommendation | **Add → QuarkFold Auto → Analyze files** | A sample comparison recommends a format for the selected preset and explains why. |
+| Measure actual sizes | **Benchmark** or **Add → Compare formats** | QuarkFold creates and tests archives in seven formats, or ten with the extra formats enabled. You can save the smallest copy or ZIP. |
+
+**Estimate** can show a range when different parts of the sample compress differently. The range is a projection. The final result can fall outside it, especially with repeated files, mixed media or lots of small files. Time excludes queue wait, encryption and writes to the destination drive.
+
+**Compare formats** takes longer and uses temporary disk space. It creates unencrypted copies, so it is unavailable while password protection is selected. See [how comparison works](../../README.md#compare-once-save-your-choice).
+
+## Run several jobs
+
+Start creating the first archive, click **Background**, then use **Add** again. Choose **Add to queue…** for the next archive. Click **Jobs** at the bottom of the window to open the dashboard.
+
+| Control | Effect |
+| --- | --- |
+| **Pause** / **Resume** | Stop the current job at its next processing boundary or continue it. A block already being encoded may finish first. |
+| **Hold next jobs** / **Resume queue** | Let the active job finish and hold the waiting list, or allow the next job to start. |
+| **Details** | See the current file, bytes processed and compression ratio when available. |
+| **Remove** | Take a waiting job out of the queue. The source files stay on disk. |
+| **Retry** | Queue another attempt after a failure or cancellation during creation. Restore any missing input first. The destination must be free. |
+| **Show file** | Locate a completed archive. |
+| **Clear history** | Clear recent entries and their retry settings. Completed archives stay on disk. |
+
+Jobs run one at a time. Each job remembers its settings and reads the files as they exist when it starts. A protected job asks for its password at that point, including on retry. Closing QuarkFold ends the session and discards the queue.
+
+### Reading progress
+
+- **Phase ETA** uses recent speed for the current step. A dash or **Estimating…** is normal while scanning, paused or collecting samples. Finishing compression and checking the sources can take additional time after the input reaches 100%.
+- **Compression ratio** is the archive size divided by the input size. A 1 GiB input packed into 256 MiB has a 25% ratio and saves 75%. Buffered writes can change the live ratio.
+- **Elapsed** excludes time spent paused.
+
+## Restart a large backup
+
+For an unprotected v6 archive, choose **Keep checkpoints…** before starting. Select a private folder outside the inputs. If interrupted, repeat creation with the same settings, sources and checkpoint location. QuarkFold checks the current input bytes before reusing a frame.
+
+> [!WARNING]
+> Checkpoints contain unencrypted data and remain after success. Remove the dedicated `QuarkFold-checkpoints` folder when you no longer need it. Password-protected jobs cannot use checkpoints.
+
+## Restore selected files
+
+Open an archive, select the entries you want and click **Extract selected**. With no selection, **Extract all** restores the whole archive. Choose a new folder for the output. Indexed QFold archives can skip unrelated frames. Use **Test** when you want to check the entire archive.
