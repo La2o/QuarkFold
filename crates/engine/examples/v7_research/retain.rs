@@ -164,7 +164,8 @@ pub(super) fn recover(src: &Path, dst: &Path, base: Option<&Path>) -> Result<()>
         let mut patch = File::open(src)?;
         let mut out = NamedTempFile::new_in(dir.path())?;
         let (mode, spill) = if let Some(plan) = stream::Plan::read(&patch)? {
-            plan.restore(base, out.as_file_mut(), single())?;
+            let reread = plan.restore(base, out.as_file_mut(), single())?;
+            println!("target_reread_bytes={reread}");
             ("stream", 0)
         } else {
             patch.rewind()?;

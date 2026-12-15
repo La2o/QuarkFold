@@ -18,10 +18,23 @@ import development_report
 import archive_chart
 import archive_report
 import v6_compact
+import v6_restore_compare
 from archive_trials import identity, verify
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_restore_targets(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            a, b = root / "a", root / "z" / "a"
+            b.parent.mkdir()
+            a.write_bytes(b"one")
+            b.write_bytes(b"largest")
+            targets = v6_restore_compare.targets
+            self.assertEqual(targets(root, False, False), [None])
+            self.assertEqual(targets(root, True, False), [None, b])
+            self.assertEqual(targets(root, False, True), [a, b])
+
     def test_compact_samples_and_frame_counts(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

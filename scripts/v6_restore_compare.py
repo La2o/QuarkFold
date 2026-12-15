@@ -2,7 +2,8 @@
 
 Run with reference and candidate executable paths, then one or more input
 folders. Select --preset small or balanced. With --selection, also restore
-the largest file of each input in isolation. The optional --noise-mib N
+the largest file of each input in isolation. With --each, restore every file
+individually. Use --check-writer to require byte-identical candidate archives. The optional --noise-mib N
 adds a deterministic incompressible folder to measure raw frame reuse.
 """
 import argparse
@@ -15,6 +16,14 @@ import tempfile
 from archive_trials import identity, members, timed, verify
 
 
+def targets(source, selection, each):
+    if each:
+        return members(source)
+    if selection:
+        return [None, max(members(source), key=lambda p: p.stat().st_size)]
+    return [None]
+
+
 def compare(args, source, root, output):
     size, digest = identity(source)
     archive = root / (source.name + ".qfold")
@@ -24,6 +33,14 @@ def compare(args, source, root, output):
     # Both readers restore the same bytes. The single creation measurement
     # belongs to the reference writer, not the candidate, and is only context.
     creation = (archive.stat().st_size, ms, mem)
+    if args.check_writer:
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            candidate = Path(tmp) / archive.name
+            timed([args.candidate, "create", candidate, source.name, "--preset", args.preset,
+                   "--threads", "8", "--memory-mib", "256"], source.parent)
+            with archive.open("rb") as a, candidate.open("rb") as b:
+                if hashlib.file_digest(a, "sha256").digest() != hashlib.file_digest(b, "sha256").digest():
+                    raise ValueError(f"Candidate writer changed the archive for {source.name}")
     if args.seven:
         solid = root / (source.name + ".7z")
         ms, mem = timed([args.seven, "a", "-t7z", "-mx=9", "-ms=on", "-mmt=8",
@@ -32,10 +49,7 @@ def compare(args, source, root, output):
     with archive.open("rb") as stream:
         if stream.read(8) != b"QFAR\r\n\x1a\x06":
             raise ValueError("Expected a v6 reference archive")
-    selections = [None]
-    if args.selection:
-        selections.append(max(members(source), key=lambda p: p.stat().st_size))
-    for selected in selections:
+    for selected in targets(source, args.selection, args.each):
         relative = selected.relative_to(source.parent).as_posix() if selected else ""
         for budget in args.memory:
             extra = ["--memory-mib", str(budget)] if budget else []
@@ -79,7 +93,10 @@ def main():
     parser.add_argument("candidate", type=Path)
     parser.add_argument("inputs", nargs="*", type=Path)
     parser.add_argument("--preset", choices=["small", "balanced"], default="small")
-    parser.add_argument("--selection", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--selection", action="store_true")
+    mode.add_argument("--each", action="store_true", help="restore each member in isolation")
+    parser.add_argument("--check-writer", action="store_true", help="require matching archive SHA-256")
     parser.add_argument("--seven", type=Path, help="optional 7z CLI, solid level 9")
     parser.add_argument("--noise-mib", type=int, default=0)
     parser.add_argument("--memory", nargs="+", type=int, default=[0],

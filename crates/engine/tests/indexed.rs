@@ -288,3 +288,38 @@ fn v5_size_identity_and_direct_copy() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn selected_small_file_checks_every_dense_frame_before_publication() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("book");
+    let expected = b"Independent chapters share a short title.\n".repeat(120_000);
+    fs::write(&source, &expected)?;
+    let mut job = Job::default();
+    job.options.threads = 4;
+    job.options.preset = Preset::Small;
+    let selected = ["book".to_owned()];
+
+    for protected in [false, true] {
+        if protected {
+            job.set_password("test passphrase".into())?;
+        }
+        let archive = dir.path().join(format!("{protected}.qfold"));
+        create(&archive, std::slice::from_ref(&source), &job)?;
+        let dest = dir.path().join(format!("out-{protected}"));
+        extract_selected(&archive, &dest, &selected, &job)?;
+        assert_eq!(fs::read(dest.join("book"))?, expected);
+        if !protected {
+            let mut wire = fs::read(&archive)?;
+            let second = 8 + 13 + u32::from_le_bytes(wire[13..17].try_into()?) as usize;
+            assert!((9..=13).contains(&wire[8]));
+            assert!((9..=13).contains(&wire[second]));
+            wire[second + 13] ^= 1;
+            fs::write(&archive, wire)?;
+            let failed = dir.path().join("partial");
+            assert!(extract_selected(&archive, &failed, &selected, &job).is_err());
+            assert!(!failed.exists());
+        }
+    }
+    Ok(())
+}

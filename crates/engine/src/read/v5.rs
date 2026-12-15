@@ -202,6 +202,37 @@ impl<'a> Ranges<'a> {
         self.pos = pos;
         let mut remaining = n;
         while remaining != 0 {
+            // Leave partial boundary frames to the ordinary range cache.
+            if remaining > (256 << 10)
+                && let Some((selection, job)) = &mut self.hybrid
+                && job.options.qfold_workers(true) > 1
+                && !(self.base..self.base + self.cache.len() as u64).contains(&self.pos)
+            {
+                let start = self.map.partition_point(|b| b.start < self.pos);
+                let end = self
+                    .pos
+                    .checked_add(remaining)
+                    .context("Invalid selected range")?;
+                let run = &self.map[start..];
+                if run.len() >= 2
+                    && run[0].start == self.pos
+                    && run[1].start + u64::from(run[1].frame.raw) <= end
+                {
+                    let frames = run
+                        .iter()
+                        .take_while(|b| b.start + u64::from(b.frame.raw) <= end)
+                        .map(|b| (b.physical, b.frame));
+                    let batch = selection.dense_batch(&mut *self.file.borrow_mut(), frames, job)?;
+                    if !batch.is_empty() {
+                        for bytes in batch {
+                            to.write_all(&bytes)?;
+                            self.pos += bytes.len() as u64;
+                            remaining -= bytes.len() as u64;
+                        }
+                        continue;
+                    }
+                }
+            }
             let bytes = self.available()?;
             let count = remaining.min(bytes.len() as u64) as usize;
             to.write_all(&bytes[..count])?;
