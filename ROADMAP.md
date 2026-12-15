@@ -6,9 +6,25 @@
 
 The published 0.6.0 binaries are the baseline. Keep v6 Balanced as the default. Measure existing archives separately from new ones, verify every restore and record size, elapsed time and peak working set. Compare v7 recovery with the previous lab on identical retained pairs.
 
+### Full extraction, single streams and memory
+
+[Reader code](https://github.com/La2o/QuarkFold/commit/c90e5ea83e001f0f70c57c9744cf377195396aa9) · [Benchmarks](benchmarks/full-070/README.md) · [Workflow](https://github.com/La2o/QuarkFold/actions/runs/49610900665)
+
+| Work | Result |
+| --- | --- |
+| [Full extraction](benchmarks/full-070/RESULTS.md#full-extraction) | Small kept identical archive bytes and lowered peak working set on all five local collections. Silesia took 1.031 s versus 1.196 s previously and 1.093 s for solid 7z. The other four archives were smaller than 7z and slower to extract. On the [hosted Windows runner](benchmarks/full-070/README.md#second-windows-machine), 7-Zip won Silesia and Small won the office file. |
+| [Single streams](benchmarks/full-070/README.md#single-streams-and-thread-counts) | Small won size on 21 of 23 one-frame inputs. It won speed on nine in the first run and ten on repeat. All speed wins used LZMA. PPMd remains the biggest gap. |
+| [Memory](benchmarks/full-070/RESULTS.md#bundle-and-selected-naga-file) | Selected Naga fell from 41.88 to 25.61 MiB at automatic settings with a 1.64 ms cost. The 64 MiB series confirmed the saving. |
+| [V7](QFOLD-V7.md#combined-build-repeat) | Reusing the patch decoder and buffering up to 512 KiB of out-of-order results avoided output rereads on all ten real patches. The combined build reduced median time by 17.8% and peak memory by 11.1%. Standalone v6 remained faster on nine. |
+| Compatibility | Windows passed 192 workspace tests, both optional external 7-Zip tests, 31 lab tests and 11 Python harness tests. CLI compatibility and archive exchange with Ubuntu passed. |
+
+The [Windows placement change](https://github.com/La2o/QuarkFold/commit/d9482a9c4d44600c192218b32c79219af08f5271) remembers the last normal rectangle and maximized state. Windows passed 50 app tests and local close-and-reopen checks after moving, maximizing and minimizing. A test with out-of-range coordinates returned the window to a visible display. Physical monitor disconnection is still untested.
+
+This pass includes 2,774 verified timed trials across 1,782 local v6 measurements, 650 v7 recovery measurements and 342 Windows runner controls. Warmups are excluded.
+
 ### Selected extraction and patch recovery
 
-The latest [development reader](https://github.com/La2o/QuarkFold/commit/d0b59be16d3f1c0d400c8f968931d3433084450f) keeps v6 Balanced as the default. The local extraction tests compare the preceding development build with the new one. The hosted Windows control uses 0.6.0 as its baseline.
+The earlier [development reader](https://github.com/La2o/QuarkFold/commit/d0b59be16d3f1c0d400c8f968931d3433084450f) keeps v6 Balanced as the default. The local extraction tests compare the preceding development build with the new one. The hosted Windows control uses 0.6.0 as its baseline.
 
 | Work | Result |
 | --- | --- |
@@ -111,8 +127,10 @@ Keep prototypes isolated from the archive writer and from private research. Chec
 - [x] Recheck Small memory use and restore speed at three budgets on a [second Windows machine](benchmarks/restore-070/RESULTS.md#small-restores-on-hosted-windows).
 - [x] [Compare immediate and existing restores](benchmarks/compact-070/README.md) on twelve compact collections across two PCs. All archive hashes matched. The local memory gains depended on the host.
 - [x] [Parallelize complete independent frames inside a selection](benchmarks/selection-070/README.md). Verify encrypted recovery, a damaged second frame, 64 MiB and automatic worker targets. Include both 7z layouts.
-- [ ] Improve single-stream Small package restores without growing the archive. Lazy allocation and prefetch showed no clear gain. Profile the decoding loops before changing the writer.
-- [ ] Reduce peak memory when a selected file has a short final frame. Repeat the automatic and 64 MiB selection tests, including the naga package.
+- [x] Improve [LZMA package extraction](benchmarks/full-070/README.md#single-streams-and-thread-counts) while preserving the exact Small archive bytes.
+- [ ] Profile PPMd decoding on the one-frame XML and source samples. Preserve size and end-of-stream checks. Compare against 7z and the prior decoder on both machines.
+- [ ] Close the remaining full-archive gap at one thread and lower memory budgets. Repeat Balanced controls to check the small local slowdowns.
+- [x] Reduce peak memory for a [short final PPMd frame](benchmarks/full-070/RESULTS.md#bundle-and-selected-naga-file). Recheck Naga at automatic and 64 MiB settings.
 - [x] Reduce extra restore time and base scratch writes with a bounded v7 cache. [Results](QFOLD-V7.md#recovering-two-versions-with-a-bounded-cache).
 - [x] [Measure the cost of rereading large bases](QFOLD-V7.md#scheduled-recovery-from-a-single-base-pass). Eligible patches avoid a separate raw base file and still verify both digests.
 - [x] [Reduce the cost of scattered output in v7](QFOLD-V7.md#reading-nearby-references-in-target-order). Retest the 96 MiB permutation alongside ten real patches and standalone v6.
