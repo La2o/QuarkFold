@@ -306,7 +306,6 @@ mod tests {
         assert_eq!(editable(Path::new("archive.jar")), None);
         let ctx = Context::default();
         let mut app = App::with_args(&ctx, std::iter::empty());
-        let viewport = Rect::from_min_size(Pos2::ZERO, vec2(830., 480.));
         app.archive = Some("backup.qfold".into());
         app.rows = vec![Entry {
             name: "docs".into(),
@@ -326,36 +325,27 @@ mod tests {
                 );
                 editor.mode = mode;
                 app.editor = Some(editor);
-                let mut render = || {
-                    ctx.run(
-                        RawInput {
-                            screen_rect: Some(viewport),
-                            ..Default::default()
-                        },
-                        |ctx| {
+                // Keep the same context as the native window moves between monitors.
+                for scale in [1., 1.25, 1.5, 2., 1.] {
+                    let mut render = || {
+                        ctx.run(compact_input(scale), |ctx| {
                             app.panels(ctx);
                             app.dialogs(ctx);
-                        },
-                    )
-                };
-                let _ = render();
-                let _ = render();
-                let out = render();
-                for label in [
-                    "Edit archive…",
-                    "Add files",
-                    "Rename",
-                    "Remove",
-                    "Save as new archive…",
-                    "Cancel",
-                ] {
-                    assert!(
-                        out.shapes.iter().any(
-                            |s| matches!(&s.shape,Shape::Text(t) if t.galley.text()==label
-                        && viewport.contains(t.pos) && viewport.contains(t.pos+t.galley.size()))
-                        ),
-                        "missing {label}"
-                    );
+                        })
+                    };
+                    let _ = render();
+                    let output = render();
+                    assert_eq!(output.pixels_per_point, scale);
+                    for label in [
+                        "Edit archive…",
+                        "Add files",
+                        "Rename",
+                        "Remove",
+                        "Save as new archive…",
+                        "Cancel",
+                    ] {
+                        visible_label(&output, label);
+                    }
                 }
             }
         }

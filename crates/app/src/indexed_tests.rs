@@ -37,7 +37,7 @@ fn indexed_is_default_and_waits_for_password_confirmation() {
 
 #[test]
 fn adaptive_settings_stay_in_their_scope() {
-    let mut app = App::new(&Context::default());
+    let mut app = App::with_args(&Context::default(), std::iter::empty());
     app.format = Some(Format::Qf);
     let create = Task::Create(vec![], "demo.qfold".into());
     assert!(!app.job_for(&create).options.thorough);
@@ -153,10 +153,10 @@ fn encrypted_selection_preserves_requested_paths_when_prompting() -> anyhow::Res
 
 #[test]
 fn v6_password_and_selection() -> anyhow::Result<()> {
-    let mut app = App::new(&Context::default());
+    let ctx = Context::default();
+    let mut app = App::with_args(&ctx, std::iter::empty());
     assert_eq!(app.qfold_mode, QfoldMode::V6);
     assert_eq!(app.preset, Preset::Balanced);
-    let ctx = Context::default();
     app.pending = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR"))];
     app.format = Some(Format::Qf);
     app.protect = true;

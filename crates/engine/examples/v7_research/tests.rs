@@ -191,3 +191,96 @@ fn corrupt_filter_payloads_fail_even_with_a_valid_archive_crc() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn dictionary_patch_rejects_invalid_ranges_and_old_headers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let data = random(128 * KIB);
+    let mut updated = data.clone();
+    updated.splice(500..507, b"extra text".iter().copied());
+    let hash: Hash = Sha256::digest(&data).into();
+    let path = dir.path().join("base");
+    fs::write(&path, &data)?;
+    let mut base = File::open(&path)?;
+    let mut map = patch::Map::default();
+    map.add(&data, 0);
+    let record = map
+        .attempt(&mut base, &updated, updated.len())?
+        .context("Expected a dictionary match")?;
+    assert!(
+        map.attempt(&mut base, &updated, record.payload.len())?
+            .is_none()
+    );
+    assert_eq!(
+        patch::restore(&mut base, data.len() as u64, &record.payload, updated.len())?,
+        updated
+    );
+    for (offset, len) in [
+        (u64::MAX, 128u32),
+        (0, 0),
+        (0, MAX as u32 + 1),
+        (1, data.len() as u32),
+    ] {
+        let mut payload = record.payload.clone();
+        payload[..8].copy_from_slice(&offset.to_le_bytes());
+        payload[8..12].copy_from_slice(&len.to_le_bytes());
+        assert!(patch::restore(&mut base, data.len() as u64, &payload, updated.len()).is_err());
+    }
+    for (magic, damage) in [
+        (MAGIC, false),
+        (INITIAL, false),
+        (INCREMENTAL, true),
+        (INCREMENTAL, false),
+    ] {
+        let mut candidate =
+            Candidate::new(dir.path(), updated.len() as u64, Some(hash), &[], magic)?;
+        candidate.record(updated.len(), &record)?;
+        let mut expected: Hash = Sha256::digest(&updated).into();
+        if damage {
+            expected[0] ^= 1;
+        }
+        let stream = candidate.finish(&expected)?;
+        let output = dir.path().join("out");
+        let result = run("unpack", stream.path(), &output, Some(&path));
+        if magic != INCREMENTAL || damage {
+            assert!(result.is_err());
+            assert!(!output.exists());
+        } else {
+            result?;
+            assert_eq!(fs::read(output)?, updated);
+        }
+    }
+    fs::write(&path, &updated[..data.len()])?;
+    assert!(verify_base(&mut base, data.len() as u64, hash).is_err());
+    Ok(())
+}
+
+#[test]
+fn grouped_literals_preserve_history_and_legacy_incremental_streams() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let old = dir.path().join("original");
+    let src = dir.path().join("data");
+    let mut data = random(MAX * 3);
+    fs::write(&old, &data)?;
+    data.extend_from_within(0..MAX * 2);
+    data.splice(4..6, b"changed".iter().copied());
+    fs::write(&src, &data)?;
+    for (op, base) in [
+        ("baseline", Some(old.as_path())),
+        ("pack", None),
+        ("train", Some(old.as_path())),
+    ] {
+        let arc = dir.path().join(format!("{op}.q7lab"));
+        let target = dir.path().join(op);
+        let stats = run(op, &src, &arc, base)?;
+        if op == "pack" {
+            assert!(stats.history_bytes > 0);
+        }
+        if op == "baseline" {
+            assert_eq!(&fs::read(&arc)?[..8], MAGIC);
+        }
+        run("unpack", &arc, &target, base)?;
+        assert!(fs::read(target)? == data);
+    }
+    Ok(())
+}

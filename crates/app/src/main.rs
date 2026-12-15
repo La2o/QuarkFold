@@ -366,6 +366,11 @@ impl App {
                 }
             }
             Ok(Done::Analyzed(choice)) => self.recommendation = Some(choice),
+            // A user-requested cancellation is a normal result. Preserve
+            // unrelated errors if a write failure raced the Cancel click.
+            Err(e) if cancelled && e.root_cause().to_string() == "Cancelled" => {
+                self.message = "Cancelled".into();
+            }
             Err(e) => {
                 self.message = "Stopped".into();
                 self.error = Some(format!("{e:#}"));
@@ -538,8 +543,9 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.dark = ctx.theme() == Theme::Dark;
-        self.poll(ctx);
-        self.queue.check_close(ctx);
+        if self.update_jobs(ctx) {
+            return;
+        }
         if ctx.input(|i| {
             i.viewport().focused == Some(true)
                 && i.events
@@ -580,11 +586,7 @@ impl eframe::App for App {
         self.dialogs(ctx);
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        self.queue.shutdown();
-        if let Some(task) = &self.running {
-            task.job.cancel();
-            let _ = task.rx.recv();
-        }
+        self.shutdown();
     }
 }
 

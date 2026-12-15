@@ -72,6 +72,9 @@ Section "QuarkFold desktop and command line" Program
   SetShellVarContext current
   SetOutPath "$INSTDIR"
   SetOverwrite on
+  ; Only retire the known DLL from the preceding release. Explorer may
+  ; retain its handle until logout, so retry on uninstall as well.
+  Delete "$INSTDIR\QuarkFoldExplorer-0.5.0.dll"
   File "..\..\target\release\${APP}"
   File "..\..\target\release\quarkfold.exe"
   File "..\..\LICENSE.md"
@@ -155,6 +158,7 @@ Section "Uninstall"
   SetErrorLevel 1
   Abort
   removed:
+  Delete "$INSTDIR\QuarkFoldExplorer-0.5.0.dll"
   !insertmacro RemoveMenu
   Delete "$SMPROGRAMS\QuarkFold.lnk"
   Delete "$INSTDIR\Uninstall.exe"

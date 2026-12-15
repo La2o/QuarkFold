@@ -31,6 +31,8 @@ def main():
     parser.add_argument("--work", type=Path, default=Path("artifacts"))
     parser.add_argument("--gib", nargs="+", type=int, default=[1])
     parser.add_argument("--restore-through", type=int, default=1)
+    parser.add_argument("--validation-only", action="store_true",
+                        help="Single pair with current writer first, intended for expensive byte checks")
     args = parser.parse_args()
     methods = [("previous", args.previous.resolve(strict=True)),
                ("current", args.current.resolve(strict=True))]
@@ -48,8 +50,9 @@ def main():
             sparse(src, gib << 30)
             limits = ["--threads", "8", "--memory-mib", "256"]
             reference = None
-            for i in range(2):
-                for name, cli in methods[::1 if i == 0 else -1]:
+            for i in range(1 if args.validation_only else 2):
+                reverse = args.validation_only or i == 1
+                for name, cli in methods[::-1 if reverse else 1]:
                     archive = root / f"{name}{i}{suffix(cli)}"
                     create, peak = timed([cli, "create", archive, src.name, *limits], root)
                     check, memory = timed([cli, "test", archive, *limits], root)

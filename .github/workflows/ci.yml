@@ -54,6 +54,47 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./packaging/windows/test-install.ps1
+      - uses: actions/checkout@v7
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/heads/dev/')
+        with:
+          repository: MiloszKrajewski/SilesiaCorpus
+          ref: 3f3fa2cdbbb3795c903b74e774acb309e1360337
+          path: corpus
+          persist-credentials: false
+      - name: Prepare verified Silesia for a second machine
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/heads/dev/')
+        shell: bash
+        run: |
+          python - <<'PY'
+          import shutil, sys, zipfile
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from archive_trials import identity
+          root = Path("silesia")
+          root.mkdir()
+          for item in sorted(Path("corpus").glob("*.zip")):
+              with zipfile.ZipFile(item) as z:
+                  entry, = z.namelist()
+                  with z.open(entry) as src, (root / Path(entry).name).open("xb") as dst:
+                      shutil.copyfileobj(src, dst)
+          if identity(root) != (211938580, "04768cc4e377268514c9d1a67459ce57fb754c4e92b692b943e9ddb0f6bac825"):
+              raise ValueError("Silesia input mismatch")
+          PY
+      - name: Compare Small readers on the hosted Windows runner
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/heads/dev/')
+        shell: pwsh
+        run: |
+          $old = Join-Path $env:RUNNER_TEMP 'qfold-050.exe'
+          $seven = (Get-Command 7z.exe -ErrorAction Stop).Source
+          python -B scripts/v6_restore_compare.py $old target/release/quarkfold.exe silesia --seven $seven --memory 64 0 256 --runs 3 > hosted.csv
+          if ($LASTEXITCODE) { exit 1 }
+          Get-Content hosted.csv
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/heads/dev/')
+        with:
+          name: hosted-small
+          path: hosted.csv
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Windows'
         with:

@@ -18,7 +18,25 @@ function Invoke-SetupCheck([string]$File) {
     $process = Start-Process -FilePath $File -ArgumentList '/S' -WindowStyle Hidden -PassThru -Wait
     if ($process.ExitCode -ne 0) { throw "$File failed with exit code $($process.ExitCode)" }
 }
+# Install the published predecessor in this empty runner profile first.
+$prior = Join-Path $env:RUNNER_TEMP 'prior-setup.exe'
+Invoke-WebRequest -Uri 'https://github.com/La2o/QuarkFold/releases/download/v0.5.0/QuarkFold-Windows-x64-Setup.exe' -OutFile $prior -MaximumRetryCount 3
+if ((Get-FileHash $prior).Hash -ne '32e83190d1cdc91f4a0c14aa013fd85a9e7ced0b815f05660bc88e746b3c66f9') {
+    throw 'Unexpected 0.5.0 installer digest'
+}
+Invoke-SetupCheck $prior
+if ((Get-ItemPropertyValue -LiteralPath $arp -Name DisplayVersion) -ne '0.5.0') { throw 'Missing prior version' }
+$baseline = Join-Path $env:RUNNER_TEMP 'qfold-050.exe'
+Copy-Item -LiteralPath "$dir\quarkfold.exe" -Destination $baseline
+if ((Get-FileHash $baseline).Hash -ne '2aa46d12d552f7864b4128379652973873efc546cc666a2197193b3727862dd6') {
+    throw 'Incorrect baseline CLI'
+}
 Invoke-SetupCheck $installer.FullName
+$version = (Get-ItemPropertyValue -LiteralPath $arp -Name DisplayVersion)
+if ($version -ne $installer.VersionInfo.ProductVersion -or $version -eq '0.5.0') {
+    throw "Unexpected version after upgrade $version"
+}
+if (Test-Path -LiteralPath "$dir\QuarkFoldExplorer-0.5.0.dll") { throw 'Old Explorer library left on disk' }
 foreach ($path in $owned) {
     if (-not (Test-Path -LiteralPath $path)) { throw "Missing $path" }
 }
