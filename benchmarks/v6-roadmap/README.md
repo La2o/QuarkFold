@@ -14,7 +14,7 @@ The restore comparison uses a single Small archive from `26d95f0` per corpus and
 
 ## Reproduce
 
-Use [release-mode hybrid builds](../../QFOLD-V6.md#indexed-hybrid) from the indicated revisions. The measured reader SHA-256 was `2ccc35d6b72db58180b16c25fc4e8498595e9b91c330d1f140542b2ca615aa6d`. The baseline and external tool hashes are in the previous report. Put the four individual files in artifacts/holdout and run from the repository root in PowerShell 7.4+.
+Use [release-mode hybrid builds](../../QFOLD-V6.md#indexed-hybrid) from `26d95f0` and `0fe7094`. The measured reader SHA-256 was `2ccc35d6b72db58180b16c25fc4e8498595e9b91c330d1f140542b2ca615aa6d`. The baseline and external tool hashes are in the previous report. Put the four individual files in artifacts/holdout and run from the repository root in PowerShell 7.4+.
 
 ```powershell
 $env:PYTHONUTF8 = '1'
@@ -25,5 +25,24 @@ $rar = 'artifacts/rar-723/Rar.exe'
 python -B scripts/v6_restore.py $old $cli $seven artifacts/canterbury artifacts/data/calgary artifacts/data/large artifacts/silesia > artifacts/restore.csv
 $files = Get-ChildItem artifacts/holdout -File | Sort-Object Name | ForEach-Object FullName
 python -B scripts/v6_tuning.py size $cli $files --seven $seven --rar $rar > artifacts/holdout.csv
+```
+
+## Adaptive encoding and scaling
+
+[Small comparisons](adaptive.csv) · [Sparse scaling](scale.csv) · [GPU probe](gpu/README.md)
+
+Small produced a 524,145-byte telemetry archive (13.3% smaller) and a 1,159,874-byte four-symbol archive (2.6% smaller). The constant file retained identical size while its median creation time fell from 1.69 s to 0.49 s. Balanced creation at 200 GiB was essentially tied. At 50 GiB the two passes disagreed about the winner. Treat the large-file results as a memory and correctness check.
+
+Compare the reader revision with the next encoder revision. The measured encoder SHA-256 was `1172efdb8784335bb74fc803b4e249b0d4c8df5ea3e14bc58e9c86bd2754449b`. These inputs are regression cases. Telemetry comes from [the synthetic generator](../../scripts/extended_benchmark.py). E.coli is from Large Corpus. The fill file contains exactly 64 MiB of zero bytes.
+
+For the scale check, each GiB contains an eight-byte marker crossing a 4 MiB boundary, and the final byte is nonzero. The sparse file is otherwise entirely zero. Each writer archives the same file twice, in opposite order. The test compares all archive bytes, verifies every archive with the corresponding CLI, then extracts one copy per size through 50 GiB and compares it to the source. Setup, comparison and cleanup are untimed. The extraction column of the raw CSV is blank where no disk restore was performed. The single restore at each size is a correctness check. Logical throughput on sparse data does not measure physical disk bandwidth. Two passes without warmup are directional and sensitive to cache state.
+
+Run the following to complete the tables. The default scaling run is 1 GiB. The full run requires a scratch volume with space for the logical files and may take several minutes. The Windows generator uses fsutil to mark only its own temporary input as sparse.
+
+```powershell
+$next = 'artifacts/updated/quarkfold.exe'
+python -B -c "from pathlib import Path; Path('artifacts/fill.bin').write_bytes(bytes(64<<20))"
+python -B scripts/v6_tuning.py adaptive $next artifacts/data/telemetry artifacts/data/large/E.coli artifacts/canterbury artifacts/fill.bin --previous $cli --runs 4 > artifacts/adaptive.csv
+python -B scripts/v6_scale.py $cli $next --gib 1 50 200 --restore-through 50 > artifacts/scale.csv
 python -B scripts/roadmap_report.py artifacts > artifacts/TABLES.md
 ```

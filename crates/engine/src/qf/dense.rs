@@ -70,6 +70,31 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>) -> io::Result<u8> {
         kind = tag;
         best = data;
     }
+    // Reuse the existing numeric and four-symbol formats. Compare complete
+    // payloads, including metadata, against the best general-purpose model.
+    if raw.len() >= 32768
+        && super::rows::promising(raw, raw.len() / 2)
+        && let Some(rows) = super::rows::encode(raw)
+        && rows.len() <= raw.len()
+    {
+        let packed = zstd::bulk::compress(&rows, 3)?;
+        if packed.len() + 4 < rows.len().min(best.len()) {
+            best.clear();
+            best.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+            best.extend_from_slice(&packed);
+            kind = super::hybrid::PACKED_ROWS;
+        } else if rows.len() < best.len() {
+            best = rows;
+            kind = super::ROWS;
+        }
+    }
+    if best.len() > raw.len() / 8 {
+        let mut four = Vec::new();
+        if super::four::encode(raw, &mut four)? && four.len() < best.len() {
+            best = four;
+            kind = super::hybrid::FOUR;
+        }
+    }
     if best.len() >= raw.len() {
         return Ok(RAW);
     }
@@ -125,6 +150,26 @@ pub(super) fn decode(kind: u8, mut data: &[u8], n: usize, out: &mut Vec<u8>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numeric_candidate_beats_both_models_and_restores() -> io::Result<()> {
+        let data = (0..12000u64)
+            .map(|i| format!("time={:010},sensor={:08}\n", i + 1000000, i * 37))
+            .collect::<String>();
+        let raw = data.as_bytes();
+        let mut out = vec![];
+        let kind = encode(raw, &mut out)?;
+        let restored = match kind {
+            super::super::hybrid::PACKED_ROWS => {
+                super::super::hybrid::decode_rows(&out, raw.len())?
+            }
+            super::super::ROWS => super::super::rows::decode(&out, raw.len())?,
+            _ => panic!("expected a numeric encoding"),
+        };
+        assert!(out.len() < lz(raw)?.len().min(ppm(raw)?.len()));
+        assert_eq!(raw, restored);
+        Ok(())
+    }
 
     #[test]
     fn dense_payloads_have_a_strict_end_and_bounded_output() -> io::Result<()> {

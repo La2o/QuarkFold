@@ -1,4 +1,4 @@
-"""Paired v6 extraction on identical archives and a separate size comparison."""
+"""Compare paired v6 readers, Small encoders or external size presets."""
 import argparse
 import csv
 from pathlib import Path
@@ -26,7 +26,7 @@ def trial(args, source, method, work, reference):
         restore = [args.rar, "x", *flags, archive, str(out) + "/"]
     else:
         cli = args.previous if method == "previous" else args.current
-        preset = "small" if method == "small" else "balanced"
+        preset = "balanced" if args.mode == "balanced" else "small"
         pack = [cli, "create", archive, source.name, "--preset", preset, *LIMITS]
         restore = [cli, "extract", reference or archive, out, *LIMITS]
     encode, write_peak = timed(pack, source.parent)
@@ -51,7 +51,7 @@ def trial(args, source, method, work, reference):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["balanced", "size"])
+    parser.add_argument("mode", choices=["balanced", "adaptive", "size"])
     parser.add_argument("current", type=Path)
     parser.add_argument("inputs", type=Path, nargs="+")
     for item in ["previous", "seven", "rar"]:
@@ -60,11 +60,12 @@ def main():
     parser.add_argument("--runs", type=int)
     args = parser.parse_args()
     balanced = args.mode == "balanced"
-    names = ["previous", "current"] if balanced else ["small", "7z", "rar"]
-    runs = args.runs or (6 if balanced else 3)
+    paired = args.mode != "size"
+    names = ["previous", "current"] if paired else ["small", "7z", "rar"]
+    runs = args.runs or (6 if paired else 3)
     if runs < 1 or runs % len(names):
         parser.error("Use a positive multiple of the method count")
-    for key in (["current", "previous"] if balanced else ["current", "seven", "rar"]):
+    for key in (["current", "previous"] if paired else ["current", "seven", "rar"]):
         if getattr(args, key) is None:
             parser.error(f"Missing {key} executable")
         setattr(args, key, getattr(args, key).resolve(strict=True))

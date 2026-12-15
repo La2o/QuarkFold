@@ -25,6 +25,14 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual("\n".join(roadmap_report.report(folder)).strip(),
                          (folder / "TABLES.md").read_text(encoding="utf-8").strip())
 
+    def test_sparse_verification_scope(self):
+        folder = Path(__file__).resolve().parents[1] / "benchmarks/v6-roadmap"
+        with (folder / "scale.csv").open(encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual({int(r["gib"]) for r in rows}, {1, 50, 200})
+        self.assertEqual([(int(r["gib"]), r["method"], r["run"]) for r in rows if r["extract_ms"]],
+                         [(1, "current", "1"), (50, "current", "1")])
+
     def test_compare_exact_file_set_and_contents(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
