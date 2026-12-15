@@ -128,3 +128,36 @@ pub(super) fn plan(
     job.archive_bytes(0);
     Ok((sources, index))
 }
+
+#[test]
+fn cancellation_after_rebuilding_discards_the_staged_archive() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let file = root.path().join("sample");
+    fs::write(&file, b"sample content")?;
+    for suffix in ["qfold", "7z", "zip"] {
+        let original = root.path().join(format!("original.{suffix}"));
+        let output = root.path().join(format!("updated.{suffix}"));
+        create(&original, std::slice::from_ref(&file), &Job::default())?;
+        let before = fs::read(&original)?;
+        let count = fs::read_dir(root.path())?.count();
+        let changes = Edits {
+            rename: vec![("sample".into(), "renamed".into())],
+            ..Edits::default()
+        };
+        let job = Job {
+            cancel_after_staging: true,
+            ..Job::default()
+        };
+        let result = edit(&original, &output, &changes, &job);
+        assert!(
+            job.cancelled.load(Relaxed),
+            "Edit failed before staging: {:?}",
+            result.err()
+        );
+        assert!(result.is_err());
+        assert!(!output.exists());
+        assert_eq!(fs::read(&original)?, before);
+        assert_eq!(fs::read_dir(root.path())?.count(), count);
+    }
+    Ok(())
+}

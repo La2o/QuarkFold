@@ -303,6 +303,12 @@ fn build(
         drop(file);
         stage
     };
+    // Deterministically exercise cancellation with a complete temporary
+    // archive, even when the worker finishes within one UI frame.
+    #[cfg(test)]
+    if job.cancel_after_staging {
+        job.cancel();
+    }
     job.phase("Checking source files", sources.len());
     for (i, s) in sources.iter().enumerate() {
         job.check()?;
