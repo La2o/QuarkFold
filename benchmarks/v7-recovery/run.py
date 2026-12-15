@@ -44,7 +44,7 @@ def source_pairs(root, args):
         yield "synthetic", new, base
 
 
-def measure(old, new, platform, current, base, root, writer, stream):
+def measure(old, new, platform, current, base, root, writer, stream, cache_reader=None):
     def retain(src, name, *args):
         subprocess.run([old, "retain", src, root / name, *args], check=True,
                        stdout=subprocess.DEVNULL, cwd=root)
@@ -61,6 +61,8 @@ def measure(old, new, platform, current, base, root, writer, stream):
         raise ValueError("Large-base test requires an incremental archive")
     args = [choice, *([first] if delta else [])]
     methods = {"old": (old, args), "new": (new, args), "full": (new, [full])}
+    if cache_reader:
+        methods["cache"] = (cache_reader, args)
     expected = current.read_bytes()
     base_size = base.stat().st_size
     meta = [platform, current.name, hashlib.sha256(base.read_bytes()).hexdigest(),
@@ -68,7 +70,14 @@ def measure(old, new, platform, current, base, root, writer, stream):
             full.stat().st_size, choice.suffix, choice.stat().st_size]
 
     # Discard one warmup of each. Each method then occupies every slot twice.
-    orders = [tuple(methods), *itertools.permutations(methods)]
+    if cache_reader:
+        # Two four-way balanced Latin squares, including each reverse order.
+        keys = tuple(methods)
+        orders = [keys]
+        for seed in ((0, 1, 3, 2), (0, 3, 1, 2)):
+            orders.extend(tuple(keys[(k + i) % 4] for k in seed) for i in range(4))
+    else:
+        orders = [tuple(methods), *itertools.permutations(methods)]
     for i, order in enumerate(orders):
         for j, method in enumerate(order):
             exe, (arc, *refs) = methods[method]
@@ -101,8 +110,18 @@ def measure(old, new, platform, current, base, root, writer, stream):
                             expected_scratch = 0
                         if scratch != expected_scratch:
                             raise ValueError("Unexpected spill")
+                extra = []
+                if cache_reader:
+                    # Only the new reader instruments target rereads.
+                    replay = ""
+                    if refs and method == "new":
+                        match = re.search(rb"target_reread_bytes=(\d+)", report)
+                        if not match or int(match[1]) > len(expected):
+                            raise ValueError("Missing or invalid output reread count")
+                        replay = int(match[1])
+                    extra = [replay]
                 if i:
-                    writer.writerow([*meta, method, i, j + 1, round(elapsed, 4), peak, scratch, "yes"])
+                    writer.writerow([*meta, method, i, j + 1, round(elapsed, 4), peak, scratch, *extra, "yes"])
                     sys.stdout.flush()
 
 
@@ -112,19 +131,29 @@ def main():
         p.add_argument(key, type=Path)
     p.add_argument("--stream", action="store_true",
                    help="Compare the bounded cache to scheduled recovery. Add the 96 MiB seek case.")
+    p.add_argument("--cache-reader", type=Path,
+                   help="Add the e8d463a reader, use eight four-way rounds and record target rereads.")
     args = p.parse_args()
+    if args.cache_reader:
+        if not args.stream:
+            p.error("--cache-reader requires --stream")
+        args.cache_reader = args.cache_reader.resolve(strict=True)
     old, new = args.old.resolve(strict=True), args.new.resolve(strict=True)
     if old.samefile(new):
         p.error("Provide two separate builds")
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(("platform name base_sha256 new_sha256 base_bytes new_bytes "
-                     "compressed_base full_bytes selected selected_bytes mode run "
-                     "position restore_ms peak_kib base_scratch_bytes verified").split())
+    fields = ("platform name base_sha256 new_sha256 base_bytes new_bytes "
+              "compressed_base full_bytes selected selected_bytes mode run "
+              "position restore_ms peak_kib base_scratch_bytes").split()
+    if args.cache_reader:
+        fields.append("target_reread_bytes")
+    writer.writerow([*fields, "verified"])
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         for platform, current, base in source_pairs(root, args):
             with tempfile.TemporaryDirectory(dir=root) as pair:
-                measure(old, new, platform, current, base, Path(pair), writer, args.stream)
+                measure(old, new, platform, current, base, Path(pair), writer, args.stream,
+                        args.cache_reader)
 
 
 if __name__ == "__main__":

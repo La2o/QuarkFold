@@ -1,5 +1,5 @@
 //! Recovery for bounded revision 3 patches without history dependencies.
-//! Schedule writes by the end offset of each requested base range. Nothing
+//! Keep destination order where bounded history can satisfy all requests. Nothing
 //! leaves the private staging area until both files and all digests pass.
 use super::*;
 use quarkfold_engine::{Job, extract_v6_file_to};
@@ -14,6 +14,7 @@ use std::{
 const MAX_OUTPUT: u64 = 512 << 20;
 const MAX_SPANS: usize = 16_384;
 const MAX_PAYLOAD: usize = 8 << 20;
+const MAX_HISTORY: usize = 2 << 20;
 
 struct Span {
     end: u64,
@@ -26,6 +27,9 @@ struct Span {
 
 pub(super) struct Plan {
     spans: Vec<Span>,
+    history: usize,
+    needed: u64,
+    scatter: bool,
     base_hash: Hash,
     output_hash: Hash,
     size: u64,
@@ -106,16 +110,32 @@ impl Plan {
             dst += len as u64;
         }
         let output_hash = input.finish()?;
-        spans.sort_unstable_by_key(|s| (s.end, s.dst));
+        // To keep target order, a later span needs bytes as far back as its
+        // start from the highest end offset already requested. The decoder
+        // also retains the current batch until all available spans run.
+        let mut needed = 0u64;
+        let mut history = MAX as u64;
+        for s in &spans {
+            needed = needed.max(s.end);
+            history = history.max(needed - (s.end - s.width as u64));
+        }
+        let scatter = history > MAX_HISTORY as u64;
+        if scatter {
+            spans.sort_unstable_by_key(|s| (s.end, s.dst));
+            history = MAX as u64;
+        }
         Ok(Some(Self {
             spans,
+            history: history as usize,
+            needed,
+            scatter,
             base_hash,
             output_hash,
             size,
         }))
     }
 
-    pub(super) fn restore(self, path: &Path, out: &mut File, mut job: Job) -> Result<()> {
+    pub(super) fn restore(self, path: &Path, out: &mut File, mut job: Job) -> Result<u64> {
         // Leave room for the bounded patch schedule and one rolling window.
         job.options.threads = job.options.threads.min(3);
         thread::scope(|scope| {
@@ -139,13 +159,28 @@ impl Plan {
                     }
                     Hash::from(digest.finalize())
                 })?;
-            self.apply(path, out, &job, DigestQueue { send, free, worker })
+            // Only the worker touches this file position until it is joined.
+            let staged = if self.scatter {
+                Some(Writes::new(scope, out.try_clone()?)?)
+            } else {
+                None
+            };
+            self.apply(path, out, &job, DigestQueue { send, free, worker }, staged)
         })
     }
 
-    fn apply(self, path: &Path, out: &mut File, job: &Job, base: DigestQueue<'_>) -> Result<()> {
+    fn apply<'a>(
+        self,
+        path: &Path,
+        out: &mut File,
+        job: &Job,
+        base: DigestQueue<'a>,
+        staged: Option<Writes<'a>>,
+    ) -> Result<u64> {
         let mut sink = Sink {
-            needed: self.spans.last().map_or(0, |s| s.end),
+            needed: self.needed,
+            history: self.history,
+            staged,
             spans: self.spans.into_iter().peekable(),
             job,
             out,
@@ -158,6 +193,9 @@ impl Plan {
             cursor: 0,
         };
         extract_v6_file_to(path, &mut sink, job)?;
+        if let Some(writer) = sink.staged.take() {
+            writer.finish()?;
+        }
         ensure!(
             sink.base.finish()? == self.base_hash,
             "Base digest mismatch"
@@ -183,7 +221,7 @@ impl Plan {
             Hash::from(sink.target.finalize()) == self.output_hash,
             "Output digest mismatch"
         );
-        Ok(())
+        Ok(self.size - sink.prefix)
     }
 }
 
@@ -213,7 +251,77 @@ impl DigestQueue<'_> {
     }
 }
 
+const WRITE_BUFFER: usize = 1 << 20;
+// Coalesce adjacent chunks into two reusable buffers. Both channels hold both
+// buffers. Closing either side during error unwinding cannot strand a sender.
+struct Writes<'a> {
+    send: SyncSender<(u64, Vec<u8>)>,
+    free: Receiver<Vec<u8>>,
+    worker: thread::ScopedJoinHandle<'a, io::Result<()>>,
+    pending: Option<(u64, Vec<u8>)>,
+}
+
+impl<'a> Writes<'a> {
+    fn new(scope: &'a thread::Scope<'a, '_>, mut file: File) -> Result<Self> {
+        let (send, inbox) = sync_channel::<(u64, Vec<u8>)>(2);
+        let (release, free) = sync_channel(2);
+        for _ in 0..2 {
+            release.send(Vec::with_capacity(WRITE_BUFFER))?;
+        }
+        let worker = thread::Builder::new()
+            .name("qfold-output".into())
+            .spawn_scoped(scope, move || {
+                let mut pos = 0;
+                for (offset, mut block) in inbox {
+                    if pos != offset {
+                        file.seek(SeekFrom::Start(offset))?;
+                    }
+                    file.write_all(&block)?;
+                    pos = offset + block.len() as u64;
+                    block.clear();
+                    if release.send(block).is_err() {
+                        break;
+                    }
+                }
+                file.flush()
+            })?;
+        Ok(Self {
+            send,
+            free,
+            worker,
+            pending: None,
+        })
+    }
+    fn write(&mut self, dst: u64, chunk: &[u8]) -> Result<()> {
+        if let Some((offset, block)) = self.pending.as_mut()
+            && *offset + block.len() as u64 == dst
+            && block.len() + chunk.len() <= WRITE_BUFFER
+        {
+            block.extend_from_slice(chunk);
+            return Ok(());
+        }
+        if let Some(block) = self.pending.take() {
+            self.send.send(block)?;
+        }
+        let mut data = self.free.recv()?;
+        data.extend_from_slice(chunk);
+        self.pending = Some((dst, data));
+        Ok(())
+    }
+    fn finish(mut self) -> Result<()> {
+        if let Some(block) = self.pending.take() {
+            self.send.send(block)?;
+        }
+        drop(self.send);
+        self.worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("Output thread stopped"))??;
+        Ok(())
+    }
+}
 struct Sink<'a> {
+    staged: Option<Writes<'a>>,
+    history: usize,
     needed: u64,
     spans: std::iter::Peekable<std::vec::IntoIter<Span>>,
     job: &'a Job,
@@ -256,21 +364,24 @@ impl Sink<'_> {
                 };
                 &decoded[..]
             };
-            if s.dst != self.cursor {
-                self.out.seek(SeekFrom::Start(s.dst))?;
+            if let Some(writer) = &mut self.staged {
+                writer.write(s.dst, chunk)?;
+            } else {
+                ensure!(s.dst == self.cursor, "Unexpected write order");
+                self.out.write_all(chunk)?;
             }
-            self.out.write_all(chunk)?;
             self.cursor = s.dst + s.len as u64;
             if self.prefix == s.dst {
                 self.target.update(chunk);
                 self.prefix = self.cursor;
             }
         }
-        // All pending ranges end later and span at most MAX bytes.
-        if self.window.len() >= 2 * MAX {
-            let cut = self.window.len() - MAX;
+        // Compact only after at least MAX new bytes to avoid quadratic work
+        // when decoding a stream of very small base frames.
+        if self.window.len() >= self.history + MAX {
+            let cut = self.window.len() - self.history;
             self.window.copy_within(cut.., 0);
-            self.window.truncate(MAX);
+            self.window.truncate(self.history);
         }
         Ok(())
     }
@@ -284,7 +395,11 @@ impl Write for Sink<'_> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.push(&[]).map_err(io::Error::other)?;
-        self.out.flush()
+        // The queued writer flushes its final buffer at finish().
+        if self.staged.is_none() {
+            self.out.flush()?;
+        }
+        Ok(())
     }
 }
 
@@ -330,13 +445,73 @@ mod tests {
         let patch = raw_patch(dir, &base, &offsets)?;
         let plan = Plan::read(&patch.reopen()?)?.context("Schedule required")?;
         let mut out = tempfile::tempfile_in(dir)?;
-        plan.restore(&arc, &mut out, Job::default())?;
+        assert!(plan.scatter);
+        let reread = plan.restore(&arc, &mut out, Job::default())?;
+        assert!(reread > 0);
         out.rewind()?;
         let mut piece = vec![0; MAX];
         for pos in offsets {
             out.read_exact(&mut piece)?;
             assert!(piece == base[pos..pos + MAX]);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn bounded_backward_reads_avoid_output_replay_up_to_the_limit() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let base = (0..(MAX_HISTORY + 3 * MAX + 1))
+            .map(|i| (i % 251) as u8)
+            .collect::<Vec<_>>();
+        let raw = dir.join("raw");
+        fs::write(&raw, &base)?;
+        let arc = dir.join("base.qfold");
+        quarkfold_engine::create(&arc, &[raw], &Job::default())?;
+        for extra in [0, 1] {
+            // Keep the lowest requested offset at MAX so the initial
+            // backward displacement is exactly MAX_HISTORY or one byte more.
+            let offsets = [MAX_HISTORY + extra, MAX, MAX + 1, 2 * MAX, 3 * MAX];
+            let patch = raw_patch(dir, &base, &offsets)?;
+            let plan = Plan::read(&patch.reopen()?)?.context("Missing plan")?;
+            assert_eq!(plan.scatter, extra != 0);
+            let mut out = tempfile::tempfile_in(dir)?;
+            let replay = plan.restore(&arc, &mut out, Job::default())?;
+            assert_eq!(replay == 0, extra == 0);
+            out.rewind()?;
+            for offset in offsets {
+                let mut bytes = vec![0; MAX];
+                out.read_exact(&mut bytes)?;
+                assert!(bytes == base[offset..offset + MAX]);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scatter_worker_stops_on_io_failure_and_late_corruption() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let base = vec![77; 6 * MAX];
+        let raw = dir.join("input");
+        fs::write(&raw, &base)?;
+        let arc = dir.join("base.qfold");
+        quarkfold_engine::create(&arc, std::slice::from_ref(&raw), &Job::default())?;
+        let patch = raw_patch(dir, &base, &[5 * MAX, 0, MAX, 2 * MAX, 3 * MAX, 4 * MAX])?;
+        let plan = || Plan::read(&patch.reopen()?)?.context("Missing plan");
+        // An early failed write must not block the producer or checksum worker.
+        let mut readonly = File::open(&raw)?;
+        assert!(
+            plan()?
+                .restore(&arc, &mut readonly, Job::default())
+                .is_err()
+        );
+        assert!(fs::read(&raw)? == base);
+        let mut late = plan()?;
+        late.output_hash[0] ^= 1;
+        let mut stage = tempfile::tempfile_in(dir)?;
+        assert!(late.restore(&arc, &mut stage, Job::default()).is_err());
+        assert_eq!(stage.metadata()?.len(), base.len() as u64);
         Ok(())
     }
 

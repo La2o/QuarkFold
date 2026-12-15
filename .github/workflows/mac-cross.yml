@@ -1,10 +1,16 @@
-name: Apple silicon cross-build
-on: workflow_dispatch
+name: Apple silicon validation
+on:
+  workflow_dispatch:
+    inputs:
+      native:
+        description: Test on Apple silicon with macOS 15 instead of cross-building on Intel
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   mac:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.native && 'macos-15' || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -12,6 +18,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin
+      - name: Confirm native host
+        if: inputs.native
+        run: test "$(uname -m)" = arm64
       - name: Build and verify Apple silicon binaries
         run: |
           cargo build --workspace --locked --release --target aarch64-apple-darwin
@@ -22,11 +31,14 @@ jobs:
             lipo "$tool" -verify_arch arm64
             codesign --verify "$tool"
           done
-      - name: Test workspace and archive labs on the Intel host
+      - name: Test workspace and archive labs on the host
         run: |
           cargo test --workspace --locked --release
           cargo test --locked --release -p quarkfold-engine --example v6_lab
           cargo test --locked --release -p quarkfold-engine --example v7_research
+      - name: Check archive compatibility with the Apple silicon CLI
+        if: inputs.native
+        run: python3 -B scripts/qfold_compat.py --cli bundle/quarkfold
       - uses: actions/upload-artifact@v7
         with:
           name: QuarkFold-macos-latest

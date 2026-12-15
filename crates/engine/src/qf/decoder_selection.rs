@@ -10,6 +10,7 @@ use std::{
 
 #[derive(Default)]
 pub(crate) struct Selection {
+    pool: Option<rayon::ThreadPool>,
     verified: BTreeMap<usize, Rc<Vec<u8>>>,
 }
 
@@ -49,6 +50,70 @@ fn enqueue(pending: &mut BTreeSet<usize>, i: usize, mask: u8) -> io::Result<()> 
 }
 
 impl Selection {
+    // A selected file can cover multiple independent Small frames. Read only
+    // complete frames inside the selection, then verify them in parallel.
+    // Retained sources and patches still use the dependency walker below.
+    pub(crate) fn dense_batch(
+        &mut self,
+        input: &mut (impl Read + Seek),
+        frames: impl Iterator<Item = (u64, Frame)>,
+        job: &crate::Job,
+    ) -> io::Result<Vec<Vec<u8>>> {
+        use crate::qf::dense;
+        use rayon::prelude::*;
+
+        let workers = job.options.qfold_workers(true).min(4);
+        if workers < 2 || !self.verified.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut jobs = Vec::new();
+        let mut budget = match job.options.memory_mib {
+            0 => 128,
+            m => m,
+        }
+        .saturating_mul(1 << 20);
+        for (offset, frame) in frames.take(workers) {
+            job.check()?;
+            input.seek(SeekFrom::Start(offset))?;
+            let [tag] = take(input)?;
+            if !(dense::LZMA..=dense::SHUFFLED).contains(&tag) {
+                break;
+            }
+            // Reserve both buffers and the largest possible model. Block::load
+            // validates the actual sizes against the index before scheduling.
+            let slot = (frame.raw as usize)
+                .min(super::LARGE)
+                .next_multiple_of(64 << 10);
+            let cost = 2 * slot + dense::MODEL as usize;
+            if cost > budget {
+                break;
+            }
+            budget -= cost;
+            let mut block = Block::new()?;
+            block.load(input, tag, false, true)?;
+            if !block.matches(&frame) {
+                return Err(invalid());
+            }
+            jobs.push(block);
+        }
+        if jobs.len() < 2 {
+            return jobs.into_iter().map(|b| Ok(b.decode()?.bytes)).collect();
+        }
+        if self.pool.is_none() {
+            self.pool = Some(
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(workers)
+                    .build()
+                    .map_err(io::Error::other)?,
+            );
+        }
+        self.pool.as_ref().unwrap().install(|| {
+            jobs.into_par_iter()
+                .map(|block| Ok(block.decode()?.bytes))
+                .collect()
+        })
+    }
+
     fn store(&mut self, i: usize, bytes: Rc<Vec<u8>>) {
         self.verified.insert(i, bytes);
         while self.verified.len() > WINDOW {
@@ -177,5 +242,83 @@ fn selection_walks_long_chains_and_reuses_checked_sources() -> io::Result<()> {
         assert_eq!(loaded.len(), limit);
         assert!(selection.verified.len() <= WINDOW);
     }
+    Ok(())
+}
+
+#[test]
+fn dense_selection_respects_budget_threads_and_corruption() -> io::Result<()> {
+    use crate::qf::dense::{MODEL, PPMD};
+    use std::io::Write;
+    let mut data = Vec::new();
+    let mut entries = Vec::new();
+    let mut originals = Vec::new();
+    for i in 0..4 {
+        let raw = format!("selected frame {i}\n").repeat(500).into_bytes();
+        let mut encoder =
+            ppmd_rust::Ppmd7Encoder::new(Vec::new(), 8, MODEL).map_err(io::Error::other)?;
+        encoder.write_all(&raw)?;
+        let packed = encoder.finish(false)?;
+        let frame = Frame {
+            raw: raw.len() as u32,
+            packed: packed.len() as u32,
+            crc: crc32fast::hash(&raw),
+        };
+        entries.push((data.len() as u64, frame));
+        data.push(PPMD);
+        data.extend(frame.raw.to_le_bytes());
+        data.extend(frame.packed.to_le_bytes());
+        data.extend(frame.crc.to_le_bytes());
+        data.extend(packed);
+        originals.push(raw);
+    }
+    let mut reader = io::Cursor::new(data);
+    let mut job = crate::Job::default();
+    let mut selection = Selection::default();
+    job.options.threads = 1;
+    assert!(
+        selection
+            .dense_batch(&mut reader, entries.iter().copied(), &job)?
+            .is_empty()
+    );
+    assert_eq!(reader.position(), 0);
+
+    job.options.threads = 8;
+    job.options.memory_mib = 64;
+    assert_eq!(
+        selection.dense_batch(&mut reader, entries.iter().copied(), &job)?,
+        originals[..3]
+    );
+    job.options.memory_mib = 0;
+    assert_eq!(
+        selection.dense_batch(&mut reader, entries.iter().copied(), &job)?,
+        originals
+    );
+
+    // A dependency or retained source needs the ordinary walker. Don't even
+    // inspect the following frame when the first one needs a dependency.
+    for tag in [PATCH, RETAIN | PPMD] {
+        reader.get_mut()[0] = tag;
+        assert!(
+            selection
+                .dense_batch(&mut reader, entries.iter().copied(), &job)?
+                .is_empty()
+        );
+        assert_eq!(reader.position(), 1);
+    }
+    reader.get_mut()[0] = PPMD;
+    // Corruption in a later member must fail the entire batch.
+    let last = entries[3].0 as usize;
+    entries[3].1.crc ^= 1;
+    assert!(
+        selection
+            .dense_batch(&mut reader, entries.iter().copied(), &job)
+            .is_err()
+    );
+    reader.get_mut()[last + 9] ^= 1;
+    assert!(
+        selection
+            .dense_batch(&mut reader, entries.iter().copied(), &job)
+            .is_err()
+    );
     Ok(())
 }
