@@ -17,6 +17,8 @@ The **0.5.0 candidate** defaults to indexed v6 Balanced in the desktop app and C
 
 - [x] Assign v6 the `QFAR` version 6 header. Keep indexed preview archives readable. Offer v5 explicitly in Add, Compare and the CLI.
 - [x] Verify v1 through v6 fixtures on Windows. Confirm that 0.4.0 restores the candidate's v5 outputs and rejects v6.
+- [x] Build the desktop and CLI from `1ef76f8` on Ubuntu 24.04 LTS x86-64 under WSL 2. All 153 standard workspace tests and six codec example tests passed, along with formatting, Clippy and the CLI compatibility script. Four optional workspace tests were skipped.
+- [x] Exchange v5, v6 Balanced and v6 Small archives between Windows and Ubuntu under WSL 2. All six full restores matched the original paths and bytes, including an Arabic filename and an empty directory. Each selective restore returned just the requested copy and its parent directories.
 - [ ] Run the [CI matrix](.github/workflows/ci.yml) on the candidate and confirm Windows, Linux and macOS compatibility before publishing.
 - [x] Check encrypted and selective restores, malformed archives and failed writes on Windows. [Reader compatibility results](benchmarks/v6-roadmap/README.md#reader-compatibility).
 - [ ] Repeat comparisons on the final candidate and get independent validation before publishing 0.5.0.
