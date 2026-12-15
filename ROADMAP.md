@@ -8,13 +8,13 @@ The published 0.6.0 binaries are the baseline. Keep v6 Balanced as the default. 
 
 | Priority | Work | Progress |
 | --- | --- | --- |
-| 1 | Small extraction | Compare 0.6.0, the candidate and solid 7-Zip at three worker budgets. |
-| 2 | Memory | Check whether scheduling can reduce peak decoder memory on small collections without slowing large ones. |
-| 3 | Two-version recovery | Measure temporary plaintext, working set and recovery time across the eleven retained pairs. Keep v7 isolated. |
-| 4 | Adaptive splitting | Reject splits that increase the complete archive size. Compare restores against the original layout. |
-| 5 | Monitor changes | Exercise both themes and status actions with scale changes. A physical transition needs two active displays. |
-| 6 | Updates | Run a 0.6.0 setup upgrade on a disposable Windows machine. The live update requires the next signed release. |
-| 7 | Validation | Rebuild, repeat rotated archive trials and check other operating systems after integration. |
+| 1 | Small extraction | [Six rounds locally and three on hosted Windows](benchmarks/restore-070/RESULTS.md). The candidate beat solid 7z on the office sample on both machines. 7z won on full Silesia at all budgets on the hosted runner. |
+| 2 | Memory | Bound simultaneous PPMd models. In six rotated rounds, automatic peak memory fell from 90 to 74 MiB on Canterbury and 106 to 75 MiB on Calgary. [Timing and memory together](benchmarks/restore-070/README.md). |
+| 3 | Two-version recovery | [All ten real patches](QFOLD-V7.md#recovering-two-versions-with-a-bounded-cache) recovered faster. Median time fell 20.6% and median peak memory grew by 1.7 MiB. The eleven pairs and a 36 MiB spill case passed 216 timed restores. Standalone v6 remained faster. |
+| 4 | Adaptive splitting | [Tested four layouts](benchmarks/v6-split/README.md) against their originals. Only the synthetic change in content saved bytes. Kept splitting out of the standard writer. |
+| 5 | Monitor changes | Tested status link visibility and clicks, queue controls and editing in both themes. The update test simulates 100–200% scaling and windows on both sides of the primary screen. Only one physical monitor was active. |
+| 6 | Updates | Verified the published 0.6.0 installer download, rejected a downgrade and [tested the setup handoff](https://github.com/La2o/QuarkFold/actions/runs/49566234717) from 0.6.0. The [live upgrade](packaging/windows/UPDATES.md#checking-a-release-upgrade) needs a newer signed release. |
+| 7 | Validation | Passed 186 Windows workspace tests, 24 lab tests, nine harness tests, compatibility, formatting and Clippy. [Windows, Linux, macOS and Zarr passed](https://github.com/La2o/QuarkFold/actions/runs/49566234717). [1,983 verified timed trials](benchmarks/restore-070/README.md) including 360 repeat restores. At 64 MiB the candidate won all 30 pairs on each of Calgary and Canterbury. Automatic times were mixed. |
 
 ## 0.6.0
 
@@ -76,8 +76,10 @@ Keep prototypes isolated from the archive writer and from private research. Chec
 ## Next checks
 
 - [ ] Test the first live in-app upgrade from 0.6.0 when a newer signed version is published.
-- [ ] Recheck automatic memory use and Small restore speed on more machines, including multi-display desktop transitions.
-- [ ] Reduce the extra restore time and temporary storage needed for two-version v7 backups before considering integration.
+- [x] Recheck Small memory use and restore speed at three budgets on a [second Windows machine](benchmarks/restore-070/RESULTS.md#small-restores-on-hosted-windows).
+- [ ] Check memory gains on more compact PPMd collections and repeat the immediate post-create timing on another computer. Physical monitor testing is still open above.
+- [x] Reduce extra restore time and base scratch writes with a bounded v7 cache. [Results](QFOLD-V7.md#recovering-two-versions-with-a-bounded-cache).
+- [ ] Investigate the remaining gap against full v6, especially repeated reads and memory cost for large bases.
 
 ## 0.5.0 history
 
@@ -112,7 +114,8 @@ Starting point on 2026-12-15 is `26d95f0`. [Previous measurements](benchmarks/v6
 - [x] Budgeted model and frame allocations. At 64 MiB the largest measured median peak was 56.05 MiB. Silesia took 4.62 s versus 1.27 s at 256 MiB. Process memory is a separate measurement.
 - [x] Froze CPython release notes, a Windows DLL, a pip wheel and SQLite C source before changing encoder selection. [Tables and raw results](benchmarks/v6-roadmap/README.md).
 - [x] [Compare PPMd-heavy and other files with 2 and 4 MiB frame caps](benchmarks/v6-followup/README.md#small-frame-and-model-trial). Smaller frames helped extraction but increased size on two inputs. Keep the current frame policy.
-- [ ] Close the remaining extraction gap on smaller collections without giving up the size wins. Test adaptive splitting with a size guard.
+- [x] Test adaptive splitting with a [size guard](benchmarks/v6-split/README.md). The three public archives all grew, so the guard preferred the existing layout.
+- [ ] Close the remaining extraction gap on smaller collections without giving up the size wins.
 
 ### 4–6. Encoding, large files and resilience
 

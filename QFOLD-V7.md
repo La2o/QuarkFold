@@ -255,3 +255,40 @@ All 11 recovered files matched. The full copy avoided the 3,829-byte penalty on 
 ```sh
 python -B benchmarks/v7-retention/run.py target/release/examples/v7_research.exe path/to/crate-cache artifacts/release-a25b05b artifacts/release-dcb5ca4 > local-choice.csv
 ```
+
+## Recovering two versions with a bounded cache
+
+[Recovery rows](benchmarks/v7-recovery/results.csv) · [Runner](benchmarks/v7-recovery/run.py)
+
+The new lab reader accepts the same archives. For a patch, it decodes the original v6 file directly into a seekable buffer and computes SHA-256 during that pass. It checks the v6 trailer and the patch's base digest before using a single base reference. This avoids opening an extracted file by its archive name and rereading the whole base to hash it. At most 32 MiB of base content stays in memory. Larger bases use an automatically removed temporary file in the private scratch directory from the first write. The memory cap applies only to base contents. There is still a staged output file and the decoder needs its own working memory. Creating the pair still needs temporary space to compare the two candidates.
+
+### Recovery measurements
+
+The 0.6.0 lab wrote every archive, including a separate full v6 copy for comparison. Both readers opened the same selected file. The reference column measures the 0.6.0 `recover` command. The new column measures the updated `recover` command. The full column measures the new reader restoring a standalone v6 copy. All three conditions include one process start, disk I/O and final publication. Each input had one warmup per method followed by six measured rounds covering every ordering. Times and peak process working sets are medians. ✅ marks the quickest restore in each row. Base scratch counts logical raw bytes written beyond the staged output, excluding filesystem overhead. For 0.6.0 each patch required one full raw base on disk. The updated reader reports whether the spool actually reached disk. The runner compared every output with the source and checked that no extra files remained.
+
+| Input | Reference ms | New ms | Time saved | Full ms | Reference MiB | New MiB | Reference scratch bytes | New scratch bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| crate libc-0.2.191.tar | 21.65 | 17.51 | +19.1% | ✅ 10.59 | 11.3 | 13.1 | 4,951,040 | 0 |
+| crate quick-xml-0.42.0.tar | 9.63 | 9.52 | +1.1% | ✅ 9.36 | 7.1 | 7.1 | 0 | 0 |
+| crate brotli-9.1.5.tar | 20.78 | 16.19 | +22.1% | ✅ 10.27 | 10.8 | 12.5 | 4,619,776 | 0 |
+| crate windows-sys-0.61.2.tar | 50.86 | 47.43 | +6.7% | ✅ 15.28 | 25.9 | 39.3 | 18,448,384 | 0 |
+| crate lzma-rust2-0.26.1.tar | 14.14 | 10.49 | +25.8% | ✅ 9.45 | 7.1 | 7.6 | 1,317,376 | 0 |
+| windows quarkfold.exe | 136.31 | 24.90 | +81.7% | ✅ 12.36 | 14.9 | 16.3 | 6,477,312 | 0 |
+| windows quarkfold-desktop.exe | 182.70 | 40.28 | +78.0% | ✅ 15.01 | 24.0 | 28.3 | 12,912,128 | 0 |
+| ubuntu quarkfold | 29.19 | 23.78 | +18.5% | ✅ 11.48 | 16.0 | 16.7 | 6,645,696 | 0 |
+| ubuntu quarkfold-desktop | 58.13 | 51.07 | +12.1% | ✅ 16.70 | 32.4 | 40.5 | 17,646,952 | 0 |
+| macos quarkfold | 28.50 | 21.00 | +26.3% | ✅ 10.61 | 13.8 | 14.6 | 5,550,112 | 0 |
+| macos quarkfold-desktop | 42.74 | 34.53 | +19.2% | ✅ 13.20 | 22.1 | 27.4 | 11,349,552 | 0 |
+| synthetic large-update.bin | 78.51 | 72.17 | +8.1% | ✅ 25.57 | 39.4 | 39.2 | 37,748,743 | 37,748,743 |
+
+**Every real patch recovered faster in this Windows x64 run.** Across ten patch cases, the median of the per-pair time reductions was 20.6%. The two Windows executables saw the largest gains. Omitting both, the sum of eight restore medians fell from 266.00 to 222.02 ms, a 16.5% reduction. All programs ran on one Windows PC. Ubuntu and macOS in this table identify binary inputs. These measurements include filesystem effects and do not isolate their causes.
+
+A single recovery of each real patch previously required writing 89,918,328 raw base bytes in total. All ten bases fit the new cache. The median of the ten working-set increases was 1.7 MiB. The largest increase was 13.4 MiB on windows-sys. Restoring the full v6 archive was still faster on all ten. The quick-xml control chose v6 in both builds. Its small timing difference may be noise.
+
+The last row is a separate synthetic check. It moves the last 4 MiB of a deterministic input of 36 MiB plus 7 bytes to the start and inserts five bytes. This tests backward references when the base exceeds the cache limit. Both readers needed a raw base file. All 216 timed restores and 36 warmups matched byte for byte. The 11 real source pairs, selections and full archive sizes matched the earlier storage trial.
+
+To reproduce, build the release example at tag `v0.6.0` and at this checkout with `cargo build --locked --release -p quarkfold-engine --example v7_research`. Keep separate copies of the two executables. Use the Cargo cache and binary folders from the two-version trial.
+
+```sh
+python -B benchmarks/v7-recovery/run.py previous/v7_research.exe target/release/examples/v7_research.exe path/to/crate-cache artifacts/release-a25b05b artifacts/release-dcb5ca4 > local-recovery.csv
+```
