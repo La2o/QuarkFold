@@ -105,7 +105,7 @@ impl Block {
                     return Err(invalid());
                 }
                 if self.kind == DELTA16 {
-                    self.bytes = delta::inverse(&self.bytes);
+                    delta::inverse(&mut self.bytes);
                 } else if self.kind == SHUFFLE {
                     self.bytes = shuffle::inverse(&self.bytes, stride);
                 }
@@ -287,7 +287,27 @@ impl Limits {
         } else {
             0
         };
-        self.fits(pending.len() + 1, ppmd, lzma, extra)
+        // Completed large dense blocks have already dropped their packed
+        // payload. Keep charging the entire output buffer until it leaves
+        // the queue. When worker memory is tight, reclaim only the unused
+        // second buffer to keep independent, faster decoders busy.
+        // When PPMd already consumes more than half the working space,
+        // keep the original cap instead of queueing more model-heavy work.
+        let released = if extra != 0 && ppmd * super::dense::MODEL as usize <= self.space / 2 {
+            pending
+                .iter()
+                .filter(|p| {
+                    let Some(Ok(block)) = &p.ready else {
+                        return false;
+                    };
+                    block.kind >= super::dense::LZMA && block.payload.capacity() == 0
+                })
+                .count()
+                * self.frame
+        } else {
+            0
+        };
+        self.fits(pending.len() + 1, ppmd, lzma, extra + released)
     }
 }
 
@@ -694,6 +714,36 @@ fn dense_queue_balances_dictionary_size_and_peak_memory() {
     assert!(large.admits(&pending, super::dense::PPMD, 0));
     let small = Limits::new(8, 128, 768 << 10);
     assert!(!small.admits(&pending, super::dense::LZMA, super::hybrid::WINDOW));
+}
+
+#[cfg(test)]
+#[test]
+fn completed_dense_slots_only_refund_discarded_payloads() -> io::Result<()> {
+    use super::dense::{LZMA, PPMD};
+    let limits = Limits::new(8, 0, LARGE);
+    let mut pending = (0..3)
+        .map(|_| Pending {
+            kind: PPMD,
+            ready: None,
+        })
+        .collect::<VecDeque<_>>();
+    for _ in 0..7 {
+        let mut block = Block::new()?;
+        block.kind = LZMA;
+        block.payload = vec![0; 8];
+        pending.push_back(Pending {
+            kind: LZMA,
+            ready: Some(Ok(block)),
+        });
+    }
+    assert!(!limits.admits(&pending, LZMA, 0));
+    for slot in pending.iter_mut().skip(3) {
+        slot.ready.as_mut().unwrap().as_mut().unwrap().payload = Vec::new();
+    }
+    assert!(limits.admits(&pending, LZMA, 0));
+    assert!(!limits.admits(&pending, PPMD, 0));
+    assert!(!limits.admits(&pending, LZMA, super::hybrid::WINDOW));
+    Ok(())
 }
 
 #[cfg(test)]

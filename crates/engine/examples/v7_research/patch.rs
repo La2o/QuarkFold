@@ -103,3 +103,48 @@ pub(super) fn apply(dict: &[u8], payload: &[u8], len: usize) -> Result<Vec<u8>> 
     ensure!(raw.len() == len, "Incorrect patch output length");
     Ok(raw)
 }
+
+// A v7 record carries only a raw dictionary slice. Use it directly during
+// this call instead of copying it into a fresh context for every record.
+pub(super) struct Reader {
+    decoder: zstd::zstd_safe::DCtx<'static>,
+    output: Vec<u8>,
+}
+impl Reader {
+    pub(super) fn new() -> Result<Self> {
+        Ok(Self {
+            decoder: zstd::zstd_safe::DCtx::try_create()
+                .ok_or_else(|| anyhow::anyhow!("Cannot allocate patch decoder"))?,
+            output: Vec::new(),
+        })
+    }
+    pub(super) fn decode(&mut self, dict: &[u8], payload: &[u8], len: usize) -> Result<&[u8]> {
+        ensure!(!dict.starts_with(FORMATTED), "Expected raw base dictionary");
+        if self.output.is_empty() {
+            self.output.resize(MAX, 0);
+        }
+        let written = self
+            .decoder
+            .decompress_using_dict(&mut self.output[..len], &payload[HEADER..], dict)
+            .map_err(|code| anyhow::anyhow!("{}", zstd::zstd_safe::get_error_name(code)))?;
+        ensure!(written == len, "Incorrect patch output length");
+        Ok(&self.output[..len])
+    }
+}
+
+#[test]
+fn reused_decoder_checks_every_dictionary_and_exact_output_length() -> Result<()> {
+    let mut decoder = Reader::new()?;
+    for n in [MAX, 512, MAX - 17, 32769] {
+        let dict = (0..n).map(|i| (i % 239) as u8).collect::<Vec<_>>();
+        let mut expected = dict.clone();
+        expected[n / 2] ^= 17;
+        let mut bytes = vec![0; HEADER];
+        bytes.extend(Compressor::with_dictionary(3, &dict)?.compress(&expected)?);
+        assert_eq!(decoder.decode(&dict, &bytes, n)?, expected);
+        assert!(decoder.decode(&dict, &bytes, n - 1).is_err());
+        assert!(decoder.decode(FORMATTED, &bytes, n).is_err());
+        assert!(decoder.decode(&dict, &bytes[..bytes.len() - 1], n).is_err());
+    }
+    Ok(())
+}

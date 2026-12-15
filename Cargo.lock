@@ -2376,6 +2376,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzma-turbo"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df4d47b3d2de246d8a1dc5ec9dd76a6218b396f44919c3dcb148743f403efe3e"
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3142,6 +3148,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4edb17caef3dff99bf51ec861740f49c9f101414b977badc7799eaa8e3f5784c"
 
 [[package]]
+name = "ppmd-turbo"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c867fd7c0cc3266ba567952a9e8d02d21229f197e2ca105cfcb14ce2386e99e7"
+
+[[package]]
 name = "ppv-lite86"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3271,9 +3283,11 @@ dependencies = [
  "flate2",
  "lz4_flex",
  "lzma-rust2 0.26.1",
+ "lzma-turbo",
  "memchr",
  "ms-cabinet",
  "ppmd-rust",
+ "ppmd-turbo",
  "rar-reader",
  "rayon",
  "rustix 1.1.6",

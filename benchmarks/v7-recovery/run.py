@@ -112,9 +112,10 @@ def measure(old, new, platform, current, base, root, writer, stream, cache_reade
                             raise ValueError("Unexpected spill")
                 extra = []
                 if cache_reader:
-                    # Only the new reader instruments target rereads.
+                    # Earlier builds lack the reread counter. Keep those
+                    # entries blank rather than assuming no bytes were read.
                     replay = ""
-                    if refs and method == "new":
+                    if refs and (method == "new" or b"target_reread_bytes=" in report):
                         match = re.search(rb"target_reread_bytes=(\d+)", report)
                         if not match or int(match[1]) > len(expected):
                             raise ValueError("Missing or invalid output reread count")

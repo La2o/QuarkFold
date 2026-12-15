@@ -167,7 +167,7 @@ mod tests {
             samples.extend_from_slice(&sample.to_le_bytes());
         }
         samples.push(0xa5);
-        let encoded = delta::forward(&samples);
+        let mut encoded = delta::forward(&samples);
         let (lo, hi) = encoded.split_at(samples.len() / 2);
         for (i, delta) in (i16::MIN..=i16::MAX).enumerate() {
             let d = i32::from(delta);
@@ -175,7 +175,8 @@ mod tests {
             assert_eq!(u16::from_le_bytes([lo[i], hi[i]]), expected as u16);
         }
         assert_eq!(encoded.last(), Some(&0xa5));
-        assert_eq!(delta::inverse(&encoded), samples);
+        delta::inverse(&mut encoded);
+        assert_eq!(encoded, samples);
     }
 
     #[test]
@@ -183,7 +184,9 @@ mod tests {
         let data = noise(1025);
         for end in 0..=data.len() {
             let part = &data[..end];
-            assert_eq!(delta::inverse(&delta::forward(part)), part);
+            let mut encoded = delta::forward(part);
+            delta::inverse(&mut encoded);
+            assert_eq!(encoded, part);
         }
         // Distinct bytes expose any misplaced position in a partial last row.
         let positions: Vec<u8> = (0..192).collect();
