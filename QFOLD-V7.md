@@ -365,7 +365,7 @@ To repeat, run the preceding command with the `ba98bc7` example as the second ex
 
 [Implementation](crates/engine/examples/v7_research/stream.rs) · [Measured rows](benchmarks/v7-recovery/scatter.csv) · [Runner](benchmarks/v7-recovery/run.py)
 
-The reader first computes how much base history it would need to produce every output chunk in file order. For each required range, it measures the distance back to the start of that range from the highest base offset needed so far. If the maximum fits in 2 MiB, the reader can write and hash the whole result in one forward pass. This avoids rereading the staged output for slightly displaced chunks. Including incoming bytes and space between compactions, the rolling window holds less than 3.5 MiB of live data.
+The reader at `d0b59be` first computes how much base history it would need to produce every output chunk in file order. For each required range, it measures the distance back to the start of that range from the highest base offset needed so far. If the maximum fits in 2 MiB, the reader can write and hash the whole result in one forward pass. This avoids rereading the staged output for slightly displaced chunks. Including incoming bytes and space between compactions, the rolling window holds less than 3.5 MiB of live data.
 
 For more distant references, the reader keeps its original schedule by base offset. A separate writer combines adjacent output chunks using two reusable 1 MiB buffers. It finishes before the final output verification pass. This path still rereads any suffix it could not hash in order. Both paths keep the same limits on records, encoded payloads and staged output. Tests exercise the exact history threshold and one byte beyond it, write errors, a bad final digest and cleanup.
 
@@ -407,3 +407,50 @@ The [repeat](benchmarks/v7-recovery/scatter-repeat.csv) used the [integrated rel
 | 96 MiB permutation | 169.26 | 180.48 | 130.10 | ✅ 43.47 | ✅ 44.34 | 46.35 |
 
 The permutation took 27.9% less time than the two-buffer reader, again costing about 2 MiB more peak memory. Among the ten real patches the median time reduction was 0.35% and peak memory increased 0.32% relative to that reader. Nine again avoided output rereads. Full v6 was fastest on every patch target in both series. See the [cross-platform check](benchmarks/selection-070/README.md#cross-platform-check) for the same permutation on Windows and Ubuntu.
+
+### Deferring early output in a bounded queue
+
+[Implementation](crates/engine/examples/v7_research/stream.rs) · [Test runner](benchmarks/v7-recovery/run.py) · [All timed restores](benchmarks/v7-recovery/deferred.csv)
+
+The previous reader kept up to 2 MiB of base history to handle backward references. A small dictionary could still force scattered output writes if it was needed much later. The new reader orders requests by the end of each base range and keeps 512 KiB of history after compaction. Before recovery it simulates the destination order. If early results never occupy more than 512 KiB in total, it can hold them until their turn and hash the entire output as it writes. Otherwise it uses the existing scattered writer and verifies any remaining suffix in a sequential pass. The queue limit is separate from the frame buffers, checksum worker, rolling window and decoder memory.
+
+The patch decoder reuses a Zstandard context and output buffer, passing the exact base slice for each call. Restoration uses up to two v6 decoder workers and applies ready records between 256 KiB checksum submissions. The same archive bytes go through every reader. A mismatched digest or checksum still prevents publication. Tests cover exactly 512 KiB queued and one additional byte, reused dictionaries with corrupted input, and failed staged writes.
+
+We repeated the earlier four-way trial with [d0b59be](https://github.com/La2o/QuarkFold/commit/d0b59be) as the previous reader. The cache comparison still uses [e8d463a](https://github.com/La2o/QuarkFold/commit/e8d463a). Each file used the same baseline-created archives, eight balanced rounds per method and a discarded warmup. The table shows Windows x64 medians. ✅ marks the fastest of the four restore times and the lowest peak working set among the three patch readers. The last two columns show logical output bytes reread for verification. All methods used a standalone v6 archive for quick-xml.
+
+| Input | Cache ms | Previous ms | New ms | Full v6 ms | Cache MiB | Previous MiB | New MiB | Previous reread | New reread |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| crate libc-0.2.191.tar | 16.25 | 13.19 | 11.23 | ✅ 9.40 | 13.05 | 10.81 | ✅ 10.34 | 0 | 0 |
+| crate quick-xml-0.42.0.tar | ✅ 8.07 | 8.08 | 8.09 | 8.16 | 7.12 | 7.10 | ✅ 6.95 | — | — |
+| crate brotli-9.1.5.tar | 14.73 | 12.23 | 11.07 | ✅ 9.16 | 12.45 | ✅ 10.80 | 11.01 | 0 | 0 |
+| crate windows-sys-0.61.2.tar | 42.00 | 31.52 | 21.86 | ✅ 13.13 | 39.29 | 19.28 | ✅ 14.42 | 10,956,439 | 0 |
+| crate lzma-rust2-0.26.1.tar | 9.28 | 8.46 | ✅ 7.93 | 7.98 | ✅ 7.57 | 8.17 | 8.26 | 0 | 0 |
+| windows quarkfold.exe | 22.65 | 18.70 | 15.33 | ✅ 10.75 | 16.33 | 14.80 | ✅ 12.64 | 0 | 0 |
+| windows quarkfold-desktop.exe | 36.08 | 29.15 | 22.22 | ✅ 13.08 | 28.29 | 18.53 | ✅ 15.90 | 0 | 0 |
+| ubuntu quarkfold | 22.13 | 17.86 | 14.49 | ✅ 10.53 | 16.74 | 13.48 | ✅ 12.30 | 0 | 0 |
+| ubuntu quarkfold-desktop | 46.90 | 37.68 | 26.94 | ✅ 14.80 | 40.51 | 23.48 | ✅ 19.80 | 0 | 0 |
+| macos quarkfold | 19.11 | 15.99 | 13.31 | ✅ 9.86 | 14.78 | 13.18 | ✅ 11.86 | 0 | 0 |
+| macos quarkfold-desktop | 32.01 | 25.49 | 19.78 | ✅ 11.81 | 27.41 | 18.82 | ✅ 15.64 | 0 | 0 |
+| synthetic large-update.bin | 65.62 | 46.02 | 42.83 | ✅ 22.54 | 39.15 | 33.08 | ✅ 31.01 | 33,552,694 | 33,552,694 |
+| synthetic seek-update.bin | 162.37 | 128.98 | 121.11 | ✅ 43.27 | 53.13 | 46.33 | ✅ 42.74 | 92,247,429 | 92,247,429 |
+
+The new reader never reread staged output on any of the ten real patch pairs. The largest change was windows-sys. The old schedule reread 10,956,439 output bytes. Deferring one early record avoided that read. Median time fell from 31.52 to 21.86 ms, and median peak memory fell from 19.28 to 14.42 MiB.
+
+- **Compared with the previous reader**, all ten real patches recovered faster. The median per-pair time reduction was 18.5%. Peak memory fell on eight pairs, with a median reduction of 12.1% across all ten. Brotli used 0.21 MiB more and lzma-rust2 used 0.09 MiB more.
+- **Compared with the cache**, the median time reduction was 33.4% and the median peak memory reduction was 24.6%.
+- **Standalone v6 was faster on nine patches.** The remaining lzma-rust2 difference of 0.05 ms was too small to call a clear win. The quick-xml control and synthetic cases are excluded from the ten-pair summaries.
+- **The 96 MiB permutation** fell from 128.98 to 121.11 ms and from 46.33 to 42.74 MiB of peak memory. It still needed a sequential verification read of 92,247,429 output bytes. The 36 MiB case also retained its previous output reread. Neither wrote an extra raw base file.
+
+All 416 timed restores and 52 warmups matched their inputs byte for byte. Every source hash, base size, full archive size and selected archive size also matched the preceding trial. The candidate was built during the 0.7.0 development cycle with the PPMd dependency update before the separate LZMA decoder change. These bases use Balanced. The trial measures the combined reader changes on one Windows PC. It does not isolate the effect of each optimization.
+
+Use the same input cache and binary folders as before. The CSV labels the `e8d463a` reader `cache`, the `d0b59be` reader `old`, the updated reader `new` and the standalone v6 restore using the updated executable `full`.
+
+```sh
+python -B benchmarks/v7-recovery/run.py --stream --cache-reader cache/v7_research.exe previous/v7_research.exe target/release/examples/v7_research.exe path/to/crate-cache artifacts/release-a25b05b artifacts/release-dcb5ca4 > local-deferred.csv
+```
+
+### Combined build repeat
+
+The [combined development build](https://github.com/La2o/QuarkFold/commit/c90e5ea83e001f0f70c57c9744cf377195396aa9) repeated the trial with the final v6 codecs and delta filter. The [234 timed restores](benchmarks/v7-recovery/deferred-repeat.csv) used every ordering of the prior reader, new reader and full v6 once after warmup. All restored bytes matched. Source hashes and retained sizes matched the four-way trial above.
+
+All ten real patches recovered faster again. Median per-pair time fell **17.8%** and median peak working set fell **11.1%** against the prior reader. Eight used less memory. Full v6 still restored nine faster. The 96 MiB permutation took 120.42 ms and 42.74 MiB, down from 128.78 ms and 46.33 MiB. To repeat this series, omit the cache reader argument and its path from the command above.
