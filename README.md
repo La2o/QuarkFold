@@ -61,6 +61,10 @@ Every package includes the [CLI](#command-line). No external archiver is require
 >
 > **New in 0.2.0** · [Indexed QFold v5](#indexed-qfold-v5), [recovery records](#recovery-records), [solid 7Z](#solid-7z), [Split / Join](#split-and-join-files), ten-format comparisons, [password protection](#password-protection), [matching sections](#find-matching-sections) and a quiet [update check](#check-for-updates).
 
+## 0.7.0 development
+
+The downloads above are for 0.6.0. The [development roadmap](ROADMAP.md#070-development) tracks the next build. See the [new extraction comparisons](benchmarks/restore-070/README.md), [size-guarded split trial](benchmarks/v6-split/README.md) and [two-version recovery study](QFOLD-V7.md#recovering-two-versions-with-a-bounded-cache). New archives still use v6 Balanced by default. The v7 tools run separately from the app.
+
 ## New in 0.6.0
 
 - **In-app updates** · Click the green [update notice](#check-for-updates) in an installed Windows x64 copy to download, verify and install the next release.
