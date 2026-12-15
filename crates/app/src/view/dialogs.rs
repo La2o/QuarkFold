@@ -218,6 +218,7 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette) {
         0.
     };
     let elapsed = r.started.elapsed();
+    let quiet = r.activity.quiet_seconds(&p, logical, elapsed);
     let estimate = r.estimate.observe(p.phase, p.format, total, done, elapsed);
     ui.add(ProgressBar::new(fraction).desired_height(8.).fill(ACCENT));
     ui.horizontal(|ui| {
@@ -279,6 +280,24 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette) {
         if ui.add_enabled(!cancelling, Button::new("Cancel")).clicked() {
             r.job.cancel();
         }
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let (status, color) = if cancelling {
+                ("Stopping work and cleaning up…".to_owned(), c.muted)
+            } else if quiet >= 5 {
+                (format!("Last progress change {} ago", crate::estimate::remaining(quiet)), c.amber)
+            } else if total > done {
+                let unit = if p.stream.is_some() { "left to read" } else { "left in this phase" };
+                (format!("{} {unit}", size(total - done)), c.muted)
+            } else if total > 0 {
+                ("All bytes processed in this phase".to_owned(), c.green)
+            } else {
+                ("Waiting for a total…".to_owned(), c.muted)
+            };
+            let response = ui.add(Label::new(RichText::new(status).size(13.).color(color)).truncate());
+            if quiet >= 5 && !cancelling {
+                response.on_hover_text("The file, phase and byte counters have not changed. Compression and disk writes can take time between updates.");
+            }
+        });
     });
 }
 
@@ -577,7 +596,7 @@ impl App {
                 }
                 ui.label(
                     RichText::new(if self.hybrid && self.preset == Preset::Small {
-                        "LZMA and PPMd per block. Smaller archives can take longer to create and extract.".to_owned()
+                        "Chooses the smallest encoding per block. Creation and extraction can take longer.".to_owned()
                     } else {
                         format.setting(self.preset)
                     })
@@ -631,7 +650,11 @@ impl App {
                     ui.strong("Worker memory");
                     for (budget, label) in [(0, "Auto"), (64,"64 MiB"), (128,"128 MiB"), (256,"256 MiB"), (512,"512 MiB")] {
                         ui.selectable_value(&mut self.memory_mib, budget, label)
-                            .on_hover_text("Session target for QFold workers. Indexes and buffers can add memory.");
+                            .on_hover_text(if self.hybrid {
+                                "Applies to QFold creation and extraction this session. Lower targets use fewer concurrent models. Auto targets 256 MiB for Small creation and 128 MiB for v6 extraction. Total memory can be higher."
+                            } else {
+                                "Session target for QFold workers. Indexes and buffers can add memory."
+                            });
                     }
                 });
                 ui.colored_label(

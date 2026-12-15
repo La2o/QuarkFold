@@ -128,6 +128,7 @@ fn live_statistics_fit_the_minimum_window() -> anyhow::Result<()> {
             "Time left in phase",
             "Compression ratio",
             "Archive written",
+            "All bytes processed in this phase",
             "Elapsed",
             &ratio,
             "Cancel",

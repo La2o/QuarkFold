@@ -3,6 +3,45 @@
 use quarkfold_engine::Format;
 use std::time::Duration;
 
+/// Track observable work separately from ETA. A compressor can keep writing
+/// bytes for some time after it finishes reading the last input file.
+#[derive(Default)]
+pub(crate) struct Activity {
+    last: Option<Snapshot>,
+    changed: Duration,
+}
+
+#[derive(PartialEq)]
+struct Snapshot {
+    phase: &'static str,
+    item: Option<usize>,
+    processed: u64,
+    read: u64,
+    written: Option<u64>,
+}
+
+impl Activity {
+    pub(crate) fn quiet_seconds(
+        &mut self,
+        p: &quarkfold_engine::Progress,
+        processed: u64,
+        now: Duration,
+    ) -> u64 {
+        let sample = Snapshot {
+            phase: p.phase,
+            item: p.active.first().map(|(id, _)| *id),
+            processed,
+            read: p.stream.map_or(0, |(bytes, _)| bytes),
+            written: p.archive_bytes,
+        };
+        if self.last.as_ref() != Some(&sample) || now < self.changed {
+            self.last = Some(sample);
+            self.changed = now;
+        }
+        (now - self.changed).as_secs()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Estimate {
     phase: &'static str,
@@ -91,6 +130,26 @@ pub(crate) fn remaining(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phase_file_and_output_writes_reset_activity() {
+        let mut activity = Activity::default();
+        let mut p = quarkfold_engine::Progress::default();
+        let mut tick = |p: &quarkfold_engine::Progress, seconds| {
+            activity.quiet_seconds(p, 100, Duration::from_secs(seconds))
+        };
+        assert_eq!(tick(&p, 6), 0);
+        assert_eq!(tick(&p, 16), 10);
+        p.archive_bytes = Some(20);
+        assert_eq!(tick(&p, 17), 0);
+        p.archive_bytes = Some(40);
+        assert_eq!(tick(&p, 23), 0);
+        p.active.push((1, "next".into()));
+        assert_eq!(tick(&p, 30), 0);
+        p.phase = "Finishing compression";
+        assert_eq!(tick(&p, 36), 0);
+        assert_eq!(tick(&p, 44), 8);
+    }
 
     #[test]
     fn stable_rate_then_stall_and_recovery() {

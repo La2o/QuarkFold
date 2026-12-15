@@ -204,7 +204,7 @@ impl App {
             ui.add_space(6.);
         }
         ui.strong("Repair a damaged file");
-        ui.label("Each 64 MiB region can recover one damaged 1 MiB chunk.");
+        ui.label("Each 64 MiB region can recover one unknown 1 MiB chunk plus any chunks verified as all zeros.");
         ui.label(if records.is_some() {
             "Choose the damaged file that matches these recovery records. QuarkFold saves a new copy."
         } else {
