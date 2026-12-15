@@ -84,7 +84,7 @@ fn index_base(
     Ok(hash.finalize().into())
 }
 
-fn read_range(f: &mut File, offset: u64, len: usize, limit: u64) -> Result<Vec<u8>> {
+fn read_range(f: &mut (impl Read + Seek), offset: u64, len: usize, limit: u64) -> Result<Vec<u8>> {
     ensure!(
         offset
             .checked_add(len as u64)
@@ -317,7 +317,7 @@ impl Reader {
     }
 }
 
-fn verify_base(f: &mut File, size: u64, expected: Hash) -> Result<()> {
+fn verify_base(f: &mut (impl Read + Seek), size: u64, expected: Hash) -> Result<()> {
     f.rewind()?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; MAX];
@@ -335,7 +335,25 @@ fn verify_base(f: &mut File, size: u64, expected: Hash) -> Result<()> {
     Ok(())
 }
 
-fn unpack(file: File, out: &mut File, mut base: Option<File>) -> Result<()> {
+struct Base<R> {
+    data: R,
+    size: u64,
+    digest: Option<Hash>,
+}
+
+fn unpack(file: File, out: &mut File, base: Option<File>) -> Result<()> {
+    let base = match base {
+        Some(data) => Some(Base {
+            size: file_size(&data)?,
+            data,
+            digest: None,
+        }),
+        None => None,
+    };
+    unpack_with(file, out, base)
+}
+
+fn unpack_with(file: File, out: &mut File, mut base: Option<Base<impl Read + Seek>>) -> Result<()> {
     let mut input = Reader {
         stream: BufReader::new(file),
         checksum: crc32fast::Hasher::new(),
@@ -355,12 +373,15 @@ fn unpack(file: File, out: &mut File, mut base: Option<File>) -> Result<()> {
         &magic != INCREMENTAL || base.is_some(),
         "Missing incremental base"
     );
-    let mut base_size = 0;
-    if let Some(f) = base.as_mut() {
-        base_size = file_size(f)?;
+    let base_size = base.as_ref().map_or(0, |b| b.size);
+    if let Some(b) = base.as_mut() {
         let key: Hash = input.field()?;
-        verify_base(f, base_size, key)?;
+        match b.digest {
+            Some(digest) => ensure!(digest == key, "Base digest mismatch"),
+            None => verify_base(&mut b.data, b.size, key)?,
+        }
     }
+    let mut base = base.as_mut().map(|b| &mut b.data);
     let len = input.number()?;
     ensure!(len <= codec::DICT_LIMIT, "Oversized dictionary");
     let mut dict = vec![0; len];
@@ -390,7 +411,7 @@ fn unpack(file: File, out: &mut File, mut base: Option<File>) -> Result<()> {
                 let offset = u64::from_le_bytes(input.field()?);
                 if kind == BASE {
                     read_range(
-                        base.as_mut().context("Base required")?,
+                        base.as_deref_mut().context("Base required")?,
                         offset,
                         len,
                         base_size,
@@ -408,7 +429,7 @@ fn unpack(file: File, out: &mut File, mut base: Option<File>) -> Result<()> {
                 if kind == patch::TAG {
                     ensure!(&magic == INCREMENTAL, "Unexpected patch tag");
                     patch::restore(
-                        base.as_mut().context("Base required")?,
+                        base.as_deref_mut().context("Base required")?,
                         base_size,
                         &payload,
                         len,

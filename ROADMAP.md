@@ -2,6 +2,20 @@
 
 **QuarkFold 0.6.0** keeps indexed v6 Balanced as the default in the desktop app and CLI. Select v5 to share with 0.4.0 users. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
+## 0.7.0 development
+
+The published 0.6.0 binaries are the baseline. Keep v6 Balanced as the default. Measure existing archives separately from new ones, verify every restore and record size, elapsed time and peak working set. Compare v7 recovery with the previous lab on identical retained pairs.
+
+| Priority | Work | Progress |
+| --- | --- | --- |
+| 1 | Small extraction | Compare 0.6.0, the candidate and solid 7-Zip at three worker budgets. |
+| 2 | Memory | Check whether scheduling can reduce peak decoder memory on small collections without slowing large ones. |
+| 3 | Two-version recovery | Measure temporary plaintext, working set and recovery time across the eleven retained pairs. Keep v7 isolated. |
+| 4 | Adaptive splitting | Reject splits that increase the complete archive size. Compare restores against the original layout. |
+| 5 | Monitor changes | Exercise both themes and status actions with scale changes. A physical transition needs two active displays. |
+| 6 | Updates | Run a 0.6.0 setup upgrade on a disposable Windows machine. The live update requires the next signed release. |
+| 7 | Validation | Rebuild, repeat rotated archive trials and check other operating systems after integration. |
+
 ## 0.6.0
 
 Keep v6 as the default. Use the published 0.5.0 binaries for comparisons. Only count a restore after checking all paths and bytes. Report creation time, extraction time, peak memory and size together.

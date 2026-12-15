@@ -110,6 +110,49 @@ pub(super) fn retain(src: &Path, stem: &Path, base: Option<&Path>) -> Result<()>
     Ok(())
 }
 
+// Only keep small bases in memory. The spill file has no archive-supplied
+// filename, is created in the private scratch directory and closes on error.
+const CACHE: usize = 32 << 20;
+struct Spool<'a> {
+    job: &'a Job,
+    limit: usize,
+    data: tempfile::SpooledTempFile,
+    hash: Sha256,
+}
+impl Write for Spool<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        // The reader sets its validated total before the first write. Avoid
+        // buffering a large prefix just to copy it to disk at the threshold.
+        if !self.data.is_rolled()
+            && self.job.total.load(std::sync::atomic::Ordering::Relaxed) > self.limit as u64
+        {
+            self.data.roll()?;
+        }
+        self.data.write_all(bytes)?;
+        self.hash.update(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.data.flush()
+    }
+}
+
+fn load(path: &Path, scratch: &Path, limit: usize) -> Result<Base<tempfile::SpooledTempFile>> {
+    let job = single();
+    let mut spool = Spool {
+        job: &job,
+        limit,
+        data: tempfile::spooled_tempfile_in(limit, scratch),
+        hash: Sha256::new(),
+    };
+    let summary = engine::extract_v6_file_to(path, &mut spool, &job)?;
+    Ok(Base {
+        data: spool.data,
+        size: summary.bytes,
+        digest: Some(spool.hash.finalize().into()),
+    })
+}
+
 pub(super) fn recover(src: &Path, dst: &Path, base: Option<&Path>) -> Result<()> {
     ensure!(!dst.try_exists()?, "Choose a new destination");
     let dir = scratch(dst)?;
@@ -118,9 +161,12 @@ pub(super) fn recover(src: &Path, dst: &Path, base: Option<&Path>) -> Result<()>
             src.extension().is_some_and(|e| e == "q7lab"),
             "Expected a delta"
         );
-        let raw = extract_one(base, &dir.path().join("base"))?;
+        let patch = File::open(src)?;
+        let raw = load(base, dir.path(), CACHE)?;
+        let spill = if raw.data.is_rolled() { raw.size } else { 0 };
         let mut out = NamedTempFile::new_in(dir.path())?;
-        unpack(File::open(src)?, out.as_file_mut(), Some(File::open(raw)?))?;
+        unpack_with(patch, out.as_file_mut(), Some(raw))?;
+        println!("base_scratch_bytes={spill}");
         out.into_temp_path()
     } else {
         ensure!(
@@ -130,5 +176,35 @@ pub(super) fn recover(src: &Path, dst: &Path, base: Option<&Path>) -> Result<()>
         TempPath::try_from_path(extract_one(src, &dir.path().join("full"))?)?
     };
     restored.persist_noclobber(dst)?;
+    Ok(())
+}
+
+#[test]
+fn recovery_spools_only_above_budget_and_checks_the_entire_base() -> Result<()> {
+    let scratch = tempfile::tempdir()?;
+    let dir = scratch.path();
+    let src = dir.join("base");
+    let input = (0..=255).cycle().take(2 * MAX + 13).collect::<Vec<u8>>();
+    fs::write(&src, &input)?;
+    let base = dir.join("base.qfold");
+    engine::create(&base, std::slice::from_ref(&src), &single())?;
+    let target = dir.join("target");
+    let mut changed = input.clone();
+    changed[4] ^= 13;
+    fs::write(&target, &changed)?;
+    let (patch, _) = pack(&target, dir, Some(File::open(&src)?), "pack")?;
+    let count = fs::read_dir(dir)?.count();
+    for limit in [input.len(), input.len() - 1, 0] {
+        let spool = load(&base, dir, limit)?;
+        assert_eq!(spool.data.is_rolled(), limit < input.len());
+        assert_eq!(spool.digest, Some(Sha256::digest(&input).into()));
+        let mut copy = tempfile::tempfile_in(dir)?;
+        unpack_with(patch.reopen()?, &mut copy, Some(spool))?;
+        copy.rewind()?;
+        let mut bytes = Vec::new();
+        copy.read_to_end(&mut bytes)?;
+        assert!(bytes == changed);
+    }
+    assert_eq!(fs::read_dir(dir)?.count(), count);
     Ok(())
 }

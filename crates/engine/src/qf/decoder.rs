@@ -181,6 +181,38 @@ struct Limits {
 }
 
 impl Limits {
+    // Compact archives fit in one bounded batch. Count each stored payload
+    // and output once, including those that remain in history for patches.
+    // Budget a dictionary for every worker, then charge the extra memory
+    // needed for each simultaneous PPMd model. On automatic settings keep
+    // at most four 16 MiB models resident. LZMA jobs can use spare cores.
+    fn compact_models(&self, frames: &[Frame]) -> usize {
+        if !(4..=32).contains(&frames.len()) || self.frame > 1 << 20 {
+            return 0;
+        }
+        // Bound the sum to 64 MiB even on 32-bit targets.
+        if frames.iter().any(|f| f.raw > 1 << 20 || f.packed > f.raw) {
+            return 0;
+        }
+        let buffers: usize = frames
+            .iter()
+            .map(|f| {
+                (f.raw as usize).next_multiple_of(64 << 10)
+                    + (f.packed as usize).next_multiple_of(64 << 10)
+            })
+            .sum();
+        if buffers > 8 << 20 {
+            return 0;
+        }
+        let budget = self.space + self.frame * super::hybrid::WINDOW;
+        let dictionary = self.frame + (64 << 10);
+        let available = budget.saturating_sub(buffers + self.workers * dictionary);
+        let models = available / (super::dense::MODEL as usize - dictionary);
+        self.workers
+            .min(models)
+            .min(if budget <= 128 << 20 { 4 } else { 8 })
+    }
+
     fn ordinary(threads: usize) -> Self {
         let workers = threads.clamp(1, 8);
         Self {
@@ -397,6 +429,75 @@ impl<R: Read> Decoder<R> {
         Ok(())
     }
 
+    // Compact Small archives may contain a mix of slow PPMd frames and
+    // short LZMA ones. Queue the most expensive payloads first and let
+    // idle workers pick up smaller frames while the head is still blocked.
+    fn compact_batch(&mut self, mut kind: u8) -> io::Result<bool> {
+        use std::sync::{Arc, Mutex};
+        let Some(pool) = &self.pool else {
+            return Ok(false);
+        };
+        let Some(frames) = &mut self.expected else {
+            return Ok(false);
+        };
+        let workers = self.limits.compact_models(frames.as_slice());
+        if workers < 2 {
+            return Ok(false);
+        }
+        // Publish pending slots only after the entire batch has loaded. A
+        // rejected header must never leave a slot with no worker behind it.
+        let mut pending = VecDeque::with_capacity(frames.len());
+        let mut jobs = Vec::with_capacity(frames.len());
+        let mut light = Vec::new();
+        for (id, frame) in frames.enumerate() {
+            if id != 0 {
+                kind = take::<1>(&mut self.input)?[0];
+            }
+            let mut block = Block::new()?;
+            block.load(&mut self.input, kind, false, true)?;
+            if !block.matches(&frame) {
+                return Err(invalid());
+            }
+            pending.push_back(Pending {
+                kind: block.kind,
+                ready: None,
+            });
+            if block.kind == super::dense::PPMD {
+                jobs.push((id as u64, block));
+            } else {
+                light.push((id as u64, block));
+            }
+        }
+        self.pending = pending;
+        self.next_id = self.pending.len() as u64;
+        // Larger PPMd payloads generally take longer to range-decode.
+        // The original frame ID always determines output order.
+        jobs.sort_unstable_by_key(|(_, b)| b.payload.len());
+        let workers = workers.min(jobs.len());
+        let jobs = Arc::new(Mutex::new(jobs));
+        for _ in 0..workers {
+            let jobs = jobs.clone();
+            let tx = self.finished.0.clone();
+            pool.spawn_fifo(move || {
+                loop {
+                    let Some((id, block)) = jobs.lock().unwrap().pop() else {
+                        break;
+                    };
+                    if tx.send((id, block.decode())).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        for (id, block) in light {
+            let tx = self.finished.0.clone();
+            pool.spawn_fifo(move || {
+                let _ = tx.send((id, block.decode()));
+            });
+        }
+        Ok(true)
+    }
+
     fn next(&mut self) -> io::Result<()> {
         let mut reuse = self.current.take();
         if self.version == 6
@@ -440,6 +541,9 @@ impl<R: Read> Decoder<R> {
             if self.version == 6 {
                 let tag = kind & !super::hybrid::RETAIN;
                 if tag >= super::dense::LZMA {
+                    if self.next_id == 0 && tag == super::dense::PPMD && self.compact_batch(kind)? {
+                        break;
+                    }
                     self.limits.queue = self.limits.workers * 2;
                 }
                 if !self.pending.is_empty()
@@ -586,6 +690,97 @@ fn finished_models_release_memory_before_ordered_output() -> io::Result<()> {
     reader.collect_one()?;
     assert!(matches!(reader.pending[0].ready, Some(Err(_))));
     assert!(matches!(reader.pending[1].ready, Some(Ok(_))));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn compact_batches_respect_worker_and_buffer_limits() {
+    let frame = Frame {
+        raw: 256 << 10,
+        packed: 128 << 10,
+        crc: 0,
+    };
+    let set = [frame; 12];
+    for (budget, expected) in [(64, 3), (0, 4), (128, 4), (256, 8)] {
+        let plan = Limits::new(8, budget, frame.raw as usize);
+        assert_eq!(plan.compact_models(&set), expected);
+        assert_eq!(plan.compact_models(&[frame; 32]), 0);
+        assert_eq!(plan.compact_models(&set[..3]), 0);
+        assert_eq!(plan.compact_models(&[frame; 33]), 0);
+        let huge = Frame {
+            raw: u32::MAX,
+            packed: u32::MAX,
+            ..frame
+        };
+        assert_eq!(plan.compact_models(&[huge; 4]), 0);
+    }
+    assert_eq!(
+        Limits::new(2, 256, frame.raw as usize).compact_models(&set),
+        2
+    );
+    assert_eq!(Limits::new(8, 256, LARGE).compact_models(&set), 0);
+}
+
+#[cfg(test)]
+#[test]
+fn compact_batch_preserves_order_patch_history_and_checksums() -> io::Result<()> {
+    use super::hybrid::{PATCH, RETAIN};
+    use std::io::Write;
+    let a = vec![0x47; 8192];
+    let b = (0..8192).map(|n| (n * 17) as u8).collect::<Vec<_>>();
+    let mut patch = vec![1, 0, 2];
+    patch.extend([0; 8]);
+    patch.extend((a.len() as u32).to_le_bytes());
+    patch.push(0);
+    let mut wire = crate::indexed::V6.to_vec();
+    let mut index = Vec::new();
+    let mut original = Vec::new();
+    for (tag, raw) in [
+        (super::dense::PPMD | RETAIN, &a),
+        (RAW, &b),
+        (PATCH, &a),
+        (super::dense::PPMD, &b),
+    ] {
+        let data = match tag {
+            RAW => raw.clone(),
+            PATCH => patch.clone(),
+            _ => {
+                let mut writer = ppmd_rust::Ppmd7Encoder::new(Vec::new(), 8, super::dense::MODEL)
+                    .map_err(io::Error::other)?;
+                writer.write_all(raw)?;
+                writer.finish(false)?
+            }
+        };
+        let frame = Frame {
+            raw: raw.len() as u32,
+            packed: data.len() as u32,
+            crc: crc32fast::hash(raw),
+        };
+        wire.push(tag);
+        for n in [frame.raw, frame.packed, frame.crc] {
+            wire.extend(n.to_le_bytes());
+        }
+        wire.extend(data);
+        original.extend_from_slice(raw);
+        index.push(frame);
+    }
+    wire.push(END);
+    wire.extend((original.len() as u64).to_le_bytes());
+    wire.extend(crc32fast::hash(&original).to_le_bytes());
+    let mut restored = Vec::new();
+    let mut reader = Decoder::open(&wire[..], 2, Some(index.clone()), 64)?;
+    reader.read_to_end(&mut restored)?;
+    assert_eq!(restored, original);
+    index[2].crc ^= 1;
+    let mut bad = Decoder::open(&wire[..], 2, Some(index.clone()), 64)?;
+    assert!(bad.next().is_err());
+    assert!(bad.pending.is_empty());
+    index[2].crc ^= 1;
+    let second = 8 + 13 + index[0].packed as usize + 13;
+    wire[second] ^= 1;
+    let mut damaged = Decoder::open(&wire[..], 2, Some(index), 64)?;
+    assert!(damaged.read_to_end(&mut Vec::new()).is_err());
     Ok(())
 }
 

@@ -389,6 +389,37 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "live Windows 0.6.0 compatibility check, never runs setup"]
+    fn validate_previous_update() -> Result<()> {
+        // The same download and signature protocol used by the first
+        // click-to-install release. Keep this test valid after latest changes.
+        let version = Version::new(0, 6, 0);
+        let response = client(12)
+            .get(format!(
+                "https://api.github.com/repos/La2o/QuarkFold/releases/tags/v{version}"
+            ))
+            .call()?
+            .body_mut()
+            .with_config()
+            .limit(512 * 1024)
+            .read_to_string()?;
+        let release = parse_release(&response)?;
+        ensure!(release.version == version, "Unexpected baseline");
+        let installer = release.installer.context("Missing signed installer")?;
+        ensure!(
+            installer.hash == "b63dadf6f4d11a063a9cf5f9ab054b9f4734b0fd4634f6d36782a6518f9135f7",
+            "Published 0.6.0 installer changed"
+        );
+        let done = AtomicU64::new(0);
+        let stop = AtomicBool::new(false);
+        assert!(installer.clone().download(&done, &stop).is_err());
+        assert_eq!(done.load(Relaxed), 0);
+        let package = installer.fetch_verified(&done, &stop)?;
+        assert_eq!(done.load(Relaxed), package.installer.size);
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "downloads the published installer without running it"]
     fn verify_published_download() -> Result<()> {
         let installer = check()?.installer.context("Missing signed release")?;

@@ -659,6 +659,7 @@ mod tests {
                 (Page::Details, ["Back to jobs", "Resume", "Cancel"]),
             ] {
                 app.queue.page = page;
+                assert!(!app.can_update(), "a paused queue must block installation");
                 // Keep the same context as the native window moves between monitors.
                 for scale in [1., 1.25, 1.5, 2., 1.] {
                     let mut render = || {
