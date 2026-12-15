@@ -21,6 +21,7 @@
 <p align="center">
   <a href="#downloads"><strong>Download</strong></a> &nbsp;·&nbsp;
   <a href="#try-it">Quick start</a> &nbsp;·&nbsp;
+  <a href="docs/desktop/README.md">Desktop guide</a> &nbsp;·&nbsp;
   <a href="#formats">Formats</a> &nbsp;·&nbsp;
   <a href="#command-line">CLI</a> &nbsp;·&nbsp;
   <a href="#archive-benchmarks">Benchmarks</a> &nbsp;·&nbsp;
@@ -39,7 +40,7 @@
 
 <sub>GitHub counts downloads of each file across releases. The totals above also include checksums, signatures and other assets. Repeat downloads count.</sub>
 
-Every package includes the desktop app and the [CLI](#command-line). No external archiver is required. These early builds are unsigned. Use trusted archives and keep your original files.
+Every package includes the desktop app and the [CLI](#command-line). No external archiver is required. Windows in-app updates use a QuarkFold signature. The installer has no Authenticode signature. Use trusted archives and keep your original files.
 
 [Download page](https://quarkfold.la2o.chatgpt.site/?via=github#downloads) · [SHA-256 checksums](https://github.com/La2o/QuarkFold/releases/latest/download/SHA256SUMS.txt) · [Third-party notices](https://github.com/La2o/QuarkFold/releases/latest/download/THIRD-PARTY-NOTICES.txt) · [All releases](https://github.com/La2o/QuarkFold/releases)
 
@@ -47,7 +48,7 @@ Every package includes the desktop app and the [CLI](#command-line). No external
 
 Select your files and choose **Benchmark**. QuarkFold creates and tests up to ten formats, then marks the smallest archive and the fastest times. Save the smallest result or a ZIP straight from the comparison. You can see exactly how much extra space ZIP needs before you choose.
 
-| [Compare formats](#compare-once-save-your-choice) | [Pick a file to restore](#indexed-qfold-v5) | [Resume a large backup](#new-in-060) |
+| [Compare formats](#compare-once-save-your-choice) | [Pick a file to restore](#indexed-qfold-v5) | [Resume a large backup](docs/desktop/README.md#restart-a-large-backup) |
 | --- | --- | --- |
 | Try **Small** for archive size or **Balanced** for a quicker turnaround. | Open an indexed QFold archive and select the entries you need. | Keep checkpoints for an unprotected v6 job, then reuse verified work after an interruption. |
 
@@ -98,6 +99,8 @@ In an earlier comparison on [12 additional packages](benchmarks/compact-070/READ
 [Adaptive splitting](benchmarks/v6-split/README.md#individual-boundary-follow-up) and [v7 recovery](QFOLD-V7.md#combined-build-repeat) remain separate from the app.
 
 ## Desktop features
+
+[Queue and progress controls](docs/desktop/README.md#run-several-jobs) · [Estimate, analyze or compare?](docs/desktop/README.md#estimate-analyze-or-compare) · [Windows integration](packaging/windows/README.md)
 
 - **In-app updates** · Click the green [update notice](#check-for-updates) in an installed Windows x64 copy to download, verify and install the next release.
 
@@ -209,7 +212,7 @@ The parts are contiguous slices of an existing file. Encrypted archives stay enc
 
 Setup adds a Start menu shortcut and optional File Explorer actions. Your default apps stay unchanged. Right-click one or more files and folders and choose **QuarkFold → Create archive**. For **Extract archive**, select one supported archive. On Windows 11, use **Show more options** or Shift + right-click. For selections too long for a Windows command line, select the items inside QuarkFold and use **Add**.
 
-After installing 0.7.0, right-click an archive and choose **Open with → Choose another app → QuarkFold** to browse it. Choose **Always** if you want double-click to use QuarkFold for that extension. Windows matches the final suffix, so .tar.gz shares its menu with .gz. Standalone compressed streams are unsupported.
+After installing 0.7.0, right-click an archive and choose **Open with → Choose another app → QuarkFold** to browse it. Choose **Always** if you want double-click to use QuarkFold for that extension. Windows matches the final suffix, so `.tar.gz` shares its menu with `.gz`. Standalone compressed streams are unsupported.
 
 **Optional Windows 11 x64 preview** · The [Explorer MSIX](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Explorer-x64.msix) adds the same actions to the modern menu, sometimes under **App extensions**. It includes its own desktop executable and must be updated or removed separately. This unsigned package is for testing. Verify the download against the release checksums and only install it if you trust the source. From an administrator PowerShell window in the download directory, run `Add-AppxPackage -Path .\QuarkFold-Explorer-x64.msix -AllowUnsigned`. To remove the preview, run `Get-AppxPackage -Name La2o.QuarkFold.ExplorerPreview | Remove-AppxPackage`.
 
@@ -396,8 +399,10 @@ quarkfold extract revisions.qfold restored-revisions
 
 ## Archive benchmarks
 
+[Browse results by workload](benchmarks/README.md) · [Reproduce the comparisons](BENCHMARKS.md#reproduce)
+
 > [!NOTE]
-> **In 0.7.0 benchmarks** QFold Small made smaller archives than solid 7z level 9 on five local collections. It extracted Silesia faster on the local PC, while 7-Zip won the other four and the hosted Silesia test. [Read the full comparison](https://github.com/La2o/QuarkFold/blob/b24469c621f09e008570f77f14a949c774850092/benchmarks/full-070/README.md) · [See all timings and memory use](https://github.com/La2o/QuarkFold/blob/b24469c621f09e008570f77f14a949c774850092/benchmarks/full-070/RESULTS.md)
+> **In 0.7.0 benchmarks** QFold Small made smaller archives than solid 7z level 9 on five local collections. It extracted Silesia faster on the local PC, while 7-Zip won the other four and the hosted Silesia test. [Read the full comparison](benchmarks/full-070/README.md) · [See all timings and memory use](benchmarks/full-070/RESULTS.md)
 
 [Published release trials](#published-030) · [Windows, Linux and macOS](benchmarks/3b886d9/RESULTS.md) · [V5 and v6 comparisons](benchmarks/hybrid/README.md)
 
