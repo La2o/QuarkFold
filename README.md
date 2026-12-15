@@ -81,11 +81,11 @@ quarkfold extract photos.qfold restored
 **Explore** &nbsp; [13 writable formats](#formats) · [Zarr plugin](zarr/README.md) · [Format proof](QFOLD-PROOF.md) · [Roadmap](ROADMAP.md) · [License](#licensing) · [Build from source](#development)
 
 > [!IMPORTANT]
-> **QuarkFold 0.6.0** defaults to **QFold v6 Balanced** for new `.qfold` files and comparisons. QuarkFold 0.4.0 writes v5 and cannot open v6. To share with older readers, choose **v5** in Add or use `quarkfold create shared.qfold projects --v5`. Existing archives stay unchanged.
+> **QuarkFold 0.7.0** defaults to **QFold v6 Balanced** for new `.qfold` files and comparisons. QuarkFold 0.4.0 writes v5 and cannot open v6. To share with older readers, choose **v5** in Add or use `quarkfold create shared.qfold projects --v5`. Existing archives stay unchanged.
 
-## 0.7.0 development
+## What’s new in 0.7.0
 
-The latest release is **0.6.0**. The [0.7.0 development branch](ROADMAP.md#070-development) keeps v6 Balanced as the default. Its Small reader can use fewer compression models at once. [Local and hosted Windows results](benchmarks/compact-070/README.md) show where that saves memory and where it costs time.
+QuarkFold 0.7.0 keeps v6 Balanced as the default. See the [roadmap](ROADMAP.md#070-release) for the full list of changes. Its Small reader can use fewer compression models at once. [Local and hosted Windows results](benchmarks/compact-070/README.md) show where that saves memory and where it costs time.
 
 The desktop app remembers window size and position where the desktop permits it. On Windows, closing while minimized preserves the previous normal position. A maximized window reopens maximized.
 
@@ -97,11 +97,11 @@ In an earlier comparison on [12 additional packages](benchmarks/compact-070/READ
 
 [Adaptive splitting](benchmarks/v6-split/README.md#individual-boundary-follow-up) and [v7 recovery](QFOLD-V7.md#combined-build-repeat) remain separate from the app.
 
-## New in 0.6.0
+## Desktop features
 
 - **In-app updates** · Click the green [update notice](#check-for-updates) in an installed Windows x64 copy to download, verify and install the next release.
 
-- **Estimate before creating** · In the 0.7.0 development app, select a format and choose **Estimate**. QuarkFold scans the selection and compresses up to 2 MiB of distributed samples in memory. It shows approximate size, savings or growth, and processing time. Results can fall outside the sample range. Queue wait, destination writes and encryption are excluded. Deduplication, many tiny files, CPU parallelism and uneven file contents can change the result.
+- **Estimate before creating** · Select a format and choose **Estimate**. QuarkFold scans the selection and compresses up to 2 MiB of distributed samples in memory. It shows approximate size, savings or growth, and processing time. Results can fall outside the sample range. Queue wait, destination writes and encryption are excluded. Deduplication, many tiny files, CPU parallelism and uneven file contents can change the result.
 - **Background and queue** · Send archive creation to the background and use **Add** for more archives. Open **Jobs** to see current speed, phase ETA, elapsed time and progress. **Pause** stops the active job at its next processing boundary. **Hold next jobs** lets it finish before pausing the queue. **Retry** rereads the original paths with the original settings and refuses to replace an existing archive. Protected jobs ask again for a password. The queue and history last for this session.
 - **Test archive** · A successful manual test opens a confirmation with the archive name, entry count, checked bytes and elapsed time. Press **Enter** or click **OK** to dismiss it.
 - **Restart interrupted creation** · For unprotected v6 archives, choose **Keep checkpoints…** and a private folder outside the inputs. Repeat creation with the same folder and settings after interruption. QuarkFold rereads the sources and checks every reused frame against their current bytes. The desktop app creates a `QuarkFold-checkpoints` subfolder. The CLI uses the directory given to `--resume` directly. **Checkpoints contain unencrypted data and remain on disk after success.** Delete the dedicated checkpoint folder when finished. Windows and Linux can automatically reclaim interrupted writes on supported filesystems. A forced exit may leave temporary files on other systems or when named staging is required.
@@ -209,7 +209,7 @@ The parts are contiguous slices of an existing file. Encrypted archives stay enc
 
 Setup adds a Start menu shortcut and optional File Explorer actions. Your default apps stay unchanged. Right-click one or more files and folders and choose **QuarkFold → Create archive**. For **Extract archive**, select one supported archive. On Windows 11, use **Show more options** or Shift + right-click. For selections too long for a Windows command line, select the items inside QuarkFold and use **Add**.
 
-In the 0.7.0 development installer, right-click an archive and choose **Open with → Choose another app → QuarkFold** to browse it. Choose **Always** if you want double-click to use QuarkFold for that extension. Windows matches the final suffix, so .tar.gz shares its menu with .gz. Standalone compressed streams are unsupported.
+After installing 0.7.0, right-click an archive and choose **Open with → Choose another app → QuarkFold** to browse it. Choose **Always** if you want double-click to use QuarkFold for that extension. Windows matches the final suffix, so .tar.gz shares its menu with .gz. Standalone compressed streams are unsupported.
 
 **Optional Windows 11 x64 preview** · The [Explorer MSIX](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Explorer-x64.msix) adds the same actions to the modern menu, sometimes under **App extensions**. It includes its own desktop executable and must be updated or removed separately. This unsigned package is for testing. Verify the download against the release checksums and only install it if you trust the source. From an administrator PowerShell window in the download directory, run `Add-AppxPackage -Path .\QuarkFold-Explorer-x64.msix -AllowUnsigned`. To remove the preview, run `Get-AppxPackage -Name La2o.QuarkFold.ExplorerPreview | Remove-AppxPackage`.
 
@@ -283,7 +283,7 @@ quarkfold extract private.7z restored-private --password
 
 ## Formats
 
-QuarkFold 0.6.0 writes 13 formats. CAB files, software packages and comic archives can be opened, tested and extracted.
+QuarkFold 0.7.0 writes 13 formats. CAB files, software packages and comic archives can be opened, tested and extracted.
 
 | Extension | Method | Operations |
 |---|---|---|
@@ -321,7 +321,7 @@ On one [8 MiB Sentinel-2B crop](zarr/SENTINEL.md) used in development, QFold Fas
 
 [Why QFold v5 can recover the original bytes](QFOLD-PROOF.md) explains the matching assumption, proves the block transforms are reversible and derives the exact archive size formula.
 
-QuarkFold 0.6.0 defaults to [QFold v6 Balanced](QFOLD-V6.md). Keep a separate backup of important files. Choose **Add → .qfold** to use QFold. It compresses independent blocks in parallel. It can predict numbers in logs and CSV files, separate correlated binary fields before Zstandard compression or store bytes unchanged. Each block keeps the smallest representation tried.
+QuarkFold 0.7.0 defaults to [QFold v6 Balanced](QFOLD-V6.md). Keep a separate backup of important files. Choose **Add → .qfold** to use QFold. It compresses independent blocks in parallel. It can predict numbers in logs and CSV files, separate correlated binary fields before Zstandard compression or store bytes unchanged. Each block keeps the smallest representation tried.
 
 | Archive version | When QuarkFold uses it | Reader |
 |---|---|---|
@@ -397,7 +397,7 @@ quarkfold extract revisions.qfold restored-revisions
 ## Archive benchmarks
 
 > [!NOTE]
-> **On the 0.7.0 development branch** QFold Small made smaller archives than solid 7z level 9 on five local collections. It extracted Silesia faster on the local PC, while 7-Zip won the other four and the hosted Silesia test. [Read the full comparison](https://github.com/La2o/QuarkFold/blob/b24469c621f09e008570f77f14a949c774850092/benchmarks/full-070/README.md) · [See all timings and memory use](https://github.com/La2o/QuarkFold/blob/b24469c621f09e008570f77f14a949c774850092/benchmarks/full-070/RESULTS.md)
+> **In 0.7.0 benchmarks** QFold Small made smaller archives than solid 7z level 9 on five local collections. It extracted Silesia faster on the local PC, while 7-Zip won the other four and the hosted Silesia test. [Read the full comparison](https://github.com/La2o/QuarkFold/blob/b24469c621f09e008570f77f14a949c774850092/benchmarks/full-070/README.md) · [See all timings and memory use](https://github.com/La2o/QuarkFold/blob/b24469c621f09e008570f77f14a949c774850092/benchmarks/full-070/RESULTS.md)
 
 [Published release trials](#published-030) · [Windows, Linux and macOS](benchmarks/3b886d9/RESULTS.md) · [V5 and v6 comparisons](benchmarks/hybrid/README.md)
 

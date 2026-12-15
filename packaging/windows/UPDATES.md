@@ -8,7 +8,7 @@ The desktop checks the latest stable release on GitHub without opening a dialog.
 2. Under the existing signing profile, run the following in PowerShell 7 with the release version and final path.
 
    ```powershell
-   ./packaging/windows/sign-update.ps1 -Installer ./QuarkFold-Windows-x64-Setup.exe -Version 0.6.0
+   ./packaging/windows/sign-update.ps1 -Installer ./QuarkFold-Windows-x64-Setup.exe -Version 0.7.0
    $env:QF_TEST_INSTALLER = (Resolve-Path ./QuarkFold-Windows-x64-Setup.exe).Path
    cargo test --locked --release -p quarkfold-desktop verify_local_release -- --ignored
    ```
@@ -20,7 +20,7 @@ The desktop checks the latest stable release on GitHub without opening a dialog.
 
 Before publication, run `cargo test --locked -p quarkfold-desktop validate_previous_update -- --ignored` on Windows. This exercises the public 0.6.0 download, requires its pinned checksum and signature and checks that the automatic path rejects an older version. The Windows CI job separately installs the pinned release into a clean runner profile, passes the requesting PID to the candidate setup and checks relaunch, installed files, classic menu preferences and removal.
 
-The first live upgrade still needs a newer signed release. After publication, start an installed 0.6.0 desktop in a fresh test profile. Confirm that startup presents the new version without a dialog. Cancel one download and check that 0.6.0 is unchanged. Retry, let the app restart and compare the installed executables with that release's portable package. Check the version in the title bar and verify the classic menu setting. The optional Explorer preview requires a separate check.
+After publication, start an installed 0.6.0 desktop in a fresh test profile. Confirm that startup presents the new version without a dialog. Cancel one download and check that 0.6.0 is unchanged. Retry, let the app restart and compare the installed executables with that release's portable package. Check the version in the title bar and verify the classic menu setting. The optional Explorer preview requires a separate check.
 
 ## Key continuity
 
