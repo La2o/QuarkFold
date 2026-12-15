@@ -43,6 +43,7 @@ pub struct Running {
     pub rx: Receiver<anyhow::Result<Done>>,
     pub started: Instant,
     pub estimate: crate::estimate::Estimate,
+    pub activity: crate::estimate::Activity,
     pub archive: Option<PathBuf>,
     roots: HashMap<String, PathBuf>,
 }
@@ -172,6 +173,7 @@ impl Running {
             rx,
             started: Instant::now(),
             estimate: Default::default(),
+            activity: Default::default(),
             archive,
             roots,
         }

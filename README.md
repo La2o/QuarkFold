@@ -290,7 +290,7 @@ quarkfold repair damaged.qfold backup.qfold.qfr repaired.qfold
 quarkfold test repaired.qfold
 ```
 
-Recovery supports one damaged 1 MiB chunk in each aligned 64 MiB region. It cannot reconstruct two missing chunks in one region. Large archives need about 1.57% extra storage. Records can reveal stored bytes, particularly in a short final region. They cannot authenticate an untrusted source. Keep independent backups.
+Recovery can reconstruct one unknown 1 MiB chunk in each aligned 64 MiB region. The development build can also restore additional chunks in that region when their stored SHA-256 digests match all-zero content of the original length. Two unknown chunks in one region still exceed the parity limit. Large archives need about 1.57% extra storage. Records can reveal stored bytes, particularly in a short final region. They cannot authenticate an untrusted source. Keep independent backups.
 
 ### Store duplicate files once
 
@@ -311,6 +311,12 @@ quarkfold extract revisions.qfold restored-revisions
 ```
 
 ## Archive benchmarks
+
+### V6 roadmap and held-out tests
+
+[Roadmap](ROADMAP.md) · [Restore speed and memory](benchmarks/v6-roadmap/TABLES.md) · [Method and raw data](benchmarks/v6-roadmap/README.md)
+
+On four additional files, Small produced the smallest archives for the Python release notes and SQLite C source. 7-Zip won on the Python DLL, and RAR won on the pip wheel. The new 256 MiB reader reduced Small restore times on the four tuning corpora at the cost of higher peak memory. 7-Zip still extracted all four tuning corpora faster.
 
 ### QFold v6 Small and Balanced
 

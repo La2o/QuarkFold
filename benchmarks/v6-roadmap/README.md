@@ -33,7 +33,7 @@ python -B scripts/v6_tuning.py size $cli $files --seven $seven --rar $rar > arti
 
 Small produced a 524,145-byte telemetry archive (13.3% smaller) and a 1,159,874-byte four-symbol archive (2.6% smaller). The constant file retained identical size while its median creation time fell from 1.69 s to 0.49 s. Balanced creation at 200 GiB was essentially tied. At 50 GiB the two passes disagreed about the winner. Treat the large-file results as a memory and correctness check.
 
-Compare the reader revision with the next encoder revision. The measured encoder SHA-256 was `1172efdb8784335bb74fc803b4e249b0d4c8df5ea3e14bc58e9c86bd2754449b`. These inputs are regression cases. Telemetry comes from [the synthetic generator](../../scripts/extended_benchmark.py). E.coli is from Large Corpus. The fill file contains exactly 64 MiB of zero bytes.
+Compare the reader revision with encoder revision `c292219`. The measured encoder SHA-256 was `1172efdb8784335bb74fc803b4e249b0d4c8df5ea3e14bc58e9c86bd2754449b`. These inputs are regression cases. Telemetry comes from [the synthetic generator](../../scripts/extended_benchmark.py). E.coli is from Large Corpus. The fill file contains exactly 64 MiB of zero bytes.
 
 For the scale check, each GiB contains an eight-byte marker crossing a 4 MiB boundary, and the final byte is nonzero. The sparse file is otherwise entirely zero. Each writer archives the same file twice, in opposite order. The test compares all archive bytes, verifies every archive with the corresponding CLI, then extracts one copy per size through 50 GiB and compares it to the source. Setup, comparison and cleanup are untimed. The extraction column of the raw CSV is blank where no disk restore was performed. The single restore at each size is a correctness check. Logical throughput on sparse data does not measure physical disk bandwidth. Two passes without warmup are directional and sensitive to cache state.
 
@@ -46,3 +46,18 @@ python -B scripts/v6_tuning.py adaptive $next artifacts/data/telemetry artifacts
 python -B scripts/v6_scale.py $cli $next --gib 1 50 200 --restore-through 50 > artifacts/scale.csv
 python -B scripts/roadmap_report.py artifacts > artifacts/TABLES.md
 ```
+
+## Reader compatibility
+
+A separate check used the portable Windows CLI after the recovery and cancellation changes. This check compared file names and contents outside the timed trials. For each input, create a Small archive with eight requested threads and a 256 MiB worker target. Restore it with both the updated and `26d95f0` readers. For the original four corpora also restore a `26d95f0` archive with the updated reader. All 16 restores matched their sources byte for byte.
+
+| Input | Updated archive bytes | Earlier Small reader | Updated reader | Updated reader on old archive |
+|---|---:|---|---|---|
+| Canterbury | 416,848 | ✅ | ✅ | ✅ |
+| Calgary | 758,125 | ✅ | ✅ | ✅ |
+| Large Corpus | 2,295,645 | ✅ | ✅ | ✅ |
+| Silesia | 46,085,463 | ✅ | ✅ | ✅ |
+| Telemetry | 524,145 | ✅ | ✅ | — |
+| Constant 64 MiB | 10,930 | ✅ | ✅ | — |
+
+Here a check indicates exact restoration. A dash means that direction was skipped. Compatibility applies to these indexed v6 builds. The standard v5-only application cannot read these files.
