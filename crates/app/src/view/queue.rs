@@ -29,6 +29,14 @@ enum Page {
     Details,
 }
 
+#[derive(Default, PartialEq)]
+enum Close {
+    #[default]
+    Open,
+    Confirming,
+    Cancelling,
+}
+
 #[derive(Default)]
 pub(crate) struct Queue {
     pub(super) active: Option<Running>,
@@ -36,13 +44,12 @@ pub(crate) struct Queue {
     history: VecDeque<Record>,
     page: Page,
     pub(super) prompting: bool,
-    pub(super) confirm_close: bool,
-    exiting: bool,
+    close: Close,
 }
 
 impl Queue {
     pub(crate) fn showing(&self) -> bool {
-        self.page != Page::Hidden || self.confirm_close
+        self.page != Page::Hidden || self.close != Close::Open
     }
 
     pub(crate) fn busy(&self) -> bool {
@@ -110,41 +117,6 @@ impl Queue {
         self.prompting = false;
         if let Task::Create(_, path) = task {
             self.record(path, Outcome::Cancelled, "Password prompt cancelled".into());
-        }
-    }
-
-    pub(crate) fn check_close(&mut self, ctx: &Context) {
-        if self.busy() && !self.exiting && ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.confirm_close = true;
-        }
-    }
-
-    pub(crate) fn shutdown(&mut self) {
-        self.waiting.clear();
-        if let Some(task) = self.active.take() {
-            task.job.cancel();
-            let _ = task.rx.recv();
-        }
-    }
-
-    pub(super) fn close_dialog(&mut self, ctx: &Context, c: Palette) {
-        let response = dialog(ctx,"close-background-jobs", c).show(ctx, |ui| {
-            ui.set_width(404.);
-            dialog_title(ui, Icon::Box, "Close QuarkFold?", c);
-            ui.label("Closing the app cancels work in progress and discards the waiting list. Completed archives stay on disk.");
-            action_row(ui, |ui| {
-                if primary(ui, "Keep open") {
-                    self.confirm_close = false;
-                }
-                if ui.button("Cancel jobs and exit").clicked() {
-                    self.exiting = true;
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
-            });
-        });
-        if response.should_close() {
-            self.confirm_close = false;
         }
     }
 
@@ -289,6 +261,92 @@ impl Outcome {
 }
 
 impl App {
+    // Check the window request *before* polling. Otherwise a waiting job
+    // can start on the frame that opened the close confirmation.
+    pub(crate) fn update_jobs(&mut self, ctx: &Context) -> bool {
+        if self.queue.close == Close::Cancelling {
+            for slot in [&mut self.running, &mut self.queue.active] {
+                if let Some(r) = slot
+                    && !matches!(r.rx.try_recv(), Err(TryRecvError::Empty))
+                {
+                    *slot = None;
+                }
+            }
+            if self.running.is_none() && self.queue.active.is_none() {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            } else {
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+                }
+                let c = Palette::new(self.dark);
+                dialog(ctx, "closing", c).show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Stopping work and cleaning up…");
+                    });
+                });
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+            return true;
+        }
+        if (self.queue.busy() || self.running.is_some())
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.queue.close = Close::Confirming;
+        }
+        self.poll(ctx);
+        false
+    }
+
+    fn cancel_all(&mut self) {
+        self.queue.close = Close::Cancelling;
+        self.queue.waiting.clear();
+        self.queue.prompting = false;
+        self.password_prompt = None;
+        for r in self.running.iter().chain(&self.queue.active) {
+            r.job.cancel();
+        }
+    }
+
+    // Some native exits bypass the close-request event. Signal both
+    // workers before waiting for either to drop its temporary files.
+    pub(crate) fn shutdown(&mut self) {
+        self.cancel_all();
+        for r in self
+            .running
+            .take()
+            .into_iter()
+            .chain(self.queue.active.take())
+        {
+            let _ = r.rx.recv();
+        }
+    }
+
+    pub(super) fn close_dialog(&mut self, ctx: &Context, c: Palette) -> bool {
+        if self.queue.close != Close::Confirming {
+            return false;
+        }
+        let response = dialog(ctx, "close-background-jobs", c).show(ctx, |ui| {
+            ui.set_width(404.);
+            dialog_title(ui, Icon::Box, "Close QuarkFold?", c);
+            ui.label("Closing the app cancels work in progress and discards the waiting list. Completed archives stay on disk.");
+            action_row(ui, |ui| {
+                if primary(ui, "Keep open") {
+                    self.queue.close = Close::Open;
+                }
+                if ui.button("Cancel jobs and exit").clicked() {
+                    self.cancel_all();
+                    ctx.request_repaint();
+                }
+            });
+        });
+        if response.should_close() && self.queue.close == Close::Confirming {
+            self.queue.close = Close::Open;
+        }
+        true
+    }
+
     pub(crate) fn poll_queue(&mut self, ctx: &Context) {
         if let Some(path) = self.queue.finish(ctx) {
             self.remember(&path);
@@ -296,8 +354,7 @@ impl App {
         if self.queue.active.is_some()
             || self.queue.prompting
             || self.queue.waiting.is_empty()
-            || self.queue.exiting
-            || self.queue.confirm_close
+            || self.queue.close != Close::Open
         {
             return;
         }
@@ -440,6 +497,10 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "close_tests.rs"]
+mod close_tests;
 
 #[cfg(test)]
 mod tests {
@@ -589,7 +650,6 @@ mod tests {
         assert!(r.job.is_paused());
         app.queue.active = Some(r);
         app.start(&ctx, Task::Create(vec![input], tmp.path().join("next.zip")));
-        let viewport = Rect::from_min_size(Pos2::ZERO, vec2(830., 480.));
         for dark in [true, false] {
             app.dark = dark;
             theme::apply(&ctx, dark);
@@ -599,31 +659,20 @@ mod tests {
                 (Page::Details, ["Back to jobs", "Resume", "Cancel"]),
             ] {
                 app.queue.page = page;
-                let mut render = || {
-                    ctx.run(
-                        RawInput {
-                            screen_rect: Some(viewport),
-                            ..Default::default()
-                        },
-                        |ctx| {
+                // Keep the same context as the native window moves between monitors.
+                for scale in [1., 1.25, 1.5, 2., 1.] {
+                    let mut render = || {
+                        ctx.run(compact_input(scale), |ctx| {
                             app.panels(ctx);
                             app.dialogs(ctx);
-                        },
-                    )
-                };
-                let _ = render();
-                let _ = render();
-                let output = render();
-                for label in labels {
-                    assert!(
-                        output
-                            .shapes
-                            .iter()
-                            .any(|s| matches!(&s.shape,Shape::Text(t)
-                        if t.galley.text()==label && viewport.contains(t.pos)
-                        && viewport.contains(t.pos+t.galley.size()))),
-                        "missing {label}"
-                    );
+                        })
+                    };
+                    let _ = render();
+                    let output = render();
+                    assert_eq!(output.pixels_per_point, scale);
+                    for label in labels {
+                        visible_label(&output, label);
+                    }
                 }
             }
         }

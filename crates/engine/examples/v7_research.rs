@@ -3,6 +3,8 @@
 mod codec;
 #[path = "v7_research/filters.rs"]
 mod filters;
+#[path = "v7_research/patch.rs"]
+mod patch;
 #[cfg(test)]
 #[path = "v7_research/tests.rs"]
 mod tests;
@@ -22,6 +24,7 @@ use tempfile::NamedTempFile;
 
 const INITIAL: &[u8; 8] = b"Q7LAB\r\n\x01";
 const MAGIC: &[u8; 8] = b"Q7LAB\r\n\x02";
+const INCREMENTAL: &[u8; 8] = b"Q7LAB\r\n\x03";
 const KIB: usize = 1024;
 const MIN: usize = 32 * KIB;
 const TARGET: usize = 128 * KIB;
@@ -58,13 +61,20 @@ fn file_size(f: &File) -> Result<u64> {
     Ok(meta.len())
 }
 
-fn index_base(file: &mut File, index: &mut Index) -> Result<Hash> {
+fn index_base(
+    file: &mut File,
+    index: &mut Index,
+    mut anchors: Option<&mut patch::Map>,
+) -> Result<Hash> {
     let size = file_size(file)?;
     let mut hash = Sha256::new();
     let mut read = 0;
     for part in chunks(file) {
         let c = part?;
         hash.update(&c.data);
+        if let Some(map) = anchors.as_deref_mut() {
+            map.add(&c.data, c.offset);
+        }
         index.add(Sha256::digest(&c.data).into(), BASE, c.offset);
         read += c.length as u64;
     }
@@ -148,6 +158,21 @@ impl Candidate {
     }
 }
 
+fn write_literal(
+    plain: &mut Candidate,
+    trial: &mut Option<Candidate>,
+    codec: &mut Codec,
+    data: &[u8],
+    block: Record,
+) -> Result<()> {
+    plain.record(data.len(), &block)?;
+    if let Some(out) = trial {
+        let trained = codec.trained(data, block.payload.len())?;
+        out.record(data.len(), trained.as_ref().unwrap_or(&block))?;
+    }
+    Ok(())
+}
+
 fn pack(
     src: &Path,
     dir: &Path,
@@ -158,16 +183,25 @@ fn pack(
     let size = file_size(&input)?;
     let mut previous = File::open(src)?;
     let mut index = Index::default();
+    let current = operation == "pack" || operation == "train";
+    let mut anchors = patch::Map::default();
     let key = base
         .as_mut()
-        .map(|f| index_base(f, &mut index))
+        .map(|f| index_base(f, &mut index, current.then_some(&mut anchors)))
         .transpose()?;
     let (profile, magic) = if operation == "control" {
         (None, INITIAL)
     } else {
         let mut header = vec![0; size.min(4096) as usize];
         previous.read_exact(&mut header)?;
-        (Some(filters::Profile::detect(&header)), MAGIC)
+        (
+            Some(filters::Profile::detect(&header)),
+            if current && key.is_some() {
+                INCREMENTAL
+            } else {
+                MAGIC
+            },
+        )
     };
     let dictionary = if operation == "train" {
         codec::train(&mut previous, size)?
@@ -184,13 +218,23 @@ fn pack(
     let mut stats = Stats::default();
     let mut hash = Sha256::new();
     let mut read = 0;
+    // Keep CDC offsets for lookup and combine adjacent literals for a
+    // larger coding context. Every reference forces a flush of pending data.
+    let group = current && base.is_none();
+    let mut pending = Vec::new();
     for part in chunks(&mut input) {
         let c = part?;
         read += c.length as u64;
         ensure!(read <= size, "Input grew during creation");
         hash.update(&c.data);
         let key = Sha256::digest(&c.data).into();
-        let block = if let Some(&(kind, offset)) = index.0.get(&key) {
+        let reference = index.0.get(&key).copied();
+        if !pending.is_empty() && (reference.is_some() || pending.len() + c.length > MAX) {
+            let block = codec.encode(&pending, profile, c.offset - pending.len() as u64)?;
+            write_literal(&mut plain, &mut trial, &mut codec, &pending, block)?;
+            pending.clear();
+        }
+        if let Some((kind, offset)) = reference {
             let original = if kind == BASE {
                 stats.base_bytes += c.length as u64;
                 let file = base.as_mut().context("Missing base")?;
@@ -201,25 +245,40 @@ fn pack(
                 read_range(&mut previous, offset, c.length, c.offset)?
             };
             ensure!(original == c.data, "Reference mismatch or source changed");
-            Record {
+            let block = Record {
                 kind,
                 payload: offset.to_le_bytes().to_vec(),
+            };
+            plain.record(c.length, &block)?;
+            if let Some(out) = &mut trial {
+                out.record(c.length, &block)?;
             }
         } else {
             index.add(key, HISTORY, c.offset);
-            codec.encode(&c.data, profile, c.offset)?
-        };
-        plain.record(c.length, &block)?;
-        if let Some(out) = &mut trial {
-            let trained = if !matches!(block.kind, BASE | HISTORY) {
-                codec.trained(&c.data, block.payload.len())?
+            if group {
+                pending.extend_from_slice(&c.data);
             } else {
-                None
-            };
-            out.record(c.length, trained.as_ref().unwrap_or(&block))?;
+                let mut block = codec.encode(&c.data, profile, c.offset)?;
+                if current
+                    && let Some(file) = base.as_mut()
+                    && let Some(patch) = anchors.attempt(file, &c.data, block.payload.len())?
+                {
+                    block = patch;
+                }
+                write_literal(&mut plain, &mut trial, &mut codec, &c.data, block)?;
+            }
         }
     }
+    if !pending.is_empty() {
+        let block = codec.encode(&pending, profile, read - pending.len() as u64)?;
+        write_literal(&mut plain, &mut trial, &mut codec, &pending, block)?;
+    }
     ensure!(read == size, "Input changed size");
+    // Dictionary bytes are read after indexing. Recheck the base before
+    // publishing in case it changed between these two reads.
+    if let (Some(base), Some(expected)) = (base.as_mut(), key) {
+        verify_base(base, file_size(base)?, expected)?;
+    }
     let hash = hash.finalize().into();
     stats.entries = index.0.len();
     stats.delta_bytes = plain.delta_bytes;
@@ -256,6 +315,24 @@ impl Reader {
     }
 }
 
+fn verify_base(f: &mut File, size: u64, expected: Hash) -> Result<()> {
+    f.rewind()?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0; MAX];
+    let mut remaining = size;
+    while remaining > 0 {
+        let n = remaining.min(MAX as u64) as usize;
+        f.read_exact(&mut buffer[..n])?;
+        hasher.update(&buffer[..n]);
+        remaining -= n as u64;
+    }
+    ensure!(
+        f.read(&mut [0])? == 0 && Hash::from(hasher.finalize()) == expected,
+        "Base digest mismatch"
+    );
+    Ok(())
+}
+
 fn unpack(file: File, out: &mut File, mut base: Option<File>) -> Result<()> {
     let mut input = Reader {
         stream: BufReader::new(file),
@@ -263,7 +340,7 @@ fn unpack(file: File, out: &mut File, mut base: Option<File>) -> Result<()> {
     };
     let magic = input.field::<8>()?;
     ensure!(
-        &magic == MAGIC || &magic == INITIAL,
+        &magic == MAGIC || &magic == INITIAL || &magic == INCREMENTAL,
         "Unknown research format"
     );
     let size = u64::from_le_bytes(input.field()?);
@@ -272,23 +349,15 @@ fn unpack(file: File, out: &mut File, mut base: Option<File>) -> Result<()> {
         input.field::<1>()? == [u8::from(base.is_some())],
         "Wrong base selection"
     );
+    ensure!(
+        &magic != INCREMENTAL || base.is_some(),
+        "Missing incremental base"
+    );
     let mut base_size = 0;
     if let Some(f) = base.as_mut() {
         base_size = file_size(f)?;
         let key: Hash = input.field()?;
-        let mut hasher = Sha256::new();
-        let mut buffer = vec![0; MAX];
-        let mut remaining = base_size;
-        while remaining > 0 {
-            let n = remaining.min(MAX as u64) as usize;
-            f.read_exact(&mut buffer[..n])?;
-            hasher.update(&buffer[..n]);
-            remaining -= n as u64;
-        }
-        ensure!(
-            f.read(&mut [0])? == 0 && Hash::from(hasher.finalize()) == key,
-            "Base digest mismatch"
-        );
+        verify_base(f, base_size, key)?;
     }
     let len = input.number()?;
     ensure!(len <= codec::DICT_LIMIT, "Oversized dictionary");
@@ -300,7 +369,7 @@ fn unpack(file: File, out: &mut File, mut base: Option<File>) -> Result<()> {
     while pos < size {
         let [kind] = input.field()?;
         ensure!(
-            &magic == MAGIC || kind <= HISTORY,
+            &magic != INITIAL || kind <= HISTORY,
             "Unexpected v7 revision 1 tag"
         );
         let len = input.number()?;
@@ -334,7 +403,17 @@ fn unpack(file: File, out: &mut File, mut base: Option<File>) -> Result<()> {
                 ensure!((1..=len).contains(&packed), "Invalid stored length");
                 let mut payload = vec![0; packed];
                 input.get(&mut payload)?;
-                decoder.decode(kind, payload, len)?
+                if kind == patch::TAG {
+                    ensure!(&magic == INCREMENTAL, "Unexpected patch tag");
+                    patch::restore(
+                        base.as_mut().context("Base required")?,
+                        base_size,
+                        &payload,
+                        len,
+                    )?
+                } else {
+                    decoder.decode(kind, payload, len)?
+                }
             }
         };
         hash.update(&decoded);
@@ -360,7 +439,7 @@ fn run(op: &str, src: &Path, dst: &Path, base: Option<&Path>) -> Result<Stats> {
     let dir = dst.parent().context("Invalid destination")?;
     let base = base.map(File::open).transpose()?;
     let (file, stats) = match op {
-        "pack" | "train" | "control" => {
+        "pack" | "train" | "control" | "baseline" => {
             ensure!(
                 dst.extension().is_some_and(|s| s == "q7lab"),
                 "Use .q7lab for research files"
@@ -382,7 +461,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().collect();
     ensure!(
         (4..=5).contains(&args.len()),
-        "Usage: v7_research <pack|train|control|unpack> INPUT OUTPUT [RAW_BASE]"
+        "Usage: v7_research <pack|train|control|baseline|unpack> INPUT OUTPUT [RAW_BASE]"
     );
     let op = args[1].to_str().context("Bad operation")?;
     let stats = run(

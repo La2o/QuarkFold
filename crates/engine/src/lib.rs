@@ -15,6 +15,7 @@ mod protection;
 pub use protection::{PasswordRejected, PasswordRequired};
 mod pack;
 mod progress;
+mod stage;
 pub use progress::Progress;
 pub mod chunk;
 mod indexed;

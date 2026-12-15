@@ -5,7 +5,7 @@ mod selection;
 pub(crate) use selection::Selection;
 use std::{
     collections::VecDeque,
-    sync::mpsc::{self, Receiver},
+    sync::mpsc::{self, Receiver, Sender},
 };
 
 /// The payload and its output buffer move together to a worker and back.
@@ -215,16 +215,21 @@ impl Limits {
     // Charge both frame buffers for every pending slot. The most expensive
     // possible set of active models is PPMd first, followed by LZMA dictionaries.
     // Ordinary frames have no dense model. Retained history is already reserved.
-    fn fits(&self, count: usize, ppmd: usize, lzma: usize) -> bool {
+    fn fits(&self, count: usize, ppmd: usize, lzma: usize, extra: usize) -> bool {
         let ppm = ppmd.min(self.workers);
         let lz = lzma.min(self.workers - ppm);
         let models = ppm * super::dense::MODEL as usize + lz * (self.frame + (64 << 10));
-        count * 2 * self.frame + models <= self.space
+        count * 2 * self.frame + models <= self.space + extra
     }
 
-    fn admits(&self, pending: &VecDeque<Pending>, kind: u8) -> bool {
+    fn admits(&self, pending: &VecDeque<Pending>, kind: u8, retained: usize) -> bool {
         let (mut ppmd, mut lzma) = (0, 0);
-        for tag in pending.iter().map(|p| p.kind).chain([kind]) {
+        for tag in pending
+            .iter()
+            .filter(|p| p.ready.is_none())
+            .map(|p| p.kind)
+            .chain([kind])
+        {
             if tag >= super::dense::LZMA {
                 // For small frames, keep the conservative model reservation.
                 // A short LZMA task can otherwise bring another 16 MiB PPMd
@@ -236,16 +241,34 @@ impl Limits {
                 }
             }
         }
-        self.fits(pending.len() + 1, ppmd, lzma)
+        // Large independent model frames do not use the rolling dictionary.
+        // Budget the bytes already in history, plus both buffers for every
+        // outstanding block. When a retained frame leaves the queue it trades
+        // its two buffer reservations for a single history reservation.
+        // Once the budget already fits every worker's largest model, leave
+        // the window reserved rather than queueing additional output buffers.
+        let extra = if self.frame >= (1 << 20)
+            && (ppmd + lzma) > 0
+            && !self.fits(self.workers, self.workers, 0, 0)
+        {
+            (super::hybrid::WINDOW - retained) * self.frame
+        } else {
+            0
+        };
+        self.fits(pending.len() + 1, ppmd, lzma, extra)
     }
 }
 
 struct Pending {
     kind: u8,
-    rx: Receiver<io::Result<Block>>,
+    ready: Option<io::Result<Block>>,
 }
 
+type Completion = (u64, io::Result<Block>);
+
 pub(crate) struct Decoder<R> {
+    next_id: u64,
+    finished: (Sender<Completion>, Receiver<Completion>),
     expected: Option<std::vec::IntoIter<Frame>>,
     input: R,
     legacy: bool,
@@ -321,6 +344,8 @@ impl<R: Read> Decoder<R> {
             None
         };
         Ok(Self {
+            next_id: 0,
+            finished: mpsc::channel(),
             input,
             expected: frames.map(Vec::into_iter),
             legacy: &magic == V1,
@@ -355,6 +380,20 @@ impl<R: Read> Decoder<R> {
             self.pos += len;
             n -= len as u64;
         }
+        Ok(())
+    }
+
+    // Workers can finish out of order. A completed frame releases its model
+    // while the output stays queued until all earlier CRCs have passed.
+    fn collect_one(&mut self) -> io::Result<()> {
+        let (id, result) = self
+            .finished
+            .1
+            .recv()
+            .map_err(|_| io::Error::other("QF worker stopped"))?;
+        let first = self.next_id - self.pending.len() as u64;
+        let index = (id - first) as usize;
+        self.pending[index].ready = Some(result);
         Ok(())
     }
 
@@ -403,7 +442,21 @@ impl<R: Read> Decoder<R> {
                 if tag >= super::dense::LZMA {
                     self.limits.queue = self.limits.workers * 2;
                 }
-                if !self.pending.is_empty() && !self.limits.admits(&self.pending, tag) {
+                if !self.pending.is_empty()
+                    && !self.limits.admits(
+                        &self.pending,
+                        tag,
+                        self.history.iter().filter(|b| !b.is_empty()).count(),
+                    )
+                {
+                    if self.limits.frame >= (1 << 20) && self.pending[0].ready.is_none() {
+                        // Refill as soon as any model is released. The head
+                        // might be a slow PPMd frame with quick LZMA frames
+                        // queued behind it.
+                        self.deferred_tag = Some(kind);
+                        self.collect_one()?;
+                        continue;
+                    }
                     // Leave the body unread. Retry this tag after a result
                     // is consumed, even if the previous frame was lightweight.
                     self.deferred_tag = Some(kind);
@@ -421,22 +474,24 @@ impl<R: Read> Decoder<R> {
                 return Err(invalid());
             }
             if let Some(pool) = &self.pool {
-                let (tx, rx) = mpsc::sync_channel(1);
+                let tx = self.finished.0.clone();
+                let id = self.next_id;
+                self.next_id += 1;
                 let kind = block.kind;
                 pool.spawn_fifo(move || {
-                    let _ = tx.send(block.decode());
+                    let _ = tx.send((id, block.decode()));
                 });
-                self.pending.push_back(Pending { kind, rx });
+                self.pending.push_back(Pending { kind, ready: None });
             } else {
                 self.current = Some(block.decode()?);
                 break;
             }
         }
-        if let Some(Pending { rx, .. }) = self.pending.pop_front() {
-            self.current = Some(
-                rx.recv()
-                    .map_err(|_| io::Error::other("QF worker stopped"))??,
-            );
+        while self.pending.front().is_some_and(|p| p.ready.is_none()) {
+            self.collect_one()?;
+        }
+        if let Some(front) = self.pending.pop_front() {
+            self.current = front.ready.transpose()?;
         }
         if let Some(block) = &mut self.current
             && block.kind == super::hybrid::PATCH
@@ -476,14 +531,14 @@ fn queue_accounts_for_both_buffers_history_and_active_models() {
                 assert!(plan.queue > 0);
                 let reserved = frame * super::hybrid::WINDOW;
                 assert!(reserved + 2 * frame * plan.queue <= budget << 20);
-                assert!(plan.fits(1, 1, 0));
+                assert!(plan.fits(1, 1, 0, 0));
                 for n in 1..=2 * plan.workers {
                     for ppmd in 0..=n {
                         let active = ppmd.min(plan.workers);
                         let models = active * super::dense::MODEL as usize
                             + (n.min(plan.workers) - active) * (frame + (64 << 10));
                         assert_eq!(
-                            plan.fits(n, ppmd, n - ppmd),
+                            plan.fits(n, ppmd, n - ppmd, 0),
                             reserved + 2 * frame * n + models <= budget << 20
                         );
                     }
@@ -499,14 +554,38 @@ fn dense_queue_balances_dictionary_size_and_peak_memory() {
     let pending = (0..6)
         .map(|_| Pending {
             kind: super::dense::LZMA,
-            rx: mpsc::channel().1,
+            ready: None,
         })
         .collect();
     let large = Limits::new(8, 128, LARGE);
-    assert!(large.admits(&pending, super::dense::LZMA));
-    assert!(!large.admits(&pending, super::dense::PPMD));
+    assert!(large.admits(&pending, super::dense::LZMA, super::hybrid::WINDOW));
+    assert!(!large.admits(&pending, super::dense::PPMD, super::hybrid::WINDOW));
+    assert!(large.admits(&pending, super::dense::PPMD, 0));
     let small = Limits::new(8, 128, 768 << 10);
-    assert!(!small.admits(&pending, super::dense::LZMA));
+    assert!(!small.admits(&pending, super::dense::LZMA, super::hybrid::WINDOW));
+}
+
+#[cfg(test)]
+#[test]
+fn finished_models_release_memory_before_ordered_output() -> io::Result<()> {
+    let mut reader = Decoder::new(&MAGIC[..])?;
+    reader.limits = Limits::new(8, 64, LARGE);
+    let kind = super::dense::PPMD;
+    reader.pending = (0..2).map(|_| Pending { kind, ready: None }).collect();
+    reader.next_id = 11;
+    assert!(!reader.limits.admits(&reader.pending, kind, 0));
+    reader.finished.0.send((10, Ok(Block::new()?))).unwrap();
+    reader.collect_one()?;
+    // Two active models now fit with three pairs of buffers and one
+    // retained frame. Three retained frames exceed the same budget.
+    assert!(reader.limits.admits(&reader.pending, kind, 1));
+    assert!(!reader.limits.admits(&reader.pending, kind, 3));
+    assert!(reader.pending[0].ready.is_none());
+    reader.finished.0.send((9, Err(invalid()))).unwrap();
+    reader.collect_one()?;
+    assert!(matches!(reader.pending[0].ready, Some(Err(_))));
+    assert!(matches!(reader.pending[1].ready, Some(Ok(_))));
+    Ok(())
 }
 
 #[cfg(test)]

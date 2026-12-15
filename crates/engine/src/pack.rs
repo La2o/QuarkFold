@@ -250,7 +250,7 @@ fn build(
     job.total.store(index.bytes, Relaxed);
     job.done.store(0, Relaxed);
     let parent = output.parent().unwrap();
-    let stage = if format == Qf
+    let mut stage = if format == Qf
         && !indexed
         && edits.is_none()
         && !job.has_password()
@@ -260,17 +260,19 @@ fn build(
         && s.entry.name.len() <= 100
     {
         job.item(0, &s.entry.name);
-        compact_archive(s, parent, job)?
+        stage::Stage::Named(compact_archive(s, parent, job)?)
     } else {
         let mut stage = if edits.is_some() {
-            tempfile::Builder::new()
-                .suffix(&format!(".{}", format.ext()))
-                .tempfile_in(parent)?
+            stage::Stage::Named(
+                tempfile::Builder::new()
+                    .suffix(&format!(".{}", format.ext()))
+                    .tempfile_in(parent)?,
+            )
         } else {
-            tempfile::NamedTempFile::new_in(parent)?
+            stage::Stage::new(parent)?
         };
         let target = Output {
-            inner: stage.as_file_mut(),
+            inner: stage.file_mut(),
             job,
             pos: 0,
             extent: 0,
@@ -318,16 +320,16 @@ fn build(
     }
     job.phase("Saving archive", sources.len());
     job.check()?;
-    let summary = index.summary(stage.as_file().metadata()?.len());
+    let summary = index.summary(stage.file_mut().metadata()?.len());
     if edits.is_some() {
-        let checked = crate::test(stage.path(), job)?;
+        let checked = crate::test(stage.edit_path()?, job)?;
         ensure!(
             checked.bytes == summary.bytes && checked.count == summary.count,
             "Edited archive differs from plan"
         );
         job.check()?;
     }
-    stage.persist_noclobber(output)?;
+    stage.publish(&output)?;
     Ok(summary)
 }
 

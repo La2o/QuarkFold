@@ -11,6 +11,39 @@ mod tools;
 use dialogs::{action_row, dialog, dialog_title, progress, result_table, selection};
 pub(super) use password::PasswordPrompt;
 
+#[cfg(test)]
+fn compact_input(scale: f32) -> RawInput {
+    let mut input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(830., 480.))),
+        ..Default::default()
+    };
+    input
+        .viewports
+        .get_mut(&ViewportId::ROOT)
+        .unwrap()
+        .native_pixels_per_point = Some(scale);
+    input
+}
+
+#[cfg(test)]
+fn visible_label(output: &FullOutput, label: &str) -> Pos2 {
+    let bounds = compact_input(output.pixels_per_point).screen_rect.unwrap();
+    output
+        .shapes
+        .iter()
+        .find_map(|shape| {
+            let Shape::Text(t) = &shape.shape else {
+                return None;
+            };
+            let rect = Rect::from_min_size(t.pos, t.galley.size());
+            (t.galley.text() == label
+                && bounds.contains_rect(rect)
+                && shape.clip_rect.expand(1.).contains_rect(rect))
+            .then(|| rect.center())
+        })
+        .unwrap_or_else(|| panic!("missing or clipped {label} at {}x", output.pixels_per_point))
+}
+
 fn toolbar(ui: &mut Ui, icon: Icon, label: &str, color: Color32, enabled: bool) -> bool {
     let c = Palette::new(ui.visuals().dark_mode);
     let (r, response) = ui.allocate_exact_size(
@@ -697,9 +730,10 @@ impl App {
 
     pub fn dialogs(&mut self, ctx: &Context) {
         let c = Palette::new(self.dark);
-        if self.queue.confirm_close {
-            self.queue.close_dialog(ctx, c);
-        } else if let Some(r) = &mut self.running {
+        if self.close_dialog(ctx, c) {
+            return;
+        }
+        if let Some(r) = &mut self.running {
             let send = dialog(ctx, "progress", c)
                 .show(ctx, |ui| progress(ui, r, c, "Background"))
                 .inner;
@@ -1011,7 +1045,7 @@ fn sidebar_drive_click_switches_folder_and_clears_archive_state() {
     let ctx = Context::default();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let target = root.join("src");
-    let mut app = App::new(&ctx);
+    let mut app = App::with_args(&ctx, std::iter::empty());
     app.browse(root.clone());
     app.drives = vec![root, target.clone()];
     app.archive = Some(PathBuf::from("sample.qfold"));

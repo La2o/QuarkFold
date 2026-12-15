@@ -1384,6 +1384,7 @@ dependencies = [
  "ppmd-rust",
  "rar-reader",
  "rayon",
+ "rustix",
  "sevenz-rust2",
  "sha2",
  "snap",

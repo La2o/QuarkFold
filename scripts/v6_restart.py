@@ -46,6 +46,11 @@ def interrupt(cmd, directory):
                 child.wait()
     if (directory / "data.qfold").exists():
         raise RuntimeError("Interrupted writer published an archive")
+    if (directory / ".qfold-other").read_bytes() != b"unrelated":
+        raise RuntimeError("Another job's file changed")
+    residue = [p for p in directory.rglob("*") if p.is_file()
+               and p.name != ".qfold-other" and p.name.startswith((".qfold-", ".tmp"))]
+    return len(residue)
 
 
 def main():
@@ -66,7 +71,8 @@ def main():
         print("Generated inputs", file=sys.stderr, flush=True)
         limits = ["--threads", "8", "--memory-mib", "256"]
         cmd = [exe, "create", "data.qfold", "source", "--resume", "frames", *limits]
-        interrupt(cmd, root)
+        (root / ".qfold-other").write_bytes(b"unrelated")
+        leftover = interrupt(cmd, root)
         print("Interrupted writer before publication", file=sys.stderr, flush=True)
         with (root / "restart.log").open("wb") as log:
             start = time.monotonic()
@@ -81,10 +87,10 @@ def main():
         restore, memory = timed([exe, "extract", "data.qfold", "out", *limits], root)
         verify(source, root / "out", False)
         writer = csv.writer(sys.stdout, lineterminator="\n")
-        writer.writerow("source_bytes files reused_bytes archive_bytes retry_ms restore_ms restore_peak_kib verified".split())
+        writer.writerow("source_bytes files reused_bytes archive_bytes retry_ms restore_ms restore_peak_kib abandoned_stages verified".split())
         writer.writerow([sum(f.stat().st_size for f in source.iterdir()), args.gib + 1,
                          int(reused[1]), (root / "data.qfold").stat().st_size,
-                         elapsed, restore, memory, "byte comparison"])
+                         elapsed, restore, memory, leftover, "byte comparison"])
 
 
 if __name__ == "__main__":

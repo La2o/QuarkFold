@@ -99,15 +99,15 @@ impl Cache {
     }
 
     pub(super) fn save(&self, path: &Path, kind: u8, payload: &[u8]) -> io::Result<()> {
-        let mut stage = tempfile::NamedTempFile::new_in(&self.path)?;
-        stage.write_all(payload)?;
-        stage.write_all(&[kind])?;
+        let mut stage = crate::stage::Stage::new(&self.path)?;
+        stage.file_mut().write_all(payload)?;
+        stage.file_mut().write_all(&[kind])?;
         // Other workers may have finished an identical frame first. Never
         // overwrite an existing file, even a corrupt or unrecognized one.
-        match stage.persist_noclobber(path) {
+        match stage.publish(path) {
             Ok(_) => Ok(()),
-            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(e) => Err(e.error),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(e) => Err(e),
         }
     }
 }
