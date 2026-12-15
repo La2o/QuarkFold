@@ -37,7 +37,7 @@
 
 ## Downloads
 
-| Platform | [Release 0.4.0](https://github.com/La2o/QuarkFold/releases/tag/v0.4.0) | Getting started |
+| Platform | [Latest release](https://github.com/La2o/QuarkFold/releases/latest) | Getting started |
 |---|---|---|
 | **Windows** · x64 | [Installer](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64.zip) | Install for your account or unpack the ZIP and run `quarkfold-desktop.exe`. |
 | **macOS** · Apple silicon | [Download for arm64](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-macOS-arm64.tar.gz) | Extract and run `./quarkfold-desktop`. This build ships as an executable. |
@@ -48,7 +48,7 @@ Every package includes the [CLI](#command-line). No external archiver is require
 [SHA-256 checksums](https://github.com/La2o/QuarkFold/releases/latest/download/SHA256SUMS.txt) · [Third-party notices](https://github.com/La2o/QuarkFold/releases/latest/download/THIRD-PARTY-NOTICES.txt) · [All releases](https://github.com/La2o/QuarkFold/releases)
 
 > [!IMPORTANT]
-> **0.5.0 source build (unreleased)** defaults to **QFold v6 Balanced** for new `.qfold` files and comparisons. The 0.4.0 download writes v5 and cannot open v6. To share with older readers, choose **v5** in Add or use `quarkfold create shared.qfold projects --v5`. Existing archives stay unchanged.
+> **QuarkFold 0.5.0** defaults to **QFold v6 Balanced** for new `.qfold` files and comparisons. QuarkFold 0.5.0 writes v5 and cannot open v6. To share with older readers, choose **v5** in Add or use `quarkfold create shared.qfold projects --v5`. Existing archives stay unchanged.
 
 > [!NOTE]
 > **New in 0.4.0** - Track time remaining and compression ratio, choose [Max CPU](#desktop-changes-in-040), and try [format-specific presets](#recommended-creation-settings). QFold v5 adds [adaptive and thorough matching](#qfold-v5-options).
@@ -204,7 +204,7 @@ quarkfold extract private.7z restored-private --password
 
 ## Formats
 
-QuarkFold 0.4.0 writes 13 formats. CAB files, software packages and comic archives can be opened, tested and extracted.
+QuarkFold 0.5.0 writes 13 formats. CAB files, software packages and comic archives can be opened, tested and extracted.
 
 | Extension | Method | Operations |
 |---|---|---|
@@ -242,7 +242,7 @@ On one [8 MiB Sentinel-2B crop](zarr/SENTINEL.md) used in development, QFold Fas
 
 [Why QFold v5 can recover the original bytes](QFOLD-PROOF.md) explains the matching assumption, proves the block transforms are reversible and derives the exact archive size formula.
 
-The 0.5.0 candidate defaults to [QFold v6 Balanced](QFOLD-V6.md). Keep a separate backup of important files. Choose **Add → .qfold** to use QFold. It compresses independent blocks in parallel. It can predict numbers in logs and CSV files, separate correlated binary fields before Zstandard compression or store bytes unchanged. Each block keeps the smallest representation tried.
+QuarkFold 0.5.0 defaults to [QFold v6 Balanced](QFOLD-V6.md). Keep a separate backup of important files. Choose **Add → .qfold** to use QFold. It compresses independent blocks in parallel. It can predict numbers in logs and CSV files, separate correlated binary fields before Zstandard compression or store bytes unchanged. Each block keeps the smallest representation tried.
 
 | Archive version | When QuarkFold uses it | Reader |
 |---|---|---|
@@ -251,7 +251,7 @@ The 0.5.0 candidate defaults to [QFold v6 Balanced](QFOLD-V6.md). Keep a separat
 | v3 | At least one whole-file reference, no partial references | 0.1.0 or later |
 | v4 | At least one reference to a matching section | 0.2.0 |
 | v5 | Compatibility mode (`--v5` or `--indexed`) | 0.2.0 or later |
-| v6 | Default for new QFold archives and **Compare formats** | 0.5.0 candidate |
+| v6 | Default for new QFold archives and **Compare formats** | 0.5.0 or later |
 
 These reader versions apply to unencrypted archives. [Read the format specification and version history](QFOLD.md#format-history-and-compatibility).
 
@@ -344,7 +344,7 @@ On four additional files, Small produced the smallest archives for the Python re
 
 **Silesia · 211,938,580 bytes.** V6 created the archive fastest. V5 restored it fastest. 7-Zip produced the smallest archive. On Canterbury, TAR + LZ4 created fastest and v6 extracted fastest.
 
-✅ marks the smallest archive and fastest times among these seven settings. Each number is the median of three runs on Windows. All extracted bytes matched. The ZIP and TAR rows use QuarkFold 0.4.0 Balanced. V6 requires the [separate hybrid build](QFOLD-V6.md#indexed-hybrid).
+✅ marks the smallest archive and fastest times among these seven settings. Each number is the median of three runs on Windows. All extracted bytes matched. The ZIP and TAR rows use QuarkFold 0.4.0 Balanced. This comparison used the earlier [v6 hybrid build](QFOLD-V6.md#indexed-hybrid).
 
 | Method | Archive bytes | Create ms | Extract ms |
 |---|---:|---:|---:|

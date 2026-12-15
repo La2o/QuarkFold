@@ -1,6 +1,6 @@
 # QuarkFold roadmap
 
-The **0.5.0 candidate** defaults to indexed v6 Balanced in the desktop app and CLI. The public 0.4.0 release still writes v5. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+**QuarkFold 0.5.0** defaults to indexed v6 Balanced in the desktop app and CLI. Select v5 to share with 0.4.0 users. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
 | Order | Work | Acceptance check | Status |
 | --- | --- | --- | --- |

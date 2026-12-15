@@ -63,7 +63,7 @@ jobs:
               raise ValueError("Silesia input mismatch")
           PY
           python scripts/project_versions.py snapshots
-      - name: Paired v5 archive and compatibility checks
+      - name: Paired v5 and v6 archive and compatibility checks
         run: python scripts/v5_regression.py baseline/target/release/quarkfold target/release/quarkfold silesia --threads 3 > paired.csv
       - name: Separate v6 byte-stream experiment
         run: python scripts/v6_lab.py target/release/examples/v6_lab silesia snapshots --threads 3 > lab.csv

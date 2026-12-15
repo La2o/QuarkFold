@@ -1,4 +1,4 @@
-"""Paired v5 regressions. Compare only runs on the same machine."""
+"""Paired v5 and v6 regressions. Compare only runs on the same machine."""
 import argparse
 import csv
 from pathlib import Path
@@ -15,6 +15,7 @@ import project_versions
 MODES = {
     "reference": [],
     "adaptive": ["--v5"],
+    "v6": [],
     "thorough": ["--v5", "--thorough"],
     "budget64": ["--v5", "--memory-mib", "64"],
     "tar.zst": [],
@@ -37,7 +38,7 @@ def run(args, root):
         random.Random(source.name).shuffle(modes)
         sizes = {m: [] for m in modes}
         times = {m: [] for m in modes}
-        for i in range(5):
+        for i in range(len(modes)):
             for j, mode in enumerate(modes):
                 cli = args.reference if mode == "reference" else args.candidate
                 opts = ["--threads", str(args.threads), "--preset", "balanced"]
@@ -45,6 +46,11 @@ def run(args, root):
                     arc = Path(folder) / ("out.tar.zst" if mode == "tar.zst" else "out.qfold")
                     dest = Path(folder) / "restored"
                     ms, mem = timed([cli, "create", arc, source.name, *opts, *MODES[mode]], source.parent)
+                    if mode != "tar.zst":
+                        version = 6 if mode == "v6" else 5
+                        with arc.open("rb") as stream:
+                            if stream.read(8) != b"QFAR\r\n\x1a" + bytes([version]):
+                                raise ValueError(f"Expected QFold v{version} for {mode}")
                     read_opts = MODES[mode][1:] if mode == "budget64" else []
                     sp.run([cli, "test", arc, *opts, *read_opts], check=True, stdout=sp.DEVNULL)
                     dec, ram = timed([cli, "extract", arc, dest, *opts, *read_opts], source.parent)
