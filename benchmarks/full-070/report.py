@@ -28,6 +28,7 @@ SERIES = [
     ("create", "Single-thread creation", sorted(PACKAGES), ["auto"], 3),
     ("create", "Immediate single-thread extraction", sorted(PACKAGES), ["auto"], 3),
     ("hosted-small", "Hosted Windows full extraction", ["office", "silesia"], ["64", "auto", "256"], 3),
+    ("hosted-small-repeat", "Hosted Windows repeat", ["office", "silesia"], ["64", "auto", "256"], 3),
 ]
 
 
@@ -36,7 +37,7 @@ def best(values, fmt):
 
 
 def render(identities, filename, title, names, budgets, rounds):
-    hosted = filename == "hosted-small"
+    hosted = filename.startswith("hosted-small")
     separate = filename == "create"
     field = "create" if title.endswith("creation") else "extract"
     targets = ["", "bundle/naga-27.0.3.tar"] if filename == "selected" else [""]
