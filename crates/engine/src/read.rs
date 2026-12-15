@@ -515,3 +515,49 @@ impl<'a> Scan<'a> {
         Ok(())
     }
 }
+
+#[test]
+fn interrupted_restore_cleans_staging_and_permits_same_path_retry() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let output = root.path().join("restored");
+    for cancel in [true, false] {
+        let job = Job::default();
+        let result = staged(&output, &job, |scan| {
+            scan.visit("a", 4, false, None, |to| {
+                to.write_all(b"data")?;
+                Ok(())
+            })?;
+            scan.visit("b", 4, false, None, |to| {
+                to.write_all(b"da")?;
+                if cancel {
+                    job.cancel();
+                    to.write_all(b"ta")?;
+                } else {
+                    return Err(io::Error::other("simulated write failure").into());
+                }
+                Ok(())
+            })?;
+            Ok(scan.index.summary(8))
+        });
+        let cause = format!("{:#}", result.unwrap_err());
+        assert!(cause.contains(if cancel {
+            "Cancelled"
+        } else {
+            "simulated write failure"
+        }));
+        assert_eq!(fs::read_dir(root.path())?.count(), 0);
+    }
+    staged(&output, &Job::default(), |scan| {
+        for name in ["a", "b"] {
+            scan.visit(name, 4, false, None, |to| {
+                to.write_all(b"data")?;
+                Ok(())
+            })?;
+        }
+        Ok(scan.index.summary(8))
+    })?;
+    for name in ["a", "b"] {
+        assert_eq!(fs::read(output.join(name))?, b"data");
+    }
+    Ok(())
+}
