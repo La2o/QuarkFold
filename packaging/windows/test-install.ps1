@@ -20,15 +20,15 @@ function Invoke-SetupCheck([string]$File) {
 }
 # Install the published predecessor in this empty runner profile first.
 $prior = Join-Path $env:RUNNER_TEMP 'prior-setup.exe'
-Invoke-WebRequest -Uri 'https://github.com/La2o/QuarkFold/releases/download/v0.5.0/QuarkFold-Windows-x64-Setup.exe' -OutFile $prior -MaximumRetryCount 3
-if ((Get-FileHash $prior).Hash -ne '32e83190d1cdc91f4a0c14aa013fd85a9e7ced0b815f05660bc88e746b3c66f9') {
-    throw 'Unexpected 0.5.0 installer digest'
+Invoke-WebRequest -Uri 'https://github.com/La2o/QuarkFold/releases/download/v0.6.0/QuarkFold-Windows-x64-Setup.exe' -OutFile $prior -MaximumRetryCount 3
+if ((Get-FileHash $prior).Hash -ne 'b63dadf6f4d11a063a9cf5f9ab054b9f4734b0fd4634f6d36782a6518f9135f7') {
+    throw 'Unexpected 0.6.0 installer digest'
 }
 Invoke-SetupCheck $prior
-if ((Get-ItemPropertyValue -LiteralPath $arp -Name DisplayVersion) -ne '0.5.0') { throw 'Missing prior version' }
-$baseline = Join-Path $env:RUNNER_TEMP 'qfold-050.exe'
+if ((Get-ItemPropertyValue -LiteralPath $arp -Name DisplayVersion) -ne '0.6.0') { throw 'Missing prior version' }
+$baseline = Join-Path $env:RUNNER_TEMP 'qfold-060.exe'
 Copy-Item -LiteralPath "$dir\quarkfold.exe" -Destination $baseline
-if ((Get-FileHash $baseline).Hash -ne '2aa46d12d552f7864b4128379652973873efc546cc666a2197193b3727862dd6') {
+if ((Get-FileHash $baseline).Hash -ne '6a608d41a5fa42d7590f524fb8cd89f1cc68dec2f00b1d2fcddd5ebf1ad4a764') {
     throw 'Incorrect baseline CLI'
 }
 # Simulate the requesting process and require the actual relaunch. Waiting on
@@ -47,10 +47,10 @@ if (-not $desktop) { throw 'Update did not reopen the desktop' }
 if (-not $desktop.HasExited) { $desktop.Kill() }
 if (-not $desktop.WaitForExit(10000)) { throw 'Desktop did not close' }
 $version = (Get-ItemPropertyValue -LiteralPath $arp -Name DisplayVersion)
-if ($version -ne $installer.VersionInfo.ProductVersion -or $version -eq '0.5.0') {
+if ($version -ne $installer.VersionInfo.ProductVersion -or $version -eq '0.6.0') {
     throw "Unexpected version after upgrade $version"
 }
-if (Test-Path -LiteralPath "$dir\QuarkFoldExplorer-0.5.0.dll") { throw 'Old Explorer library left on disk' }
+if (Test-Path -LiteralPath "$dir\QuarkFoldExplorer-0.6.0.dll") { throw 'Old Explorer library left on disk' }
 foreach ($path in $owned) {
     if (-not (Test-Path -LiteralPath $path)) { throw "Missing $path" }
 }

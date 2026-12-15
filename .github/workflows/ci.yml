@@ -79,14 +79,18 @@ jobs:
                       shutil.copyfileobj(src, dst)
           if identity(root) != (211938580, "04768cc4e377268514c9d1a67459ce57fb754c4e92b692b943e9ddb0f6bac825"):
               raise ValueError("Silesia input mismatch")
+          # A fixed smaller member tests the short-archive path on the same machine.
+          office = Path("office")
+          office.mkdir()
+          shutil.copyfile(root / "ooffice", office / "ooffice")
           PY
       - name: Compare Small readers on the hosted Windows runner
         if: runner.os == 'Windows' && startsWith(github.ref, 'refs/heads/dev/')
         shell: pwsh
         run: |
-          $old = Join-Path $env:RUNNER_TEMP 'qfold-050.exe'
+          $old = Join-Path $env:RUNNER_TEMP 'qfold-060.exe'
           $seven = (Get-Command 7z.exe -ErrorAction Stop).Source
-          python -B scripts/v6_restore_compare.py $old target/release/quarkfold.exe silesia --seven $seven --memory 64 0 256 --runs 3 > hosted.csv
+          python -B scripts/v6_restore_compare.py $old target/release/quarkfold.exe office silesia --seven $seven --memory 64 0 256 --runs 3 > hosted.csv
           if ($LASTEXITCODE) { exit 1 }
           Get-Content hosted.csv
       - uses: actions/upload-artifact@v7

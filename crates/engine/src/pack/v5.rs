@@ -5,6 +5,10 @@ use crate::indexed::{Builder, Kind};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
+#[cfg(test)]
+#[path = "split_lab.rs"]
+mod split_lab;
+
 const INLINE: u64 = 64 << 10;
 const BATCH: usize = 64;
 
@@ -118,6 +122,18 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, v6: bool
                     Kind::Recipe(recipe.length)
                 } else {
                     let mut file = Tracked(File::open(&s.path)?, job);
+                    #[cfg(test)]
+                    let size = if dense && split_lab::enabled(size) {
+                        let mut raw = vec![0; size as usize];
+                        file.read_exact(&mut raw)?;
+                        let (first, second) = raw.split_at(split_lab::boundary(&raw));
+                        buf.write_all(first)?;
+                        buf.get_mut().submit()?;
+                        buf.write_all(second)?;
+                        0 // The ordinary copy below must now see EOF.
+                    } else {
+                        size
+                    };
                     if v6 && size >= 8 << 20 {
                         if !buf.buffer().is_empty() {
                             // Forward a preceding small file without flushing the

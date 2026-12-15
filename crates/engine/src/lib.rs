@@ -21,7 +21,7 @@ pub mod chunk;
 mod indexed;
 mod qf;
 pub use indexed::is_indexed;
-pub use read::extract_selected;
+pub use read::{extract_selected, extract_v6_file_to};
 mod read;
 pub mod recovery;
 pub mod volumes;

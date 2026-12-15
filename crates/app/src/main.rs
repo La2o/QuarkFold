@@ -515,6 +515,10 @@ impl App {
             self.start(ctx, self.extract_task(p, out));
         }
     }
+    fn can_update(&self) -> bool {
+        self.browser_ready() && !self.queue.busy() && !self.queue.showing()
+    }
+
     fn browser_ready(&self) -> bool {
         self.running.is_none()
             && self.password_prompt.is_none()
@@ -547,11 +551,7 @@ impl eframe::App for App {
             return;
         }
         #[cfg(all(windows, target_arch = "x86_64"))]
-        if self.browser_ready()
-            && !self.queue.busy()
-            && !self.queue.showing()
-            && self.updates.install_when_ready(ctx)
-        {
+        if self.can_update() && self.updates.install_when_ready(ctx) {
             return;
         }
         if ctx.input(|i| {

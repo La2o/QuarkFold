@@ -12,7 +12,7 @@ use dialogs::{action_row, dialog, dialog_title, progress, result_table, selectio
 pub(super) use password::PasswordPrompt;
 
 #[cfg(test)]
-fn compact_input(scale: f32) -> RawInput {
+pub(super) fn compact_input(scale: f32) -> RawInput {
     let mut input = RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(830., 480.))),
         ..Default::default()
@@ -26,7 +26,7 @@ fn compact_input(scale: f32) -> RawInput {
 }
 
 #[cfg(test)]
-fn visible_label(output: &FullOutput, label: &str) -> Pos2 {
+pub(super) fn visible_label(output: &FullOutput, label: &str) -> Pos2 {
     let bounds = compact_input(output.pixels_per_point).screen_rect.unwrap();
     output
         .shapes
@@ -35,7 +35,8 @@ fn visible_label(output: &FullOutput, label: &str) -> Pos2 {
             let Shape::Text(t) = &shape.shape else {
                 return None;
             };
-            let rect = Rect::from_min_size(t.pos, t.galley.size());
+            // Right-aligned status links have their origin at the right edge.
+            let rect = t.galley.rect.translate(t.pos.to_vec2());
             (t.galley.text() == label
                 && bounds.contains_rect(rect)
                 && shape.clip_rect.expand(1.).contains_rect(rect))
@@ -483,8 +484,7 @@ impl App {
                         self.browse(p.clone());
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let idle =
-                            self.browser_ready() && !self.queue.busy() && !self.queue.showing();
+                        let idle = self.can_update();
                         self.updates.button(ui, idle);
                         ui.separator();
                         ui.label(

@@ -304,6 +304,71 @@ fn accepts_only_published_semantic_versions() {
 }
 
 #[test]
+fn update_link_stays_visible_and_clickable_after_scale_changes() -> Result<()> {
+    use super::view::{compact_input, visible_label};
+    use egui::{Event, OutputCommand, PointerButton, pos2};
+    let ctx = egui::Context::default();
+    let temp = tempfile::tempdir()?;
+    let mut app = super::App::with_args(&ctx, std::iter::once(temp.path().to_owned()));
+    app.message = "Long archive name ".repeat(40);
+    app.destination = Some(temp.path().to_owned());
+    // No assets means a manual download link on every OS. Inspect the
+    // outgoing command without dispatching it to a browser.
+    app.updates = Updates::Available(parse_release(
+        r#"{"draft":false,"prerelease":false,"tag_name":"v14.10.200"}"#,
+    )?);
+    assert!(app.can_update());
+    for dark in [true, false] {
+        app.dark = dark;
+        super::theme::apply(&ctx, dark);
+        for (scale, x) in [
+            (1., 0.),
+            (1.25, -1536.),
+            (1.75, 1920.),
+            (2., -1920.),
+            (1.5, 2560.),
+            (1., 0.),
+        ] {
+            let mut input = compact_input(scale);
+            let rect = input.screen_rect.unwrap().translate(pos2(x, 40.).to_vec2());
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .inner_rect = Some(rect);
+            let mut render = |events| {
+                input.events = events;
+                ctx.run(input.clone(), |ctx| app.panels(ctx))
+            };
+            let _ = render(vec![]);
+            let output = render(vec![]);
+            assert_eq!(output.pixels_per_point, scale);
+            assert!(output.platform_output.commands.is_empty());
+            let pos = visible_label(&output, "Update to v14.10.200");
+            assert!(visible_label(&output, "Show files").x < pos.x);
+            for pressed in [true, false] {
+                let response = render(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]);
+                let opened = response
+                    .platform_output
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, OutputCommand::OpenUrl(url) if url.url == DOWNLOAD));
+                assert_eq!(opened, !pressed);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "live GitHub API check"]
 fn latest_public_release() -> Result<()> {
     println!("Latest stable QuarkFold release {}", check()?.version);

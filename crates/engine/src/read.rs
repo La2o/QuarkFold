@@ -58,6 +58,57 @@ pub fn extract(path: &Path, output: &Path, job: &Job) -> Result<Summary> {
     staged(output, job, |scan| scan.run(path))
 }
 
+/// Stream a single root file from an unencrypted v6 archive into a caller's
+/// writer. The caller must discard all bytes on error, including errors from
+/// the final checksum. Use a bounded writer or set a suitable job byte limit.
+pub fn extract_v6_file_to(path: &Path, output: &mut impl Write, job: &Job) -> Result<Summary> {
+    job.check()?;
+    job.begin("Extracting", Qf);
+    let mut file = File::open(path)?;
+    let meta = file.metadata()?;
+    ensure!(meta.is_file(), "Expected a regular archive");
+    let mut signature = [0; 8];
+    file.read_exact(&mut signature)?;
+    ensure!(
+        &signature == indexed::V6,
+        "Expected an unprotected v6 archive"
+    );
+    let dir = indexed::Directory::load(&mut file, job)?;
+    let [record] = dir.records.as_slice() else {
+        anyhow::bail!("Expected one entry")
+    };
+    let entry = &record.entry;
+    ensure!(
+        matches!(record.kind, indexed::Kind::File) && !entry.name.contains('/'),
+        "Expected one root file"
+    );
+    job.total.store(entry.size, Relaxed);
+    job.phase("Extracting", 1);
+    job.file_item(0, &entry.name, entry.size);
+    let mut data = qf::Decoder::open(
+        BufReader::with_capacity(256 << 10, file.take(dir.end)),
+        job.options.qfold_workers(true),
+        Some(dir.frames),
+        job.options.memory_mib,
+    )?;
+    let mut remaining = entry.size;
+    while remaining > 0 {
+        job.check()?;
+        let n = remaining.min(1 << 20);
+        data.copy_entry(n, output)?;
+        job.done.fetch_add(n, Relaxed);
+        remaining -= n;
+    }
+    ensure!(data.read(&mut [0])? == 0, "Unexpected QFold payload");
+    output.flush()?;
+    job.check()?;
+    Ok(Summary {
+        count: 1,
+        bytes: entry.size,
+        packed: meta.len(),
+    })
+}
+
 pub fn extract_selected(
     path: &Path,
     output: &Path,
@@ -514,6 +565,53 @@ impl<'a> Scan<'a> {
         );
         Ok(())
     }
+}
+
+#[test]
+fn single_file_stream_checks_shape_limits_and_final_checksum() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let archive = dir.path().join("file.qfold");
+    let src = dir.path().join("input");
+    let bytes = (0..=255).cycle().take((2 << 20) + 13).collect::<Vec<u8>>();
+    fs::write(&src, &bytes)?;
+    let job = Job::default();
+    create(&archive, std::slice::from_ref(&src), &job)?;
+    let mut restored = Vec::new();
+    let summary = extract_v6_file_to(&archive, &mut restored, &job)?;
+    assert_eq!(summary.count, 1);
+    assert_eq!(summary.bytes, bytes.len() as u64);
+    assert_eq!(job.done.load(Relaxed), summary.bytes);
+    assert!(restored == bytes);
+    restored.clear();
+    let mut limited = Job::default();
+    limited.options.max_bytes = 1024;
+    assert!(extract_v6_file_to(&archive, &mut restored, &limited).is_err());
+    assert!(restored.is_empty());
+    limited.cancel();
+    assert!(extract_v6_file_to(&archive, &mut restored, &limited).is_err());
+    assert!(extract_v6_file_to(&archive, &mut &mut [0u8; 8][..], &job).is_err());
+    let extra = dir.path().join("extra");
+    fs::write(&extra, [])?;
+    let many = dir.path().join("many.qfold");
+    create(&many, &[src, extra.clone()], &job)?;
+    assert!(extract_v6_file_to(&many, &mut restored, &job).is_err());
+    let empty = dir.path().join("empty.qfold");
+    create(&empty, std::slice::from_ref(&extra), &job)?;
+    assert_eq!(extract_v6_file_to(&empty, &mut restored, &job)?.bytes, 0);
+    let old = dir.path().join("old.qfold");
+    limited = Job::default();
+    limited.options.qfold_mode = QfoldMode::Indexed;
+    create(&old, &[extra], &limited)?;
+    assert!(extract_v6_file_to(&old, &mut restored, &job).is_err());
+    assert!(restored.is_empty());
+    let mut data = fs::read(&archive)?;
+    let footer = data.len() - 56;
+    let packed = u64::from_le_bytes(data[footer..footer + 8].try_into()?) as usize;
+    data[footer - packed - 1] ^= 1;
+    fs::write(&archive, data)?;
+    assert!(extract_v6_file_to(&archive, &mut restored, &job).is_err());
+    assert!(restored == bytes);
+    Ok(())
 }
 
 #[test]

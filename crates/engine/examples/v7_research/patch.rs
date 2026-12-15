@@ -72,7 +72,12 @@ impl Map {
     }
 }
 
-pub(super) fn restore(base: &mut File, size: u64, payload: &[u8], len: usize) -> Result<Vec<u8>> {
+pub(super) fn restore(
+    base: &mut (impl std::io::Read + std::io::Seek),
+    size: u64,
+    payload: &[u8],
+    len: usize,
+) -> Result<Vec<u8>> {
     ensure!(
         payload.len() > HEADER && payload.len() < len,
         "Invalid patch size"
