@@ -1,8 +1,8 @@
 # QuarkFold roadmap
 
-**QuarkFold 0.5.0** is the published release. Development builds keep indexed v6 Balanced as the default in the desktop app and CLI. Select v5 to share with 0.4.0 users. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+**QuarkFold 0.6.0** keeps indexed v6 Balanced as the default in the desktop app and CLI. Select v5 to share with 0.4.0 users. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
-## 0.6.0 development
+## 0.6.0
 
 Keep v6 as the default. Use the published 0.5.0 binaries for comparisons. Only count a restore after checking all paths and bytes. Report creation time, extraction time, peak memory and size together.
 
@@ -32,7 +32,10 @@ Keep v6 as the default. Use the published 0.5.0 binaries for comparisons. Only c
 - [x] Run the CLI compatibility script on Windows and Linux. Windows additionally checked the previous readers. Version 0.4.0 reads v2/v5 and rejects v6 as expected. Version 0.5.0 extracted checkpointed and edited v6 archives byte for byte.
 - [x] Preserve both [initial and isolated paired results](benchmarks/v6-development/README.md). Small creation on the held-out Python sources was essentially tied in the isolated run. All nine archive sizes matched across versions.
 
-### Before releasing 0.6.0
+### 0.6.0 release checks
+
+- [x] Add click-to-install updates for standard Windows x64 installations. Require a newer stable GitHub release, exact assets, size, SHA-256 and a pinned P-256 signature. Exercise the setup handoff and relaunch on the disposable Windows runner.
+- [x] Refill idle decoder workers for frames from 256 KiB up to 1 MiB. In two alternating Windows trials, Calgary Small extraction improved by 26–29% at 64 MiB and 7–8% at automatic settings. Automatic peak memory rose from 89 to 106 MiB. Canterbury showed no clear gain. [First trial](benchmarks/v6-followup/refill-12.csv) · [Repeat](benchmarks/v6-followup/refill-16.csv). Each trial compares the preceding development decoder (reference) with the refill change (two) on identical existing archives. Zero denotes automatic. Times include process launch and disk I/O.
 
 - [x] Interrupt a 50 GiB non-sparse synthetic backup, restart with verified frames, compare all 51 restored files byte for byte and check scratch space.
 - [x] Add automatic cleanup for creation and checkpoint writes on Windows and Linux when supported. Force-stop the writer on both operating systems and verify no abandoned stages, no partial destination, and no change to another file. Named temporary files remain the fallback.
@@ -53,6 +56,14 @@ Keep prototypes isolated from the archive writer and from private research. Chec
 - [x] [Compare CLI and desktop binaries](QFOLD-V7.md#binary-updates-across-two-builds) across Windows, Ubuntu and macOS builds. All six dictionary updates saved transfer bytes. All six standalone v6 copies saved total storage.
 - [x] [Keep two versions with a compressed base](QFOLD-V7.md#retaining-two-versions). Ten pairs saved 40.7–48.4% of storage. Restoring the newest version was slower on all eleven.
 - [x] [Review recovery and reader requirements](QFOLD-V7.md#reader-and-recovery-review). Keep v7 isolated. Standalone v6 still wins on all five package targets.
+
+- [x] [Pick the smaller verified representation](benchmarks/v7-retention/results.csv) and reject missing, incorrect and corrupt bases. Keeping two versions saved 42.1% overall on eleven pairs, including each compressed base.
+
+## Next checks
+
+- [ ] Test the first live in-app upgrade from 0.6.0 when a newer signed version is published.
+- [ ] Recheck automatic memory use and Small restore speed on more machines, including multi-display desktop transitions.
+- [ ] Reduce the extra restore time and temporary storage needed for two-version v7 backups before considering integration.
 
 ## 0.5.0 history
 

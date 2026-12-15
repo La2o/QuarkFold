@@ -5,6 +5,9 @@ SetCompressor /SOLID lzma
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "Sections.nsh"
+!include "FileFunc.nsh"
+!include "WordFunc.nsh"
+Var Updating
 !define APP "quarkfold-desktop.exe"
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuarkFold"
 !define SHELL "Software\Classes"
@@ -119,7 +122,17 @@ Section -Finish
     WriteRegDWORD HKCU "${ARP}" "ExplorerMenus" 0
   ${EndIf}
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+  StrCmp $Updating 1 0 +2
+    Exec '"$INSTDIR\${APP}"'
 SectionEnd
+
+; Probe the existing binaries without truncating them. Another window
+; or a command-line job must not leave a partially updated installation.
+!macro CheckWritable filename
+  System::Call 'kernel32::CreateFileW(w "$INSTDIR\${filename}", i 0x40000000, i 1, p 0, i 3, i 0x80, p 0) p.r2'
+  StrCmp $2 -1 update_failed
+  System::Call 'kernel32::CloseHandle(p r2)'
+!macroend
 
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -127,6 +140,34 @@ Function .onInit
     Abort
   ${EndIf}
   SetRegView 64
+  IfSilent 0 regular
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/QFUPDATE=" $1
+  IfErrors regular
+  IntOp $1 $1 + 0
+  IntCmp $1 0 update_failed update_failed
+  ReadRegStr $0 HKCU "${ARP}" "DisplayVersion"
+  StrCmp $0 "" update_failed
+  ${VersionCompare} "$0" "${VERSION}" $4
+  StrCmp $4 2 0 update_failed
+  ; The requesting app can already have exited by the time setup starts.
+  System::Call 'kernel32::OpenProcess(i 0x00100000, i 0, i r1) p.r2'
+  StrCmp $2 0 check_files
+  System::Call 'kernel32::WaitForSingleObject(p r2, i 30000) i.r3'
+  System::Call 'kernel32::CloseHandle(p r2)'
+  StrCmp $3 0 check_files update_failed
+  check_files:
+  !insertmacro CheckWritable "${APP}"
+  !insertmacro CheckWritable "quarkfold.exe"
+  StrCpy $Updating 1
+  Goto regular
+
+  update_failed:
+  SetErrorLevel 1
+  Abort
+
+  regular:
   ReadRegDWORD $0 HKCU "${ARP}" "ExplorerMenus"
   ${If} $0 == "0"
     !insertmacro UnselectSection ${Menus}

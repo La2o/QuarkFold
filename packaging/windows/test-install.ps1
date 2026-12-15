@@ -31,7 +31,21 @@ Copy-Item -LiteralPath "$dir\quarkfold.exe" -Destination $baseline
 if ((Get-FileHash $baseline).Hash -ne '2aa46d12d552f7864b4128379652973873efc546cc666a2197193b3727862dd6') {
     throw 'Incorrect baseline CLI'
 }
-Invoke-SetupCheck $installer.FullName
+# Simulate the requesting process and require the actual relaunch. Waiting on
+# the whole process tree here would also wait for the reopened desktop.
+$parent = Start-Process -FilePath "$PSHOME\pwsh.exe" -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 4' -WindowStyle Hidden -PassThru
+$setup = Start-Process -FilePath $installer.FullName -ArgumentList '/S',"/QFUPDATE=$($parent.Id)" -WindowStyle Hidden -PassThru
+if (-not $setup.WaitForExit(60000) -or $setup.ExitCode -ne 0 -or -not $parent.HasExited) {
+    throw 'Update failed or did not wait for the requesting app'
+}
+$desktop = $null
+for ($i = 0; $i -lt 100 -and -not $desktop; $i++) {
+    $desktop = Get-Process -Name 'quarkfold-desktop' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$dir\quarkfold-desktop.exe" }
+    Start-Sleep -Milliseconds 100
+}
+if (-not $desktop) { throw 'Update did not reopen the desktop' }
+if (-not $desktop.HasExited) { $desktop.Kill() }
+if (-not $desktop.WaitForExit(10000)) { throw 'Desktop did not close' }
 $version = (Get-ItemPropertyValue -LiteralPath $arp -Name DisplayVersion)
 if ($version -ne $installer.VersionInfo.ProductVersion -or $version -eq '0.5.0') {
     throw "Unexpected version after upgrade $version"

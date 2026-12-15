@@ -48,7 +48,7 @@ Every package includes the [CLI](#command-line). No external archiver is require
 [SHA-256 checksums](https://github.com/La2o/QuarkFold/releases/latest/download/SHA256SUMS.txt) · [Third-party notices](https://github.com/La2o/QuarkFold/releases/latest/download/THIRD-PARTY-NOTICES.txt) · [All releases](https://github.com/La2o/QuarkFold/releases)
 
 > [!IMPORTANT]
-> **QuarkFold 0.5.0** defaults to **QFold v6 Balanced** for new `.qfold` files and comparisons. QuarkFold 0.5.0 writes v5 and cannot open v6. To share with older readers, choose **v5** in Add or use `quarkfold create shared.qfold projects --v5`. Existing archives stay unchanged.
+> **QuarkFold 0.6.0** defaults to **QFold v6 Balanced** for new `.qfold` files and comparisons. QuarkFold 0.4.0 writes v5 and cannot open v6. To share with older readers, choose **v5** in Add or use `quarkfold create shared.qfold projects --v5`. Existing archives stay unchanged.
 
 > [!NOTE]
 > **New in 0.4.0** - Track time remaining and compression ratio, choose [Max CPU](#desktop-changes-in-040), and try [format-specific presets](#recommended-creation-settings). QFold v5 adds [adaptive and thorough matching](#qfold-v5-options).
@@ -61,9 +61,9 @@ Every package includes the [CLI](#command-line). No external archiver is require
 >
 > **New in 0.2.0** · [Indexed QFold v5](#indexed-qfold-v5), [recovery records](#recovery-records), [solid 7Z](#solid-7z), [Split / Join](#split-and-join-files), ten-format comparisons, [password protection](#password-protection), [matching sections](#find-matching-sections) and a quiet [update check](#check-for-updates).
 
-## 0.6.0 development
+## New in 0.6.0
 
-These features are available in builds from this checkout. The downloads above are for 0.5.0.
+- **In-app updates** · Click the green [update notice](#check-for-updates) in an installed Windows x64 copy to download, verify and install the next release.
 
 - **Background and queue** · Send a creation job to the background, then use **Add** to queue more archives. Jobs run one at a time. Pause takes effect at a processing boundary. Keep the app open to resume a paused job. The queue lasts for the current session. Protected jobs request a password when they start.
 - **Restart interrupted creation** · For unprotected v6 archives, choose **Keep checkpoints…** and a private folder outside the inputs. Repeat creation with the same folder and settings after interruption. QuarkFold rereads the sources and checks every reused frame against their current bytes. The desktop app creates a `QuarkFold-checkpoints` subfolder. The CLI uses the directory given to `--resume` directly. **Checkpoints contain unencrypted data and remain on disk after success.** Delete the dedicated checkpoint folder when finished. Windows and Linux can automatically reclaim interrupted writes on supported filesystems. A forced exit may leave temporary files on other systems or when named staging is required.
@@ -162,7 +162,11 @@ Run setup again to change the menu option. To uninstall, use **Settings → Apps
 
 ### Check for updates
 
-The desktop app checks GitHub once at startup. When a newer stable release exists, **Update to v…** appears in the status bar. The link opens the release page. Downloads and installation are manual. Click **Check for updates** to check again.
+QuarkFold checks GitHub once at startup without a popup. **Check for updates** in the bottom-right corner repeats the check. When a newer stable release exists, the button changes to **Update to v…**. Downloads start only when you click.
+
+On Windows x64, run Setup once to upgrade from 0.5.0 or earlier. From 0.6.0 onward, the standard per-user installation downloads the next installer directly from GitHub and verifies its size, SHA-256 and [QuarkFold signature](packaging/windows/UPDATES.md). You can cancel the download. Setup waits for this window's jobs and dialogs to finish, updates the existing installation, preserves the classic menu preference and reopens the app. Close other QuarkFold windows and CLI jobs first.
+
+Portable copies, Linux, macOS, the Windows 11 menu preview and releases without the required update metadata use the GitHub release page for manual updates.
 
 The request includes the app version. Filenames and archive contents stay on your device. The CLI works offline.
 
@@ -209,7 +213,7 @@ Select a supported format, check **Protect with password**, choose a destination
 | `.7z` | AES-256 for contents and the archive header | No |
 | `.qfold` | [Binary age encryption](https://age-encryption.org/v1) with scrypt around the entire QFold stream | No |
 
-Encrypted v6 requires the **0.5.0** reader. Encrypted v5 requires **0.2.1 or later**. You can browse and extract selected files after entering the password. The app prompts again for each operation. For a recipient using 0.2.0, choose **Legacy** or use `--legacy` to create an encrypted v2 archive.
+Encrypted v6 requires **0.5.0 or later**. Encrypted v5 requires **0.2.1 or later**. You can browse and extract selected files after entering the password. The app prompts again for each operation. For a recipient using 0.2.0, choose **Legacy** or use `--legacy` to create an encrypted v2 archive.
 
 ```sh
 quarkfold create private.qfold documents --password
@@ -224,7 +228,7 @@ quarkfold extract private.7z restored-private --password
 
 ## Formats
 
-QuarkFold 0.5.0 writes 13 formats. CAB files, software packages and comic archives can be opened, tested and extracted.
+QuarkFold 0.6.0 writes 13 formats. CAB files, software packages and comic archives can be opened, tested and extracted.
 
 | Extension | Method | Operations |
 |---|---|---|
@@ -262,7 +266,7 @@ On one [8 MiB Sentinel-2B crop](zarr/SENTINEL.md) used in development, QFold Fas
 
 [Why QFold v5 can recover the original bytes](QFOLD-PROOF.md) explains the matching assumption, proves the block transforms are reversible and derives the exact archive size formula.
 
-QuarkFold 0.5.0 defaults to [QFold v6 Balanced](QFOLD-V6.md). Keep a separate backup of important files. Choose **Add → .qfold** to use QFold. It compresses independent blocks in parallel. It can predict numbers in logs and CSV files, separate correlated binary fields before Zstandard compression or store bytes unchanged. Each block keeps the smallest representation tried.
+QuarkFold 0.6.0 defaults to [QFold v6 Balanced](QFOLD-V6.md). Keep a separate backup of important files. Choose **Add → .qfold** to use QFold. It compresses independent blocks in parallel. It can predict numbers in logs and CSV files, separate correlated binary fields before Zstandard compression or store bytes unchanged. Each block keeps the smallest representation tried.
 
 | Archive version | When QuarkFold uses it | Reader |
 |---|---|---|
@@ -461,7 +465,7 @@ Development installers are unsigned by default. For a signed Windows build, pass
 ./packaging/windows/build.ps1 -SigningThumbprint $thumbprint
 ```
 
-This option uses [Windows SDK SignTool](https://learn.microsoft.com/en-us/windows/desktop/seccrypto/signtool) with SHA-256 and a timestamp service. It signs and checks both executables, the Explorer DLL and the final setup EXE. A signing or verification error stops the build. The separate Explorer preview MSIX retains its existing identity and packaging path. The update checker opens the GitHub release page and never installs downloaded code.
+This option uses [Windows SDK SignTool](https://learn.microsoft.com/en-us/windows/desktop/seccrypto/signtool) with SHA-256 and a timestamp service. It signs and checks both executables, the Explorer DLL and the final setup EXE. A signing or verification error stops the build. The separate Explorer preview MSIX retains its existing identity and packaging path. The [Windows updater](packaging/windows/UPDATES.md) uses its own detached release signature.
 
 <details>
 <summary>Workspace, performance notes and test commands</summary>

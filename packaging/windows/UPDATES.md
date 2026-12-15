@@ -1,0 +1,23 @@
+# Windows in-app releases
+
+The desktop checks the latest stable release on GitHub without opening a dialog. Only a user click in the standard Windows x64 installation authorizes setup. The app verifies the signed version and checksum, downloads the installer, checks its size and digest, then checks the saved file again before starting setup. Setup waits for the requesting process to exit and checks both binaries before replacing them. A normal silent install without the update flag does not reopen the app.
+
+## Publishing
+
+1. Build the final x64 installer from the release commit. Apply any Windows Authenticode signature before continuing. Use the exact asset name `QuarkFold-Windows-x64-Setup.exe`.
+2. Under the existing signing profile, run the following in PowerShell 7 with the release version and final path.
+
+   ```powershell
+   ./packaging/windows/sign-update.ps1 -Installer ./QuarkFold-Windows-x64-Setup.exe -Version 0.6.0
+   $env:QF_TEST_INSTALLER = (Resolve-Path ./QuarkFold-Windows-x64-Setup.exe).Path
+   cargo test --locked --release -p quarkfold-desktop verify_local_release -- --ignored
+   ```
+
+3. Include the installer and its adjacent `.exe.sig` file in the checksum manifest and GitHub release. Use the matching stable tag, such as `v0.6.0`. Publish after checking all assets. A missing signature or GitHub SHA-256 digest leaves the manual release link available. A failed signature or checksum stops installation.
+4. Test the public download using `cargo test --locked --release -p quarkfold-desktop verify_published_download -- --ignored`. This checks the current version without installing it.
+
+## Key continuity
+
+The private key is protected by Windows DPAPI for the signing account under `%LOCALAPPDATA%\QuarkFold\Signing`. Keep that Windows profile and its recovery material backed up securely. Never publish the private key or include it in artifacts. The public point in `updates-p256.hex` is compiled into the application. The initialization switch is for initial provisioning only and refuses to overwrite existing material. Key rotation needs a transition release signed by the old key. Losing the key requires a manual upgrade.
+
+The 64-byte signature uses ECDSA P-256 with SHA-256 and fixed-width big-endian r and s. The ASCII message is `QuarkFold Windows x64 v{version}\n{lowercase_sha256}\n`, with LF for each newline. This application signature does not establish Windows publisher identity. The separate Explorer MSIX preview continues to need its own installation.
