@@ -25,7 +25,7 @@ pub use read::{extract_selected, extract_v6_file_to};
 mod read;
 pub mod recovery;
 pub mod volumes;
-pub use pack::{Edits, Recommendation, create, edit, recommend};
+pub use pack::{Edits, Preview, Recommendation, create, edit, preview, recommend};
 pub use read::{extract, list, list_with_index, test};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

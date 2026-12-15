@@ -33,7 +33,7 @@ pub fn recommend(inputs: &[PathBuf], job: &Job) -> Result<Recommendation> {
         });
     }
     job.phase("Sampling files", sources.len());
-    let sample = sample(&sources, index.bytes, job)?;
+    let sample = sample(&sources, index.bytes, WINDOW, job)?;
     job.phase("Comparing compression methods", 0);
     choose(&sample, job)
 }
@@ -41,9 +41,9 @@ pub fn recommend(inputs: &[PathBuf], job: &Job) -> Result<Recommendation> {
 // Split the concatenated file contents into equal byte ranges. Read at most
 // one window per range, clipped to both the file and range. A large file
 // contributes proportionally more data than small neighbors.
-fn sample(sources: &[Source], total: u64, job: &Job) -> Result<Vec<u8>> {
-    let mut data = Vec::with_capacity((WINDOW * WINDOWS) as usize);
-    if total <= WINDOW * WINDOWS && sources.len() <= WINDOWS as usize {
+pub(super) fn sample(sources: &[Source], total: u64, window: u64, job: &Job) -> Result<Vec<u8>> {
+    let mut data = Vec::with_capacity(total.min(window * WINDOWS) as usize);
+    if total <= window * WINDOWS && sources.len() <= WINDOWS as usize {
         for (i, s) in sources.iter().enumerate().filter(|(_, s)| s.entry.size > 0) {
             job.item(i, &s.entry.name);
             job.check()?;
@@ -73,7 +73,7 @@ fn sample(sources: &[Source], total: u64, job: &Job) -> Result<Vec<u8>> {
             job.check()?;
             let left = region.max(cursor);
             let right = next.min(end);
-            let len = (right - left).min(WINDOW);
+            let len = (right - left).min(window);
             let offset = left + (right - left - len) / 2 - cursor;
             if file.is_none() {
                 file = Some(File::open(&source.path)?);

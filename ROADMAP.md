@@ -6,6 +6,15 @@
 
 The published 0.6.0 binaries are the baseline. Keep v6 Balanced as the default. Measure existing archives separately from new ones, verify every restore and record size, elapsed time and peak working set. Compare v7 recovery with the previous lab on identical retained pairs.
 
+### Desktop workflow
+
+- [x] Show a success dialog for a manual archive test. Cancelled and failed tests keep their existing status or error instead.
+- [x] Preview time and possible space savings before creation. Sample at most 2 MiB using the selected codec. No temporary archive, password request or checkpoint writes.
+- [x] Show speed, phase ETA, elapsed time and progress in Jobs. Add a hold for subsequent work and single-attempt retry with original settings and fresh credentials.
+- [x] Offer QuarkFold in Windows Open with. Verified the shell recommendation for 39 suffixes, including 10 used by compound TAR names. Isolated register and unregister tests preserved other handlers and file defaults.
+
+Windows passed 197 workspace tests, including 53 desktop tests. Exercised the dashboard at 830 × 480 in both themes, retry with missing and occupied paths, a fresh password prompt and the success dialog with valid, cancelled and damaged archives. All 13 writable formats passed the in-memory sample test.
+
 ### Full extraction, single streams and memory
 
 [Reader code](https://github.com/La2o/QuarkFold/commit/c90e5ea83e001f0f70c57c9744cf377195396aa9) · [Benchmarks](benchmarks/full-070/README.md) · [Workflow](https://github.com/La2o/QuarkFold/actions/runs/49610900665)

@@ -127,6 +127,7 @@ struct App {
     recent: Vec<PathBuf>,
     message: String,
     error: Option<String>,
+    passed: Option<(PathBuf, quarkfold_engine::Summary, String)>,
     running: Option<Running>,
     queue: view::Queue,
     pending: Vec<PathBuf>,
@@ -141,6 +142,7 @@ struct App {
     checkpoint: Option<PathBuf>,
     password_prompt: Option<view::PasswordPrompt>,
     recommendation: Option<Recommendation>,
+    preview: Option<quarkfold_engine::Preview>,
     preset: Preset,
     benchmark_preset: Preset,
     max_cpu: bool,
@@ -197,6 +199,7 @@ impl App {
             recent: vec![],
             message: "Ready".into(),
             error: None,
+            passed: None,
             running: None,
             queue: Default::default(),
             pending: vec![],
@@ -211,6 +214,7 @@ impl App {
             checkpoint: None,
             password_prompt: None,
             recommendation: None,
+            preview: None,
             preset: Format::Qf.default_preset(),
             benchmark_preset: Preset::Balanced,
             max_cpu: false,
@@ -277,7 +281,12 @@ impl App {
     fn job_for(&self, task: &Task) -> Job {
         let mut job = Job::default();
         job.track_items();
-        if self.max_cpu && matches!(task, Task::Create(..) | Task::Edit(..) | Task::Bench(_)) {
+        if self.max_cpu
+            && matches!(
+                task,
+                Task::Create(..) | Task::Preview(..) | Task::Edit(..) | Task::Bench(_)
+            )
+        {
             job.options.threads = self.available_threads;
         }
         job.options.preset = if matches!(task, Task::Bench(_)) {
@@ -290,8 +299,9 @@ impl App {
             self.preset
         };
         job.options.extended_benchmark = self.extended && matches!(task, Task::Bench(_));
-        let creating_qfold = self.format == Some(Format::Qf)
-            && matches!(task, Task::Create(_, path) if Format::detect(path).ok() == Some(Format::Qf));
+        let creating_qfold = matches!(task, Task::Preview(_, Format::Qf))
+            || (self.format == Some(Format::Qf)
+                && matches!(task, Task::Create(_, path) if Format::detect(path).ok() == Some(Format::Qf)));
         job.options.qfold_mode = if creating_qfold {
             self.qfold_mode
         } else if matches!(task, Task::Bench(_)) {
@@ -312,6 +322,11 @@ impl App {
             return;
         }
         let mut job = self.job_for(&task);
+        if matches!(task, Task::Preview(..)) {
+            self.preview = None;
+            self.running = Some(Running::start(ctx, task, job));
+            return;
+        }
         self.destination = None;
         if self.protect
             && !matches!(&task, Task::Create(_, path)
@@ -361,7 +376,12 @@ impl App {
         let duration = format!("{:.2} s", r.elapsed().as_secs_f32());
         let protected = r.job.has_password();
         let cancelled = r.job.cancelled.load(std::sync::atomic::Ordering::Relaxed);
-        self.running = None;
+        let finished = self.running.take().unwrap();
+        if finished.creating
+            && let Err(e) = &result
+        {
+            self.queue.record_attempt(finished, format!("{e:#}"));
+        }
         match result {
             Ok(Done::PasswordNeeded(task, retry)) => {
                 if cancelled {
@@ -371,6 +391,7 @@ impl App {
                     self.password_prompt = Some(view::PasswordPrompt::new(task, job, retry));
                 }
             }
+            Ok(Done::Previewed(result)) => self.preview = (!cancelled).then_some(result),
             Ok(Done::Analyzed(choice)) => self.recommendation = Some(choice),
             // A user-requested cancellation is a normal result. Preserve
             // unrelated errors if a write failure raced the Cancel click.
@@ -434,8 +455,10 @@ impl App {
                     filename(&path)
                 );
             }
-            Ok(Done::Tested(s)) => {
-                self.message = format!("Test passed   ·   {} entries   ·   {duration}", s.count)
+            Ok(Done::Tested(_, _)) if cancelled => self.message = "Cancelled".into(),
+            Ok(Done::Tested(path, s)) => {
+                self.message = format!("Test passed   ·   {} entries   ·   {duration}", s.count);
+                self.passed = Some((path, s, duration));
             }
             Ok(Done::Bench(results, winner)) => {
                 self.winner = Some(winner);
@@ -534,6 +557,7 @@ impl App {
             && self.benchmark_inputs.is_empty()
             && !self.parts_dialog
             && !self.about
+            && self.passed.is_none()
             && self.error.is_none()
             && self.results.is_empty()
     }

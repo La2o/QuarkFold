@@ -15,7 +15,15 @@ enum Outcome {
     Cancelled,
     Failed,
 }
+// Do not retain a finished Job. It may still hold a password and stale counters.
+struct Retry {
+    inputs: Vec<PathBuf>,
+    options: quarkfold_engine::Options,
+    checkpoint: Option<PathBuf>,
+    protected: bool,
+}
 struct Record {
+    retry: Option<Retry>,
     path: PathBuf,
     outcome: Outcome,
     detail: String,
@@ -45,6 +53,7 @@ pub(crate) struct Queue {
     page: Page,
     pub(super) prompting: bool,
     close: Close,
+    hold: bool,
 }
 
 impl Queue {
@@ -99,8 +108,55 @@ impl Queue {
             path,
             outcome,
             detail,
+            retry: None,
         });
         self.history.truncate(50);
+    }
+
+    pub(crate) fn record_attempt(&mut self, r: Running, reason: String) {
+        let path = r.archive.expect("creation has a destination");
+        let cancelled = r.job.cancelled.load(Relaxed);
+        let (outcome, detail) = if cancelled {
+            (Outcome::Cancelled, "Creation cancelled".to_string())
+        } else {
+            (Outcome::Failed, reason)
+        };
+        self.record(path, outcome, detail);
+        self.history[0].retry = Some(Retry {
+            inputs: r.creation_inputs,
+            options: r.job.options,
+            checkpoint: r.job.checkpoint_path().map(Path::to_owned),
+            protected: r.job.has_password(),
+        });
+    }
+
+    fn retry(&mut self, index: usize) -> anyhow::Result<()> {
+        let record = &self.history[index];
+        let retry = record
+            .retry
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Already retried"))?;
+        let path = record.path.clone();
+        anyhow::ensure!(!self.reserved(&path), "Already creating {}", path.display());
+        anyhow::ensure!(
+            !path.try_exists()?,
+            "{} already exists. Move it or use Add to choose a new name.",
+            path.display()
+        );
+        let mut job = Job::default();
+        job.track_items();
+        job.options = retry.options;
+        if let Some(cache) = &retry.checkpoint {
+            job.use_checkpoints(cache)?;
+        }
+        let retry = self.history[index].retry.take().unwrap();
+        self.waiting.push_back(Waiting {
+            inputs: retry.inputs,
+            path,
+            job,
+            protected: retry.protected,
+        });
+        Ok(())
     }
 
     fn cancel_waiting(&mut self, index: usize) {
@@ -132,12 +188,11 @@ impl Queue {
         };
         let r = self.active.take()?;
         let elapsed = r.elapsed().as_secs_f32();
-        let path = r.archive.expect("creation has a destination");
         if self.page == Page::Details {
             self.page = Page::Jobs;
         }
-        let (outcome, detail) = match result {
-            Ok(Done::Created(_, s)) => {
+        let reason = match result {
+            Ok(Done::Created(path, s)) => {
                 let stats = format!(
                     "{} to {}   ·   Ratio {}   ·   {:.2} s",
                     size(s.bytes),
@@ -148,13 +203,10 @@ impl Queue {
                 self.record(path.clone(), Outcome::Created, stats);
                 return Some(path);
             }
-            Err(_) if r.job.cancelled.load(Relaxed) => {
-                (Outcome::Cancelled, "Creation cancelled".into())
-            }
-            Err(e) => (Outcome::Failed, format!("{e:#}")),
-            _ => (Outcome::Failed, "Unexpected archive result".into()),
+            Err(e) => format!("{e:#}"),
+            _ => "Unexpected archive result".into(),
         };
-        self.record(path, outcome, detail);
+        self.record_attempt(r, reason);
         None
     }
 
@@ -187,6 +239,12 @@ impl Queue {
                         };
                         let total = r.job.total.load(Relaxed);
                         let done = r.job.done.load(Relaxed);
+                        // Sample even while the dashboard is closed, so opening it
+                        // mid-job doesn't restart the estimate.
+                        let p = r.job.progress().unwrap_or_default();
+                        let (processed, length) = p.stream.unwrap_or((done, total));
+                        r.estimate
+                            .observe(p.phase, p.format, length, processed, r.elapsed());
                         let phase = if cancelling {
                             "Cancelling…"
                         } else if paused {
@@ -222,6 +280,12 @@ impl Queue {
                             }
                             pause_button(ui, r);
                         });
+                    } else if self.hold && waiting != 0 {
+                        ui.colored_label(c.amber, "Queue paused");
+                        if self.page == Page::Hidden && ui.button("Resume queue").clicked() {
+                            self.hold = false;
+                            ctx.request_repaint();
+                        }
                     } else if self.prompting || waiting != 0 {
                         ui.colored_label(c.amber, "Waiting to start");
                     } else if let Some(last) = self.history.front() {
@@ -236,6 +300,109 @@ impl Queue {
                 });
             });
     }
+}
+
+fn dashboard(ui: &mut Ui, r: &mut Running, c: Palette) -> bool {
+    let p = r.job.progress().unwrap_or_default();
+    let (done, total) = p
+        .stream
+        .unwrap_or_else(|| (r.job.done.load(Relaxed), r.job.total.load(Relaxed)));
+    let paused = r.job.is_paused();
+    let cancelling = r.job.cancelled.load(Relaxed);
+    let color = if paused || cancelling {
+        c.amber
+    } else {
+        c.blue
+    };
+    let fraction = if total == 0 {
+        0.
+    } else {
+        (done as f64 / total as f64).min(1.)
+    };
+    let elapsed = r.elapsed();
+    let estimate = r.estimate.observe(p.phase, p.format, total, done, elapsed);
+    let (speed, left) = match estimate {
+        _ if paused || cancelling || total == 0 => ("—".into(), "—".into()),
+        _ if done >= total => ("—".into(), "Finishing…".into()),
+        Some((rate, seconds)) => (
+            format!("{}/s", size(rate)),
+            format!("≈ {}", crate::estimate::remaining(seconds)),
+        ),
+        None => ("—".into(), "Estimating…".into()),
+    };
+    let mut details = false;
+    Frame::new()
+        .inner_margin(12)
+        .fill(c.paper)
+        .corner_radius(9.)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let state = if cancelling {
+                    "Cancelling…"
+                } else if paused {
+                    "Paused"
+                } else if p.phase.is_empty() {
+                    "Starting…"
+                } else {
+                    p.phase
+                };
+                ui.colored_label(color, state);
+                if let Some(path) = &r.archive {
+                    ui.add(Label::new(RichText::new(filename(path)).strong()).truncate())
+                        .on_hover_text(path.display().to_string());
+                }
+            });
+            ui.add(
+                ProgressBar::new(fraction as f32)
+                    .desired_height(7.)
+                    .fill(color),
+            );
+            ui.columns(4, |cols| {
+                let percent = if total == 0 {
+                    "—".to_string()
+                } else {
+                    format!("{}%", (fraction * 100.).floor() as u32)
+                };
+                for (col, (title, value, ink)) in cols.iter_mut().zip([
+                    ("Processed", percent, c.ink),
+                    ("Speed", speed, c.ink),
+                    ("Phase ETA", left, color),
+                    (
+                        "Elapsed",
+                        crate::estimate::remaining(elapsed.as_secs()),
+                        c.ink,
+                    ),
+                ]) {
+                    col.label(RichText::new(title).size(12.).color(c.muted));
+                    col.add(
+                        Label::new(RichText::new(&value).size(15.).strong().color(ink)).truncate(),
+                    )
+                    .on_hover_text(value);
+                }
+            });
+            ui.add_space(4.);
+            ui.horizontal(|ui| {
+                pause_button(ui, r);
+                if ui.add_enabled(!cancelling, Button::new("Cancel")).clicked() {
+                    r.job.cancel();
+                }
+                details = ui.button("Details").clicked();
+                let info = if total == 0 {
+                    size(done)
+                } else {
+                    format!("{} of {}", size(done), size(total))
+                };
+                let info = if let Some((_, name)) = p.active.first() {
+                    format!("{info}   ·   {name}")
+                } else {
+                    info
+                };
+                ui.add(Label::new(RichText::new(&info).size(13.).color(c.muted)).truncate())
+                    .on_hover_text(info);
+            });
+        });
+    details
 }
 
 pub(super) fn pause_button(ui: &mut Ui, r: &mut Running) {
@@ -351,7 +518,11 @@ impl App {
         if let Some(path) = self.queue.finish(ctx) {
             self.remember(&path);
         }
+        if self.queue.waiting.is_empty() {
+            self.queue.hold = false;
+        }
         if self.queue.active.is_some()
+            || self.queue.hold
             || self.queue.prompting
             || self.queue.waiting.is_empty()
             || self.queue.close != Close::Open
@@ -386,50 +557,37 @@ impl App {
             return;
         }
         let mut reveal = None;
+        let mut retry = None;
         let response = dialog(ctx, "background-jobs", c).show(ctx, |ui| {
-            ui.set_width(548.);
-            dialog_title(ui, Icon::Box, "Archive jobs", c);
-            let hint =
-                "Use Add to queue another archive. Waiting jobs read their files when they start.";
-            ui.label(RichText::new(hint).size(13.).color(c.muted));
-            ui.add_space(8.);
-            if let Some(r) = &mut q.active {
-                Frame::new()
-                    .inner_margin(10)
-                    .fill(c.paper)
-                    .corner_radius(8.)
-                    .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        if let Some(path) = &r.archive {
-                            selection(ui, std::slice::from_ref(path), c);
+            ui.set_width(572.);
+            ui.horizontal(|ui| {
+                dialog_title(ui, Icon::Box, "Archive queue", c);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !q.waiting.is_empty() {
+                        let label = if q.hold { "Resume queue" } else { "Hold next jobs" };
+                        if ui.button(label).on_hover_text("Let the current archive finish and hold subsequent jobs.").clicked() {
+                            q.hold = !q.hold;
+                            ctx.request_repaint();
                         }
-                        ui.horizontal(|ui| {
-                            let cancelling = r.job.cancelled.load(Relaxed);
-                            let label = if cancelling {
-                                "Cancelling…"
-                            } else if r.job.is_paused() {
-                                "Paused"
-                            } else {
-                                "Creating archive"
-                            };
-                            ui.colored_label(c.blue, label);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.add_enabled(!cancelling, Button::new("Cancel")).clicked() {
-                                    r.job.cancel();
-                                }
-                                pause_button(ui, r);
-                                if ui.button("Details").clicked() {
-                                    q.page = Page::Details;
-                                }
-                            });
-                        });
-                    });
+                    }
+                    ui.colored_label(if q.hold { c.amber } else { c.muted },
+                        format!("{} {}", q.waiting.len(), if q.hold { "on hold" } else { "waiting" }));
+                });
+            });
+            if let Some(r) = &mut q.active {
+                if dashboard(ui, r, c) {
+                    q.page = Page::Details;
+                }
+            } else if q.hold {
+                ui.colored_label(c.amber, "Queue paused. Resume to start the next archive.");
+            } else {
+                ui.colored_label(c.muted, "Use Add to start another archive. History lasts until you close QuarkFold.");
             }
             let mut remove = None;
             ScrollArea::vertical()
                 .id_salt("jobs-list")
                 .auto_shrink([false, true])
-                .max_height((ctx.content_rect().height() - 260.).max(90.))
+                .max_height((ctx.content_rect().height() - if q.active.is_some() { 345. } else { 205. }).max(76.))
                 .show(ui, |ui| {
                     if !q.waiting.is_empty() {
                         section(ui, "WAITING");
@@ -450,7 +608,7 @@ impl App {
                     if !q.history.is_empty() {
                         section(ui, "RECENT JOBS");
                     }
-                    for record in &q.history {
+                    for (i, record) in q.history.iter().enumerate() {
                         ui.horizontal(|ui| {
                             let (label, color) = record.outcome.label(c);
                             ui.colored_label(color, label);
@@ -458,6 +616,11 @@ impl App {
                                 && ui.small_button("Show file").clicked()
                             {
                                 reveal = Some(record.path.clone());
+                            }
+                            if record.retry.is_some() && ui.small_button("Retry")
+                                .on_hover_text("Queue a new attempt with the same settings and current source files. Protected jobs ask for a password again.")
+                                .clicked() {
+                                retry = Some(i);
                             }
                             ui.add(Label::new(filename(&record.path)).truncate())
                                 .on_hover_text(record.path.display().to_string());
@@ -489,6 +652,12 @@ impl App {
                 }
             });
         });
+        if let Some(index) = retry {
+            if let Err(e) = q.retry(index) {
+                self.error = Some(format!("{e:#}"));
+            }
+            ctx.request_repaint();
+        }
         if response.should_close() || reveal.is_some() {
             q.page = Page::Hidden;
         }
@@ -671,6 +840,11 @@ mod tests {
                     let _ = render();
                     let output = render();
                     assert_eq!(output.pixels_per_point, scale);
+                    if app.queue.page == Page::Jobs {
+                        for label in ["Speed", "Phase ETA", "Elapsed", "Hold next jobs"] {
+                            visible_label(&output, label);
+                        }
+                    }
                     for label in labels {
                         visible_label(&output, label);
                     }

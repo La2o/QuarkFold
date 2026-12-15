@@ -758,6 +758,38 @@ impl App {
             if response.should_close() {
                 self.error = None;
             }
+        } else if let Some((path, summary, elapsed)) = &self.passed {
+            let response = dialog(ctx, "test-passed", c).show(ctx, |ui| {
+                ui.set_width(388.);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.), Sense::hover());
+                    draw(ui.painter(), rect.center(), Icon::Test, 28., c.green);
+                    ui.label(RichText::new("Archive test passed").size(20.).strong());
+                });
+                ui.add_space(8.);
+                ui.add(Label::new(RichText::new(filename(path)).strong()).truncate())
+                    .on_hover_text(path.display().to_string());
+                let noun = if summary.count == 1 {
+                    "entry"
+                } else {
+                    "entries"
+                };
+                ui.colored_label(
+                    c.muted,
+                    format!(
+                        "{} {noun}   ·   {} checked in {elapsed}",
+                        summary.count,
+                        size(summary.bytes)
+                    ),
+                );
+                let mut close = false;
+                action_row(ui, |ui| close = primary(ui, "OK"));
+                close
+            });
+            if response.inner || response.should_close() || ctx.input(|i| i.key_pressed(Key::Enter))
+            {
+                self.passed = None;
+            }
         } else if self.editor.is_some() {
             self.edit_dialog(ctx, c);
         } else if self.queue.showing() {
@@ -822,9 +854,12 @@ impl App {
                 ui.set_width(492.);
                 dialog_title(ui, Icon::Add, "Create archive", c);
                 selection(ui, &self.pending, c);
+                let settings = |app: &Self| (app.format, app.preset, app.qfold_mode, app.memory_mib,
+                    app.deduplicate, app.deep_deduplicate, app.thorough, app.protect, app.max_cpu);
+                let before = settings(self);
                 ScrollArea::vertical()
                     .id_salt("create-options")
-                    .max_height((ctx.content_rect().height() - 196.).max(110.))
+                    .max_height((ctx.content_rect().height() - if self.preview.is_some() { 273. } else { 196. }).max(100.))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         if self.queue.busy() {
@@ -838,6 +873,12 @@ impl App {
                         self.cpu_option(ui, self.format.or(self.recommendation.map(|r| r.format)), c);
                         self.checkpoint_option(ui, c);
                     });
+                if settings(self) != before {
+                    self.preview = None;
+                }
+                if let Some(preview) = self.preview {
+                    dialogs::preview_card(ui, preview, c);
+                }
                 action_row(ui, |ui| {
                     let allowed = !self.protect || self.format.is_some_and(Format::supports_password);
                     if let Some(format) = self.format.or(self.recommendation.map(|r| r.format)) {
@@ -861,6 +902,11 @@ impl App {
                                 self.start(ctx, Task::Create(files, out));
                             }
                         }
+                        if ui.add_enabled(allowed, Button::new("Estimate"))
+                            .on_hover_text("Sample up to 2 MiB in memory to estimate size and time without creating an archive.")
+                            .clicked() {
+                            self.start(ctx, Task::Preview(self.pending.clone(), format));
+                        }
                     } else if ui.add_enabled_ui(allowed, |ui| primary(ui, "Analyze files")).inner {
                         self.start(ctx, Task::Analyze(self.pending.clone()));
                     }
@@ -881,6 +927,7 @@ impl App {
                 self.pending.clear();
             }
             if self.pending.is_empty() {
+                self.preview = None;
                 self.qfold_mode = QfoldMode::V6;
                 self.deduplicate = false;
                 self.deep_deduplicate = false;
@@ -1029,7 +1076,12 @@ fn creation_actions_fit_the_minimum_window_in_both_themes() {
         let _ = render();
         let _ = render();
         let output = render();
-        for label in ["Compare formats", "Choose destination…", "Cancel"] {
+        for label in [
+            "Compare formats",
+            "Choose destination…",
+            "Estimate",
+            "Cancel",
+        ] {
             assert!(
                 output.shapes.iter().any(|s| matches!(&s.shape,
                     Shape::Text(t) if t.galley.text() == label
