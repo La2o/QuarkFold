@@ -5,6 +5,7 @@ from io import StringIO
 import hybrid_formats
 import hybrid_report
 import v6_report
+import roadmap_report
 from pathlib import Path
 import shutil
 import tempfile
@@ -19,6 +20,11 @@ from archive_trials import identity, verify
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_roadmap_tables(self):
+        folder = Path(__file__).resolve().parents[1] / "benchmarks/v6-roadmap"
+        self.assertEqual("\n".join(roadmap_report.report(folder)).strip(),
+                         (folder / "TABLES.md").read_text(encoding="utf-8").strip())
+
     def test_compare_exact_file_set_and_contents(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
