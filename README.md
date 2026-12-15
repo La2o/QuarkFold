@@ -66,7 +66,7 @@ Every package includes the [CLI](#command-line). No external archiver is require
 These features are available in builds from this checkout. The downloads above are for 0.5.0.
 
 - **Background and queue** · Send a creation job to the background, then use **Add** to queue more archives. Jobs run one at a time. Pause takes effect at a processing boundary. Keep the app open to resume a paused job. The queue lasts for the current session. Protected jobs request a password when they start.
-- **Restart interrupted creation** · For unprotected v6 archives, choose **Keep checkpoints…** and a private folder outside the inputs. Repeat creation with the same folder and settings after interruption. QuarkFold rereads the sources and checks every reused frame against their current bytes. The desktop app creates a `QuarkFold-checkpoints` subfolder. The CLI uses the directory given to `--resume` directly. **Checkpoints contain unencrypted data and remain on disk after success.** Delete the dedicated checkpoint folder when finished. A forced process exit can also leave an incomplete temporary file beside the destination.
+- **Restart interrupted creation** · For unprotected v6 archives, choose **Keep checkpoints…** and a private folder outside the inputs. Repeat creation with the same folder and settings after interruption. QuarkFold rereads the sources and checks every reused frame against their current bytes. The desktop app creates a `QuarkFold-checkpoints` subfolder. The CLI uses the directory given to `--resume` directly. **Checkpoints contain unencrypted data and remain on disk after success.** Delete the dedicated checkpoint folder when finished. Windows and Linux can automatically reclaim interrupted writes on supported filesystems. A forced exit may leave temporary files on other systems or when named staging is required.
 - **Edit archive** · Add, rename or remove entries in a ZIP, 7z or QFold archive. Save to a new name in the same format. The original stays intact. Rebuilding needs space for an unpacked temporary copy and the new archive. Format-specific metadata may change. For protected archives, use the CLI with `--password` on a trusted machine. Temporary files are plaintext and the new archive uses the supplied password.
 
 ```sh
@@ -75,7 +75,11 @@ quarkfold edit backup.qfold updated.qfold --rename photos vacation --add notes.t
 quarkfold test updated.qfold
 ```
 
-V6 remains the default. See the [development roadmap](ROADMAP.md), [writer results](benchmarks/v6-development/README.md), [restore results](benchmarks/v6-restore-060/README.md) and [separate v7 research](QFOLD-V7.md).
+**Development results** · In the [local Small comparisons](benchmarks/v6-followup/README.md#small-extraction-by-worker-budget), Silesia extraction took 1.14 s at the default memory target, down from 1.58 s in 0.5.0. Peak working set rose from 95 to 115 MiB. With a 256 MiB target, it took 0.92 s vs 1.08 s for 7-Zip. 7-Zip was faster in the other 11 local cases and [all three hosted checks](benchmarks/v6-followup/README.md#hosted-windows-check).
+
+On 45 individual files, Balanced made [40 smaller archives](benchmarks/v6-followup/EXTENDED.md#separate-files) than the built-in TAR+Zstandard Balanced setting and was faster to create on 15. The [two-version backup trial](QFOLD-V7.md#retaining-two-versions) saved storage on 10 of 11 updates and needed longer to restore every one.
+
+V6 remains the default. See the [development roadmap](ROADMAP.md), [writer results](benchmarks/v6-development/README.md), [restore results](benchmarks/v6-restore-060/README.md), [updated performance comparisons](benchmarks/v6-followup/README.md) and [separate v7 research](QFOLD-V7.md).
 
 ## Try it
 

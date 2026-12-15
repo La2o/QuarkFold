@@ -1,6 +1,6 @@
 # QuarkFold roadmap
 
-**QuarkFold 0.5.0** defaults to indexed v6 Balanced in the desktop app and CLI. Select v5 to share with 0.4.0 users. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+**QuarkFold 0.5.0** is the published release. Development builds keep indexed v6 Balanced as the default in the desktop app and CLI. Select v5 to share with 0.4.0 users. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
 ## 0.6.0 development
 
@@ -8,17 +8,25 @@ Keep v6 as the default. Use the published 0.5.0 binaries for comparisons. Only c
 
 | Priority | Work | Acceptance check | Status |
 | --- | --- | --- | --- |
-| 1 | V6 extraction | Compare identical Small and Balanced archives against 0.5.0. Include 7-Zip for Small. | Measured, [Silesia faster, Calgary slower](benchmarks/v6-restore-060/README.md). 7-Zip remains faster on Small. |
-| 2 | Memory | Measure peak working set at multiple budgets and avoid regressions on large archives. | Measured at 64, automatic and 256 MiB. Reduced raw buffer use. Some Balanced peaks rose. |
+| 1 | V6 extraction | Compare identical Small and Balanced archives against 0.5.0. Include 7-Zip for Small. | [First comparison](benchmarks/v6-restore-060/README.md) and [repeat at three budgets](benchmarks/v6-followup/README.md). |
+| 2 | Memory | Measure peak working set at multiple budgets and avoid regressions on large archives. | Release model reservations as workers finish. Compare memory and speed together at 64, automatic and 256 MiB. |
 | 3 | Adaptive compression | Evaluate block encodings on measured inputs and preserve the v6 wire format. | Small now stops losing encoders early. Same sizes on all nine paired cases. |
-| 4 | Large files | Check sustained throughput, bounded memory and exact restores on sparse and mixed data. | Byte checks passed on mixed data, 1 GiB sparse and a [50 GiB interrupted backup](benchmarks/v6-development/README.md#restart-after-forced-interruption). The separate 50 GiB sparse test passed integrity. |
+| 4 | Large files | Check sustained throughput, bounded memory and exact restores on sparse and mixed data. | Byte checks passed on mixed data, 1 GiB sparse and a [50 GiB interrupted backup](benchmarks/v6-development/README.md#restart-after-forced-interruption). Full 200 GiB sparse restore also verified. |
 | 5 | Pause and resume | Park active jobs, cancel while paused and resume interrupted creation safely. | Implemented pause, cancel and restart with opt-in unencrypted v6 checkpoints. Source files are reread. |
 | 6 | Archive editing | Add, remove and rename members, preserving the original on failure. | Implemented for ZIP, 7z and QFold. Rebuild to a new verified archive. Protected edits use the CLI. |
 | 7 | Background jobs | Queue multiple jobs and control each job without losing errors. | Implemented a session queue for creation, with per-job results and delayed password entry. |
-| 8 | Desktop | Expose progress and queue controls in both themes at compact sizes. | Compact layout tests passed in both themes. Manual multi-display checks remain. |
+| 8 | Desktop | Expose progress and queue controls in both themes at compact sizes. | Both themes passed simulated scale changes between 100% and 200%. One physical display was available. |
 | 9 | Independent benchmarks | Compare the release and new code with rotated run order and held-out data. | [Local paired trials](benchmarks/v6-development/README.md) include held-out Python source. External replication remains open. |
 
-### Validation so far
+### Latest validation
+
+- [x] Windows x64 passed 177 workspace tests, 20 lab tests and three optional engine tests. Formatting, Clippy, the nine benchmark harness checks, archive compatibility, local installer compilation and the Explorer command smoke test passed. The live update check was skipped.
+- [x] Replace a timing-dependent edit cancellation test after the first hosted Windows attempt. Recheck paused close 15 times locally and cancel after staging ZIP, 7z and QFold before publication.
+- [x] [Repeat 954 additional archive trials](benchmarks/v6-followup/EXTENDED.md) across public data, preset sweeps, individual files and synthetic cases. Publish the raw rows and the complete method lists.
+- [x] Ubuntu 24.04 on WSL 2 passed all seven operations tests, a real process-interruption test, CLI compatibility and Clippy. The hosted macOS, Linux and Zarr checks passed.
+- [x] [Repeat existing-archive extraction](benchmarks/v6-followup/README.md#paired-creation-and-extraction) with 12 rotated rounds. The slowdown seen in some immediate post-create reads was inconsistent on existing files.
+
+### First 0.6.0 pass
 
 - [x] Windows x64 and Ubuntu 24.04 under WSL 2 each passed the release workspace suite (171 tests), 6 v6 lab tests and 12 v7 lab tests. Both passed Clippy with warnings denied. Windows also passed the three optional engine tests, formatting and the Zarr crate build check. The live update service check was skipped.
 - [x] Run the CLI compatibility script on Windows and Linux. Windows additionally checked the previous readers. Version 0.4.0 reads v2/v5 and rejects v6 as expected. Version 0.5.0 extracted checkpointed and edited v6 archives byte for byte.
@@ -27,10 +35,12 @@ Keep v6 as the default. Use the published 0.5.0 binaries for comparisons. Only c
 ### Before releasing 0.6.0
 
 - [x] Interrupt a 50 GiB non-sparse synthetic backup, restart with verified frames, compare all 51 restored files byte for byte and check scratch space.
-- [ ] Investigate cleanup of temporary outputs after a forced process exit. Avoid touching files owned by other jobs.
-- [ ] Repeat Small restores on Calgary and Silesia under controlled load. Track 7-Zip and v6 at each memory target.
-- [ ] Exercise the desktop on mixed-DPI displays, close with pending jobs, and check cancellation during editing.
-- [ ] Run macOS and hosted CI, then validate Windows installation, Explorer integration and upgrades separately from the installed 0.5.0.
+- [x] Add automatic cleanup for creation and checkpoint writes on Windows and Linux when supported. Force-stop the writer on both operating systems and verify no abandoned stages, no partial destination, and no change to another file. Named temporary files remain the fallback.
+- [x] Repeat Small restores at 64, automatic and 256 MiB on four local inputs. At 256 MiB, v6 restored Silesia in 916 ms vs 1,081 ms for 7-Zip. 7-Zip was faster in the other eleven local cases.
+- [x] Simulate mixed-DPI transitions in both themes, close with jobs waiting and cancel during editing. Confirm before polling the queue, then let workers clean up.
+- [ ] Check physical monitor transitions on a multi-display system.
+- [x] [Hosted checks passed](https://github.com/La2o/QuarkFold/actions/runs/49458558937) on macOS, Linux, Windows and Zarr. In a clean Windows runner, install the hash-verified 0.5.0 predecessor, upgrade to the development build, check Explorer registration and multi-selection, reinstall with menus off and on, and uninstall. The installed release on the development machine was unchanged.
+- [x] [Second-machine restore check](benchmarks/v6-followup/README.md#hosted-windows-check). Silesia medians beat 0.5.0 at all three budgets. 7-Zip was quicker at all three on that host.
 
 ## V7 research
 
@@ -39,8 +49,10 @@ Keep prototypes isolated from the archive writer and from private research. Chec
 - [x] [Test distant reuse and base-dependent incremental changes](QFOLD-V7.md). A synthetic distant repeat shrank by 15.9%. The incremental example needs its original 8 MiB base.
 - [x] Measure trained dictionaries and executable, SQLite and 16-bit raster filters. Revision 2 improved the lab results. V6 still won size and creation on all three profile inputs.
 - [x] [Compare the zero-page compactor including transfers](benchmarks/v6-development/README.md#gpu-decision). CPU won on the test machine.
-- [ ] Measure dictionary reuse and incremental deltas across independent real-world backup versions, including storage for retained bases.
-- [ ] Consider a format change only after independent measurements and review of the reader and recovery plan.
+- [x] [Compare five real package updates](QFOLD-V7.md#public-package-updates). Four incremental transfers beat full v6. All five need more storage when the retained base is included.
+- [x] [Compare CLI and desktop binaries](QFOLD-V7.md#binary-updates-across-two-builds) across Windows, Ubuntu and macOS builds. All six dictionary updates saved transfer bytes. All six standalone v6 copies saved total storage.
+- [x] [Keep two versions with a compressed base](QFOLD-V7.md#retaining-two-versions). Ten pairs saved 40.7–48.4% of storage. Restoring the newest version was slower on all eleven.
+- [x] [Review recovery and reader requirements](QFOLD-V7.md#reader-and-recovery-review). Keep v7 isolated. Standalone v6 still wins on all five package targets.
 
 ## 0.5.0 history
 
@@ -74,7 +86,8 @@ Starting point on 2026-12-15 is `26d95f0`. [Previous measurements](benchmarks/v6
 - [x] Replaced the fixed three-frame Small queue. Verified full extraction with four rotated runs per method. At 256 MiB, median time fell 20–44% on four corpora. The wider queue raised peak RAM. 7-Zip still extracted faster on all four.
 - [x] Budgeted model and frame allocations. At 64 MiB the largest measured median peak was 56.05 MiB. Silesia took 4.62 s versus 1.27 s at 256 MiB. Process memory is a separate measurement.
 - [x] Froze CPython release notes, a Windows DLL, a pip wheel and SQLite C source before changing encoder selection. [Tables and raw results](benchmarks/v6-roadmap/README.md).
-- [ ] Close the remaining extraction gap without giving up the size wins. Evaluate PPMd cost on the critical path and try more even frame sizes. Repeat on a separate machine.
+- [x] [Compare PPMd-heavy and other files with 2 and 4 MiB frame caps](benchmarks/v6-followup/README.md#small-frame-and-model-trial). Smaller frames helped extraction but increased size on two inputs. Keep the current frame policy.
+- [ ] Close the remaining extraction gap on smaller collections without giving up the size wins. Test adaptive splitting with a size guard.
 
 ### 4–6. Encoding, large files and resilience
 
@@ -84,7 +97,7 @@ Starting point on 2026-12-15 is `26d95f0`. [Previous measurements](benchmarks/v6
 - [x] Verify cancellation while draining output and cleanup after a partial staged extraction. Check a retry to the same path. Hard power-loss recovery remains separate.
 - [x] [Encoder checks](benchmarks/v6-roadmap/TABLES.md#small-encoder-regression-checks) covered numeric telemetry, a four-symbol file, a mixed archive and a constant file. The updated writer reduced size by 13.3% on telemetry and 2.6% on the four-symbol file. Creation was slightly slower on telemetry and Canterbury.
 - [x] [Sparse scale checks](benchmarks/v6-roadmap/TABLES.md#balanced-on-synthetic-sparse-files) included byte comparisons at 1 and 50 GiB. The 200 GiB archives matched the baseline byte for byte and passed integrity testing. Peak creation memory stayed around 62–64 MiB. Throughput at 200 GiB was effectively unchanged.
-- [ ] Broaden the large-file test beyond sparse files and repeat with full output comparison at 200 GiB. Benchmark encrypted jobs separately.
+- [x] Verify the 50 GiB non-sparse restart workload and [compare a 200 GiB sparse restore byte for byte](benchmarks/v6-followup/README.md). Include a separate password overhead trial.
 
 ### 7–8. Hardware and desktop feedback
 
@@ -115,4 +128,4 @@ Times are medians. Silesia restored faster with v6, while median peak working se
 
 ## Follow-up from 0.5.0
 
-Begin with item 1. Revisit Small extraction on freshly created archives now that numeric and four-symbol frames can avoid the more expensive models. Compare equal memory targets as well as the faster 256 MiB setting. Preserve the separate results for old archives.
+See the [0.6.0 follow-up](benchmarks/v6-followup/README.md) for paired creation, separate reads of old archives, memory targets, password overhead and comparisons with other archivers.
