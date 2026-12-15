@@ -5,6 +5,8 @@ mod icons;
 #[cfg(test)]
 mod indexed_tests;
 mod launch;
+#[cfg(windows)]
+mod placement;
 mod tasks;
 mod theme;
 mod updates;
@@ -155,6 +157,8 @@ struct App {
     logo: TextureHandle,
     destination: Option<PathBuf>,
     anchor: Option<usize>,
+    #[cfg(windows)]
+    placement: Option<placement::Placement>,
 }
 
 impl App {
@@ -172,6 +176,8 @@ impl App {
             &icon.rgba,
         );
         let mut app = Self {
+            #[cfg(windows)]
+            placement: None,
             updates: Default::default(),
             about: false,
             winner: None,
@@ -545,7 +551,22 @@ impl App {
 }
 
 impl eframe::App for App {
+    // Persist only native window geometry. Dialog state, paths and user
+    // input should never be restored from a previous archive session.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
+    #[cfg(windows)]
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        placement::save(storage, self.placement);
+    }
+
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        if let Some(bounds) = placement::capture(_frame) {
+            self.placement = Some(bounds);
+        }
         self.dark = ctx.theme() == Theme::Dark;
         if self.update_jobs(ctx) {
             return;
@@ -607,6 +628,13 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "QuarkFold",
         eframe::NativeOptions {
+            persist_window: !cfg!(windows),
+            // Monitor layouts belong to this PC, even with roaming profiles.
+            #[cfg(windows)]
+            persistence_path: std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|root| root.join("QuarkFold").join("window.ron")),
             viewport: ViewportBuilder::default()
                 .with_title(concat!("QuarkFold ", env!("CARGO_PKG_VERSION")))
                 .with_icon(app_icon())
@@ -615,6 +643,10 @@ fn main() -> eframe::Result<()> {
                 .with_drag_and_drop(true),
             ..Default::default()
         },
-        Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))),
+        Box::new(|cc| {
+            #[cfg(windows)]
+            placement::restore(cc);
+            Ok(Box::new(App::new(&cc.egui_ctx)))
+        }),
     )
 }
