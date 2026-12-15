@@ -6,6 +6,7 @@ import sys
 import tempfile
 
 from archive_trials import identity, timed, verify
+from v6_archive import HEADERS, same_payload, suffix, validate_header
 
 LIMITS = ["--memory-mib", "256", "--threads", "8"]
 FIELDS = ("input input_bytes input_sha256 method run position archive_bytes "
@@ -13,7 +14,7 @@ FIELDS = ("input input_bytes input_sha256 method run position archive_bytes "
 
 
 def trial(args, source, method, work, reference):
-    archive = work / "out.q6lab"
+    archive = work / "out"
     out = work / "restored"
     if method == "7z":
         archive = archive.with_suffix(".7z")
@@ -26,26 +27,18 @@ def trial(args, source, method, work, reference):
         restore = [args.rar, "x", *flags, archive, str(out) + "/"]
     else:
         cli = args.previous if method == "previous" else args.current
+        archive = archive.with_suffix(suffix(cli))
         preset = "balanced" if args.mode == "balanced" else "small"
         pack = [cli, "create", archive, source.name, "--preset", preset, *LIMITS]
         restore = [cli, "extract", reference or archive, out, *LIMITS]
     encode, write_peak = timed(pack, source.parent)
-    if archive.suffix == ".q6lab":
+    if archive.suffix in HEADERS:
         with archive.open("rb") as f:
-            if f.read(8) != b"Q6LAB\r\n\x02":
-                raise ValueError("Unexpected format")
+            validate_header(f, archive)
     decode, read_peak = timed(restore, work)
     verify(source, out, False)
-    if reference:
-        # Input timestamps are stable during this run. Make sure the newly
-        # produced archive matches every byte of the one actually extracted.
-        with reference.open("rb") as a, archive.open("rb") as b:
-            while True:
-                block = a.read(1 << 20)
-                if block != b.read(1 << 20):
-                    raise ValueError("Balanced archive bytes changed")
-                if not block:
-                    break
+    if reference and not same_payload(reference, archive):
+        raise ValueError("Balanced archive payload changed")
     return archive.stat().st_size, encode, decode, write_peak, read_peak
 
 
@@ -79,7 +72,7 @@ def main():
         with tempfile.TemporaryDirectory(dir=args.work.resolve()) as root:
             reference = None
             if balanced:
-                reference = Path(root) / "reference.q6lab"
+                reference = Path(root) / ("reference" + suffix(args.previous))
                 timed([args.previous, "create", reference, source.name, *LIMITS], source.parent)
             for i in range(runs + 1):
                 start = i % len(names)

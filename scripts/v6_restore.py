@@ -6,6 +6,7 @@ import sys
 import tempfile
 
 from archive_trials import identity, timed, verify
+from v6_archive import suffix, validate_header
 
 
 def main():
@@ -24,10 +25,12 @@ def main():
             p.error("Choose a work directory outside the input")
         size, digest = identity(source)
         with tempfile.TemporaryDirectory(dir=args.work.resolve()) as root:
-            small = Path(root) / "out.q6lab"
+            small = Path(root) / ("out" + suffix(prev))
             solid = Path(root) / "out.7z"
             timed([prev, "create", small, source.name, "--preset", "small", "--threads", "8",
                    "--memory-mib", "256"], source.parent)
+            with small.open("rb") as f:
+                validate_header(f, small)
             timed([seven, "a", "-t7z", "-mx=9", "-mmt=8", "-ms=on", solid, source.name], source.parent)
             methods = [("previous", prev, 256), ("current", new, 256), ("limited", new, 64), ("7z", seven, 0)]
             for i in range(5):

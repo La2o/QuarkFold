@@ -8,18 +8,19 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path};
 use walkdir::WalkDir;
 
-// Read-only outputs of historical CLI builds, independent of today's encoder.
+// Fixed archives to test readers independently of future encoder changes.
 // See fixtures/qfold/README.md for their provenance and source bytes.
-const SAMPLES: [&[u8]; 5] = [
+const SAMPLES: [&[u8]; 6] = [
     include_bytes!("fixtures/qfold/v1.qfold"),
     include_bytes!("fixtures/qfold/v2.qfold"),
     include_bytes!("fixtures/qfold/v3.qfold"),
     include_bytes!("fixtures/qfold/v4.qfold"),
     include_bytes!("fixtures/qfold/v5.qfold"),
+    include_bytes!("fixtures/qfold/v6.qfold"),
 ];
 
 #[test]
-fn historical_v1_through_v5_restore_the_original_files() -> Result<()> {
+fn fixed_v1_through_v6_restore_the_original_files() -> Result<()> {
     for (i, sample) in SAMPLES.iter().enumerate() {
         let version = i + 1;
         let tmp = tempfile::tempdir()?;
@@ -29,7 +30,7 @@ fn historical_v1_through_v5_restore_the_original_files() -> Result<()> {
         assert_eq!(usize::from(sample[7]), version);
         let job = Job::default();
         let (entries, indexed) = list_with_index(&path, &job)?;
-        assert_eq!(indexed, version == 5);
+        assert_eq!(indexed, version >= 5);
         let shared = if version == 2 {
             // v2 introduced the delta16 transform.
             assert_eq!(sample[8], 3);

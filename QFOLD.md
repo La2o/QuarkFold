@@ -1,14 +1,14 @@
-# QuarkFold v1 through v5 file format
+# QuarkFold v1 through v6 file format
 
 [La2o](https://github.com/La2o) created the `.qfold` archive format for QuarkFold. The [first implementation and specification](https://github.com/La2o/QuarkFold/commit/6bd4e9db4d72d38fbea486559c82016157cc931c) date to 14 December 2026. See the [project history and credits](AUTHORS.md).
 
-The `.qfold` extension identifies a QuarkFold archive. Versions 1–4 carry one TAR stream. Version 5 uses a compact indexed payload. All fixed-width integers are little-endian and unsigned. The decoder rejects unknown versions. Future revisions may use a different version number.
+The `.qfold` extension identifies a QuarkFold archive. Versions 1–4 carry one TAR stream. Versions 5 and [6](QFOLD-V6.md#indexed-stream-layout) use a compact indexed payload. All fixed-width integers are little-endian and unsigned. The decoder rejects unknown versions. Future revisions may use a different version number.
 
 See the [QFold v5 correctness proof and size bounds](QFOLD-PROOF.md) for the assumptions behind lossless restoration, a worked example and reproducible checks.
 
 ## Format history and compatibility
 
-The version inside a `.qfold` file is separate from the app version. QuarkFold 0.1.0 reads v1 through v3. QuarkFold 0.2.0 reads all five. Opening an existing archive leaves it unchanged.
+The version inside a `.qfold` file is separate from the app version. QuarkFold 0.1.0 reads v1 through v3. QuarkFold 0.2.0 reads v1 through v5. The 0.5.0 candidate reads v1 through v6. Opening an existing archive leaves it unchanged.
 
 | Format | What changed | When the current app writes it |
 |---|---|---|
@@ -16,19 +16,20 @@ The version inside a `.qfold` file is separate from the app version. QuarkFold 0
 | [v2](https://github.com/La2o/QuarkFold/tree/f6b5d24) | Up to 2 MiB per block, parallel compression and reversible binary filters. | Legacy mode without references |
 | [v3](#optional-v3-duplicate-records) | Store identical whole files once and restore each copy independently. | Whole-file matches used, no partial matches |
 | [v4](#optional-v4-partial-references) | Reuse unchanged sections even when edits move them within a file. | At least one partial match used |
-| [v5](#indexed-v5) | Compact payload, direct block access, automatic matching | Default since 0.2.1 |
+| [v5](#indexed-v5) | Compact payload, direct block access, automatic matching | Compatibility mode with `--v5` or `--indexed` |
+| [v6](QFOLD-V6.md#indexed-stream-layout) | Rolling history and extra frame encodings | Default in the 0.5.0 candidate |
 
 For example, a synthetic 27,208,616-byte folder produced archives of 21,778,809 bytes (v1), 17,706,228 (v2), 9,213,364 (v3) and 5,130,163 (v4). The preview extracted all four and matched the file paths and SHA-256 hashes. This input deliberately combines repeated ZIPs, partially edited files and structured rows. Unrelated files may see no improvement.
 
 For this illustration, the `revisions` folder contained the `duplicate_zips`, `shifted` and `telemetry` directories from the [extended script](scripts/extended_benchmark.py), with timestamps fixed at Unix time 1577836800. The four Windows writers were `6bd4e9d`, `3f21ef4`, `4dd8c20` with `--deduplicate` and `333f67f` with `--deep-deduplicate`, respectively. Each used Balanced with an eight-worker limit. The [broader measurements](BENCHMARKS.md) separate these workloads.
 
-## Password protection in 0.2.0
+## Password protection
 
-QuarkFold 0.2.1 adds password protection to v5. A protected v2, v3, v4 or v5 `.qfold` file is a binary [age v1](https://age-encryption.org/v1) envelope. Its plaintext is a complete, ordinary QFold stream. The envelope begins with `age-encryption.org/v1` followed by a newline. The QFold signature described below appears inside the encrypted data. This keeps the archive version, names, metadata, duplicate records and file contents together under authenticated encryption. The outer filename and approximate archive size remain visible.
+QuarkFold 0.2.1 adds password protection to v5. A protected v2, v3, v4, v5 or v6 `.qfold` file is a binary [age v1](https://age-encryption.org/v1) envelope. Its plaintext is a complete, ordinary QFold stream. The envelope begins with `age-encryption.org/v1` followed by a newline. The QFold signature described below appears inside the encrypted data. This keeps the archive version, names, metadata, duplicate records and file contents together under authenticated encryption. The outer filename and approximate archive size remain visible.
 
 The writer uses one scrypt recipient with a work factor of 17 (N = 131,072, r = 8, p = 1). It streams compressed blocks directly to the [age encoder](https://docs.rs/age/0.13.0/age/struct.Encryptor.html). The reader accepts a binary scrypt envelope with at most a 4 KiB header including the nonce and caps the work factor at 17. It checks the authenticated stream through the final chunk before committing an extraction. A missing or incorrect password, damaged stream or failed checksum leaves the requested destination unpublished.
 
-For v5, the reader seeks within the [age payload](https://age-encryption.org/v1) and authenticates the chunks it reads, including the encrypted directory and final chunk. Use **Test** to check the entire payload. Version 0.2.0 supports unencrypted v5 and encrypted v2–v4. The 0.1.0 reader cannot open encrypted files directly, even when their inner format is v2 or v3. Unencrypted files are unchanged. Keep the password separately. There is no recovery key.
+For v5 and v6, the reader seeks within the [age payload](https://age-encryption.org/v1) and authenticates the chunks it reads, including the encrypted directory and final chunk. Use **Test** to check the entire payload. Version 0.2.0 supports unencrypted v5 and encrypted v2–v4. The 0.1.0 reader cannot open encrypted files directly, even when their inner format is v2 or v3. Unencrypted files are unchanged. Keep the password separately. There is no recovery key.
 
 ## Indexed v5
 

@@ -1,9 +1,7 @@
 use super::*;
 use crate::indexed::Frame;
-#[cfg(feature = "hybrid-lab")]
 #[path = "decoder_selection.rs"]
 mod selection;
-#[cfg(feature = "hybrid-lab")]
 pub(crate) use selection::Selection;
 use std::{
     collections::VecDeque,
@@ -13,7 +11,6 @@ use std::{
 /// The payload and its output buffer move together to a worker and back.
 /// No output becomes visible to the TAR reader until its CRC passes.
 struct Block {
-    #[cfg(feature = "hybrid-lab")]
     retain: bool,
     kind: u8,
     len: usize,
@@ -26,7 +23,6 @@ struct Block {
 impl Block {
     fn new() -> io::Result<Self> {
         Ok(Self {
-            #[cfg(feature = "hybrid-lab")]
             retain: false,
             kind: RAW,
             len: 0,
@@ -37,17 +33,14 @@ impl Block {
         })
     }
 
-    fn load(&mut self, input: &mut impl Read, kind: u8, legacy: bool, lab: bool) -> io::Result<()> {
+    fn load(&mut self, input: &mut impl Read, kind: u8, legacy: bool, v6: bool) -> io::Result<()> {
         let limit = if legacy { ZSTD } else { SHUFFLE };
-        #[cfg(feature = "hybrid-lab")]
-        let (kind, limit) = if lab {
+        let (kind, limit) = if v6 {
             self.retain = kind & super::hybrid::RETAIN != 0;
             (kind & !super::hybrid::RETAIN, super::dense::SHUFFLED)
         } else {
             (kind, limit)
         };
-        #[cfg(not(feature = "hybrid-lab"))]
-        debug_assert!(!lab);
         if kind > limit {
             return Err(invalid());
         }
@@ -56,8 +49,7 @@ impl Block {
         let packed = u32::from_le_bytes(take(input)?) as usize;
         self.crc = u32::from_le_bytes(take(input)?);
         let limit = if legacy { 256 << 10 } else { BLOCK };
-        #[cfg(feature = "hybrid-lab")]
-        let limit = if lab { LARGE } else { limit };
+        let limit = if v6 { LARGE } else { limit };
         if !(1..=limit).contains(&self.len) || !(1..=self.len).contains(&packed) {
             return Err(invalid());
         }
@@ -107,15 +99,12 @@ impl Block {
                     self.bytes = shuffle::inverse(&self.bytes, stride);
                 }
             }
-            #[cfg(feature = "hybrid-lab")]
             super::dense::LZMA..=super::dense::SHUFFLED => {
                 super::dense::decode(self.kind, &self.payload, self.len, &mut self.bytes)?;
             }
-            #[cfg(feature = "hybrid-lab")]
             super::hybrid::PATCH => {
                 return Ok(self);
             }
-            #[cfg(feature = "hybrid-lab")]
             super::hybrid::BRANCH => {
                 self.bytes.resize(self.len, 0);
                 if self
@@ -127,9 +116,7 @@ impl Block {
                 }
                 super::branch::transform(&mut self.bytes, true);
             }
-            #[cfg(feature = "hybrid-lab")]
             super::hybrid::FOUR => self.bytes = super::four::decode(&self.payload, self.len)?,
-            #[cfg(feature = "hybrid-lab")]
             super::hybrid::PACKED_ROWS => {
                 self.bytes = super::hybrid::decode_rows(&self.payload, self.len)?;
             }
@@ -152,14 +139,12 @@ pub(crate) fn decode_frame(input: &mut impl Read, frame: &Frame) -> io::Result<V
     Ok(block.decode()?.bytes)
 }
 
-#[cfg(feature = "hybrid-lab")]
 struct Limits {
     workers: usize,
     queue: usize,
     dense: usize,
 }
 
-#[cfg(feature = "hybrid-lab")]
 impl Limits {
     fn ordinary(threads: usize) -> Self {
         let workers = threads.clamp(1, 8);
@@ -204,11 +189,8 @@ pub(crate) struct Decoder<R> {
     expected: Option<std::vec::IntoIter<Frame>>,
     input: R,
     legacy: bool,
-    #[cfg(feature = "hybrid-lab")]
     history: VecDeque<Vec<u8>>,
-    #[cfg(feature = "hybrid-lab")]
     limits: Limits,
-    #[cfg(feature = "hybrid-lab")]
     deferred_tag: Option<u8>,
     version: u8,
     pool: Option<rayon::ThreadPool>,
@@ -237,7 +219,7 @@ impl<R: Read> Decoder<R> {
         mut input: R,
         threads: usize,
         frames: Option<Vec<Frame>>,
-        _memory_mib: usize,
+        memory_mib: usize,
     ) -> io::Result<Self> {
         let magic = take::<8>(&mut input)?;
         let version = if frames.is_some() && &magic != V5 {
@@ -256,19 +238,17 @@ impl<R: Read> Decoder<R> {
                 "Unrecognized QuarkFold signature or unsupported version",
             ));
         }
-        #[cfg(feature = "hybrid-lab")]
         let limits = if version == 6 {
             let frames = frames.as_deref().unwrap_or_default();
             let largest = frames.iter().map(|f| f.raw).max().unwrap_or(1);
             Limits::new(
                 threads.min(frames.len().max(1)),
-                _memory_mib,
+                memory_mib,
                 largest as usize,
             )
         } else {
             Limits::ordinary(threads)
         };
-        #[cfg(feature = "hybrid-lab")]
         let threads = limits.workers;
         let pool = if threads > 1 {
             Some(
@@ -284,11 +264,8 @@ impl<R: Read> Decoder<R> {
             input,
             expected: frames.map(Vec::into_iter),
             legacy: &magic == V1,
-            #[cfg(feature = "hybrid-lab")]
             history: VecDeque::new(),
-            #[cfg(feature = "hybrid-lab")]
             limits,
-            #[cfg(feature = "hybrid-lab")]
             deferred_tag: None,
             version,
             pool,
@@ -303,7 +280,6 @@ impl<R: Read> Decoder<R> {
 
     /// Write validated slices without bouncing through io::copy's small buffer.
     /// A frame can contain several entries or end in the middle of a file.
-    #[cfg(feature = "hybrid-lab")]
     pub(crate) fn copy_entry(&mut self, mut n: u64, output: &mut impl io::Write) -> io::Result<()> {
         while n > 0 {
             if self
@@ -324,7 +300,6 @@ impl<R: Read> Decoder<R> {
 
     fn next(&mut self) -> io::Result<()> {
         let mut reuse = self.current.take();
-        #[cfg(feature = "hybrid-lab")]
         if self.version == 6
             && let Some(b) = reuse.as_mut()
         {
@@ -342,17 +317,8 @@ impl<R: Read> Decoder<R> {
                 }
             }
         }
-        #[cfg(not(feature = "hybrid-lab"))]
-        let limit = self
-            .pool
-            .as_ref()
-            .map_or(1, |p| p.current_num_threads() + 1);
-        #[cfg(feature = "hybrid-lab")]
         let mut limit = self.limits.queue;
         while self.pending.len() < limit && self.footer.is_none() {
-            #[cfg(not(feature = "hybrid-lab"))]
-            let [kind] = take(&mut self.input)?;
-            #[cfg(feature = "hybrid-lab")]
             let kind = match self.deferred_tag.take() {
                 Some(tag) => tag,
                 None => take::<1>(&mut self.input)?[0],
@@ -373,7 +339,6 @@ impl<R: Read> Decoder<R> {
                 self.footer = Some((size, crc));
                 break;
             }
-            #[cfg(feature = "hybrid-lab")]
             if self.version == 6 && (kind & !super::hybrid::RETAIN) >= super::dense::LZMA {
                 // A mixed stream can switch to model-heavy frames after
                 // filling the cheap queue. Drain excess work before allocating.
@@ -411,7 +376,6 @@ impl<R: Read> Decoder<R> {
                     .map_err(|_| io::Error::other("QF worker stopped"))??,
             );
         }
-        #[cfg(feature = "hybrid-lab")]
         if let Some(block) = &mut self.current
             && block.kind == super::hybrid::PATCH
         {
@@ -438,7 +402,7 @@ impl<R: Read> Decoder<R> {
     }
 }
 
-#[cfg(all(test, feature = "hybrid-lab"))]
+#[cfg(test)]
 #[test]
 fn queue_accounts_for_both_buffers_history_and_active_models() {
     for threads in [1, 2, 5, 8, 16] {
@@ -457,7 +421,7 @@ fn queue_accounts_for_both_buffers_history_and_active_models() {
     }
 }
 
-#[cfg(all(test, feature = "hybrid-lab"))]
+#[cfg(test)]
 #[test]
 fn a_deferred_model_tag_survives_draining_raw_frames() -> io::Result<()> {
     let raw = b"A long repeated phrase for a model. ".repeat(512);

@@ -9,13 +9,9 @@ use std::{
 /// A slot travels with a block until it is written. Recycle its buffers and
 /// compression context only after ordered emission, even when jobs finish early.
 struct Slot {
-    #[cfg(feature = "hybrid-lab")]
     hybrid: Option<super::hybrid::Task>,
-    #[cfg(feature = "hybrid-lab")]
     retain: bool,
-    #[cfg(feature = "hybrid-lab")]
     level: i32,
-    #[cfg(feature = "hybrid-lab")]
     constant: Option<(usize, u8)>,
     raw: Vec<u8>,
     packed: Vec<u8>,
@@ -36,13 +32,9 @@ impl Slot {
             encoder.set_parameter(zstd::zstd_safe::CParameter::MinMatch(6))?;
         }
         Ok(Self {
-            #[cfg(feature = "hybrid-lab")]
             hybrid: None,
-            #[cfg(feature = "hybrid-lab")]
             retain: false,
-            #[cfg(feature = "hybrid-lab")]
             level,
-            #[cfg(feature = "hybrid-lab")]
             constant: None,
             raw,
             packed: Vec::with_capacity(zstd::zstd_safe::compress_bound(size)),
@@ -54,7 +46,6 @@ impl Slot {
 
     fn compress(mut self) -> io::Result<Self> {
         let raw = &self.raw;
-        #[cfg(feature = "hybrid-lab")]
         if self.hybrid.is_some() {
             // Large sparse files can contain thousands of identical fill
             // frames. Only reuse this slot's own independent payload and CRC
@@ -74,7 +65,6 @@ impl Slot {
             self.packed
                 .reserve(zstd::zstd_safe::compress_bound(raw.len()));
         }
-        #[cfg(feature = "hybrid-lab")]
         if let Some(task) = self.hybrid.take() {
             if self.level == 12 {
                 self.kind = super::dense::encode(raw, &mut self.packed)?;
@@ -141,7 +131,6 @@ impl Slot {
             &self.packed
         };
         let tag = self.kind;
-        #[cfg(feature = "hybrid-lab")]
         let tag = if self.retain {
             tag | super::hybrid::RETAIN
         } else {
@@ -287,7 +276,6 @@ pub(crate) fn encode(
 ) -> anyhow::Result<Vec<Frame>> {
     let plan = Plan::new(level, threads, bytes);
     // Long balanced jobs have enough parallel waves to amortize larger frames.
-    #[cfg(feature = "hybrid-lab")]
     let plan = if version == 6 && level == 12 {
         Plan {
             size: if threads == 1 {
@@ -320,8 +308,7 @@ pub(crate) fn encode(
         None
     };
     out.write_all(match version {
-        #[cfg(feature = "hybrid-lab")]
-        6 => crate::indexed::LAB,
+        6 => crate::indexed::V6,
         5 => super::V5,
         4 => super::V4,
         3 => super::V3,
@@ -342,7 +329,6 @@ pub(crate) fn encode(
         },
         pending: VecDeque::new(),
         current: None,
-        #[cfg(feature = "hybrid-lab")]
         history: (version == 6).then(super::hybrid::History::default),
         frames: (version >= 5).then(Vec::new),
         checksum: crc32fast::Hasher::new(),
@@ -360,7 +346,6 @@ pub(crate) struct Encoder<'a> {
     limit: usize,
     pending: VecDeque<Receiver<io::Result<Slot>>>,
     current: Option<Slot>,
-    #[cfg(feature = "hybrid-lab")]
     history: Option<super::hybrid::History>,
     frames: Option<Vec<Frame>>,
     checksum: crc32fast::Hasher,
@@ -374,7 +359,6 @@ impl Encoder<'_> {
         if slot.raw.is_empty() {
             return Ok(());
         }
-        #[cfg(feature = "hybrid-lab")]
         let slot = if let Some(history) = &mut self.history {
             let mut slot = slot;
             let task = history.prepare(&slot.raw, slot.level);
@@ -445,7 +429,6 @@ impl Encoder<'_> {
 
     // Large regular files can fill a worker slot directly. Keep the tail
     // in the current frame so file boundaries do not change compression.
-    #[cfg(feature = "hybrid-lab")]
     pub(crate) fn ingest(&mut self, mut file: impl io::Read, mut remaining: u64) -> io::Result<()> {
         let size = self.plan.size;
         while remaining != 0 {
@@ -505,7 +488,6 @@ impl Write for Encoder<'_> {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "hybrid-lab")]
     #[test]
     fn fill_reuse_checks_the_tail_value_and_length() -> io::Result<()> {
         let plan = Plan::new(3, 2, 16 << 20);
@@ -532,7 +514,6 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(feature = "hybrid-lab")]
     #[test]
     fn large_direct_reads_preserve_boundaries_and_reject_length_changes() -> anyhow::Result<()> {
         let sample = vec![41; (24 << 20) + 33];

@@ -1,30 +1,26 @@
-# QFold v6 research lab
-
-[Verified measurements on Windows, Linux and macOS](benchmarks/3b886d9/PAIRED.md#windows-v6-lab) · [Findings](benchmarks/3b886d9/RESULTS.md#v6-lab)
+# QFold v6 archive format
 
 ## Indexed hybrid
 
-The hybrid combines [v5 file matching and indexing](QFOLD.md) with a rolling window of recent data. The standard command line, desktop and Zarr builds keep their existing formats. Only the opt-in build can create and restore this indexed `.q6lab` variant. Use disposable test copies. The layout can change. [Comparison and raw measurements](benchmarks/hybrid/README.md).
+The QuarkFold 0.5.0 candidate creates indexed v6 `.qfold` archives by default. Balanced combines [v5 file matching and indexing](QFOLD.md) with a rolling window of recent data. The Zarr chunk format is unchanged. [Earlier preview measurements](benchmarks/hybrid/README.md).
 
-Build in a separate target directory to keep ordinary binaries intact. These PowerShell commands assume an existing input folder named `sample` and new output paths.
+Select **Add → .qfold → v6** in the desktop app. Enable password protection before choosing the destination. Open the archive, select files or folders, then choose **Extract selected**. Choose **v5** for recipients using QuarkFold 0.4.0 or earlier. Version 0.2.0 reads unencrypted v5 and 0.2.1 adds encrypted v5.
 
-```powershell
-cargo build --locked --release -p quarkfold --features quarkfold-engine/hybrid-lab --target-dir target/hybrid
-cargo build --locked --release -p quarkfold-desktop --features hybrid-lab --target-dir target/hybrid
-cargo test --locked --release --workspace --features quarkfold-desktop/hybrid-lab
-$hybrid = 'target/hybrid/release/quarkfold.exe'
-& $hybrid create sample.q6lab sample --threads 8 --memory-mib 256
-& $hybrid list sample.q6lab
-& $hybrid test sample.q6lab
-& $hybrid extract sample.q6lab restored
-& $hybrid create compact.q6lab sample --preset small --threads 8 --memory-mib 256
-& $hybrid create private.q6lab sample --password
-& $hybrid list private.q6lab --password
-# Replace sample/notes.txt with a listed file or directory. Repeat --select for more paths.
-& $hybrid extract private.q6lab chosen --password --select sample/notes.txt
+These examples assume an input directory named `sample` and new output paths. Replace `sample/notes.txt` with a path from the listing.
+
+```sh
+cargo build --workspace --locked --release
+cargo test --workspace --locked --release
+python -B scripts/qfold_compat.py
+target/release/quarkfold create sample.qfold sample
+target/release/quarkfold test sample.qfold
+target/release/quarkfold extract sample.qfold restored
+target/release/quarkfold create compact.qfold sample --preset small --memory-mib 256
+target/release/quarkfold create private.qfold sample --password
+target/release/quarkfold list private.qfold --password
+target/release/quarkfold extract private.qfold chosen --password --select sample/notes.txt
+target/release/quarkfold create compatible.qfold sample --v5
 ```
-
-On macOS or Linux, omit `.exe`. The build can still write standard v5 using `.qfold`. In the desktop hybrid build, choose **Add → .q6lab · QuarkFold v6 hybrid**. Enable password protection before choosing the destination. Open the archive, select files or folders, then choose **Extract selected**. The default format and the in-app comparison still use v5.
 
 Passwords use the same age envelope and scrypt settings as encrypted v5. File contents, file names and the index are encrypted together. The CLI prompts privately. The password step alone uses about 128 MiB, independent of the archive size and worker budget.
 
@@ -34,9 +30,9 @@ The hybrid reuses the indexed directory and its SHA-256 digest, frame lengths, d
 
 ### Choosing a preset
 
-**Balanced** keeps the existing v6 byte format. The reader writes slices of a verified frame straight to each destination and limits queued decoded data to about 24 MiB. History, compressed input, indexes, output buffering and codec memory are additional. The writer queues fewer large frames. [See the paired extraction and memory measurements](benchmarks/v6-tuning/TABLES.md).
+**Balanced** is the default. The reader writes slices of a verified frame straight to each destination and limits queued decoded data to about 24 MiB. History, compressed input, indexes, output buffering and codec memory are additional. The writer queues fewer large frames. [See the paired extraction and memory measurements](benchmarks/v6-tuning/TABLES.md).
 
-**Small** favors archive size over speed. Choose **Small** in the hybrid desktop build or pass --preset small to the CLI. This build still reads the earlier v6 archives. Small can use new frame types that earlier builds cannot decode. Use the same or a newer compatible reader. Passwords and selected extraction work in both presets.
+**Small** favors archive size over speed. Choose **Small** in the desktop app or pass `--preset small` to the CLI. Passwords and selected extraction work in both presets.
 
 Small keeps v5 file and section matching. It starts and ends a frame at files of at least 64 KiB, so unrelated larger files can use different codecs and selected reads need less surrounding data. Smaller files can share a frame. The maximum frame size is 4 MiB, reduced to 2 MiB when restricted to one encoding thread. Small skips rolling-window patches. Each worker tries LZMA, then PPMd for inputs of at least 4 KiB, and a reversible transform before LZMA when a probe suggests one. For suitable inputs it also compares numeric rows (plain or Zstandard-compressed) and packed four-symbol runs. It keeps the shortest candidate including metadata or stores raw bytes. Uniformly high-entropy samples get a quick compression check first. A single archive can use several of these methods. Automatic Small creation targets 256 MiB for workers.
 
@@ -54,7 +50,7 @@ For uniform v6 frames of at least 256 KiB, a reused slot can keep its previous i
 
 ### Indexed stream layout
 
-Header `51 36 4c 41 42 0d 0a 02` distinguishes this variant from the single-stream lab below and v5. The hybrid uses v5 frame headers and the v5 directory trailer. The top bit of the kind byte marks a possible history source. The remaining bits give an ordinary v5 representation, a patch (5), compressed numeric rows (6), a four-symbol run (7) normalized relative addresses (8), or the Small encodings (9–13). Compressed rows carry a little-endian 32-bit intermediate byte count followed by Zstandard data.
+The v6 header is `51 46 41 52 0d 0a 1a 06`. The reader also accepts the indexed preview header `51 36 4c 41 42 0d 0a 02` in earlier `.q6lab` files. The single-stream example below uses a different layout and needs its own decoder. V6 uses v5 frame headers and retains the `QF5IDX` directory trailer. The top bit of the kind byte marks a possible history source. The remaining bits give an ordinary v5 representation, a patch (5), compressed numeric rows (6), a four-symbol run (7), normalized relative addresses (8), or the Small encodings (9–13). Compressed rows carry a little-endian 32-bit intermediate byte count followed by Zstandard data.
 
 A four-symbol run starts with four alphabet bytes, then the prefix length and decoded run length as little-endian 32-bit integers. Each packed byte holds four alphabet indices, low bits first. The run length must be a positive multiple of four. If a prefix or suffix exists, a single Zstandard frame stores those bytes concatenated in that order.
 

@@ -1,4 +1,4 @@
-//! Opt-in indexed stream experiment. Never emit these tags in .qfold archives.
+//! QFold v6 transforms and rolling frame references.
 use super::{RAW, ROWS, invalid, rows, take};
 use fastcdc::v2020::FastCDC;
 use std::{

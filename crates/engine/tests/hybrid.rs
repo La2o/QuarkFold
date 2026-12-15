@@ -1,19 +1,16 @@
-#[cfg(feature = "hybrid-lab")]
 use anyhow::Result;
 use quarkfold_engine::{Format, Job, create};
 use std::fs;
 
-#[cfg(not(feature = "hybrid-lab"))]
 #[test]
-fn standard_build_does_not_offer_lab_streams() {
-    assert!(Format::detect(std::path::Path::new("a.q6lab")).is_err());
+fn preview_extension_is_read_only() {
+    assert!(Format::detect(std::path::Path::new("a.q6lab")).is_ok());
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("x");
     fs::write(&file, b"data").unwrap();
     assert!(create(&dir.path().join("x.q6lab"), &[file], &Job::default()).is_err());
 }
 
-#[cfg(feature = "hybrid-lab")]
 #[test]
 fn hybrid_repeats_cross_frame_boundaries_and_restore_in_order() -> Result<()> {
     use quarkfold_engine::{QfoldMode, extract, extract_selected, list, test};
@@ -37,12 +34,12 @@ fn hybrid_repeats_cross_frame_boundaries_and_restore_in_order() -> Result<()> {
     fs::write(src.join("a"), &data)?;
     fs::write(src.join("copy"), &data)?;
     fs::write(src.join("zero"), [])?;
-    let packed = root.path().join("test.Q6LAB");
+    let packed = root.path().join("test.QFOLD");
     let mut job = Job::default();
     assert_eq!(Format::detect(&packed)?, Format::Qf);
     let summary = create(&packed, std::slice::from_ref(&src), &job)?;
     assert!(summary.packed < 3 << 20);
-    assert_eq!(&fs::read(&packed)?[..8], b"Q6LAB\r\n\x02");
+    assert_eq!(&fs::read(&packed)?[..8], b"QFAR\r\n\x1a\x06");
     assert_eq!(list(&packed, &job)?.len(), 5);
     for workers in [1, 4] {
         let out = root.path().join(format!("restore-{workers}"));
@@ -72,7 +69,6 @@ fn hybrid_repeats_cross_frame_boundaries_and_restore_in_order() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "hybrid-lab")]
 #[test]
 fn hybrid_selection_follows_only_required_frames() -> Result<()> {
     use quarkfold_engine::{
@@ -105,7 +101,7 @@ fn hybrid_selection_follows_only_required_frames() -> Result<()> {
     fs::write(dir.join("d"), d)?;
     fs::write(dir.join("selected/private-entry.bin"), &e)?;
     let job = Job::default();
-    let file = root.path().join("test.q6lab");
+    let file = root.path().join("test.qfold");
     create(&file, std::slice::from_ref(&dir), &job)?;
     assert!(is_indexed(&file));
     let raw = fs::read(&file)?;
@@ -136,7 +132,7 @@ fn hybrid_selection_follows_only_required_frames() -> Result<()> {
         assert!(extract_selected(&file, &failed, &wanted, &job).is_err());
         assert!(!failed.exists());
     }
-    let protected = root.path().join("protected.q6lab");
+    let protected = root.path().join("protected.qfold");
     let mut secure = Job::default();
     secure.set_password("hybrid test".into())?;
     let summary = create(&protected, &[dir], &secure)?;
@@ -184,7 +180,6 @@ fn hybrid_selection_follows_only_required_frames() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "hybrid-lab")]
 #[test]
 fn branch_frames_restore_individually_and_in_full() -> Result<()> {
     use quarkfold_engine::{extract, extract_selected};
@@ -205,7 +200,7 @@ fn branch_frames_restore_individually_and_in_full() -> Result<()> {
     fs::write(dir.join("a"), &bytes)?;
     fs::write(dir.join("b"), &bytes)?;
     fs::write(dir.join("c"), b"other")?;
-    let file = root.path().join("code.q6lab");
+    let file = root.path().join("code.qfold");
     let job = Job::default();
     create(&file, &[dir], &job)?;
     assert_eq!(fs::read(&file)?[8] & 127, 8);
@@ -220,7 +215,6 @@ fn branch_frames_restore_individually_and_in_full() -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "hybrid-lab")]
 #[test]
 fn small_preset_supports_protected_selection_and_mixed_file_boundaries() -> Result<()> {
     use quarkfold_engine::{Preset, extract, extract_selected, test};
@@ -240,7 +234,7 @@ fn small_preset_supports_protected_selection_and_mixed_file_boundaries() -> Resu
         if budget == 256 {
             job.set_password("local test only".into())?;
         }
-        let file = tmp.path().join(format!("s{budget}.q6lab"));
+        let file = tmp.path().join(format!("s{budget}.qfold"));
         let summary = create(&file, std::slice::from_ref(&src), &job)?;
         assert_eq!(test(&file, &job)?, summary);
         let dest = tmp.path().join(format!("all{budget}"));
@@ -258,7 +252,7 @@ fn small_preset_supports_protected_selection_and_mixed_file_boundaries() -> Resu
         assert_eq!(fs::read_dir(partial.join("files"))?.count(), 2);
         if budget == 64 {
             let data = fs::read(&file)?;
-            assert_eq!(&data[..8], b"Q6LAB\r\n\x02");
+            assert_eq!(&data[..8], b"QFAR\r\n\x1a\x06");
             let second = 21 + u32::from_le_bytes(data[13..17].try_into()?) as usize;
             assert!((9..=13).contains(&data[second]));
             let mut broken = data;

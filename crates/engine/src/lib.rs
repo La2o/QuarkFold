@@ -86,7 +86,7 @@ impl Format {
             Lzip => "Lzip",
             Snappy => "Snappy",
             Tar => "Store",
-            Qf => "QuarkFold v5 · Indexed",
+            Qf => "QuarkFold v6 · Indexed",
             Rar => "RAR (read only)",
             Cab => "Microsoft Cabinet (read only)",
         }
@@ -122,6 +122,7 @@ impl Format {
     pub fn setting(self, preset: Preset) -> String {
         let level = self.compression_level(preset).unwrap_or_default();
         match self {
+            Qf if preset == Preset::Small => "Compares LZMA, PPMd and specialized encodings by block.".into(),
             Qf => format!("Zstandard base {level}. Adapts by block."),
             Zip if preset == Preset::Balanced => "Deflate 6. Large files can use level 1 or 4 for similar sample sizes. Stores files if samples do not shrink.".into(),
             Zip => format!(
@@ -179,6 +180,12 @@ impl Format {
             Self::package(path).is_none(),
             "Package and comic book extensions are read-only"
         );
+        ensure!(
+            !path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("q6lab")),
+            "Earlier .q6lab archives are read-only. Create a .qfold archive instead."
+        );
         let format = Self::detect(path)?;
         ensure!(format.writable(), ".{} is read-only", format.ext());
         Ok(format)
@@ -188,7 +195,6 @@ impl Format {
             return Ok(format);
         }
         let name = path.to_string_lossy().to_ascii_lowercase();
-        #[cfg(feature = "hybrid-lab")]
         if name.ends_with(".q6lab") {
             return Ok(Qf);
         }
@@ -237,10 +243,12 @@ impl Preset {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum QfoldMode {
-    /// Prefer v5 unless legacy deduplication was requested.
+    /// Prefer v6 unless legacy deduplication was requested.
     #[default]
     Auto,
-    /// Require v5 and reject incompatible options.
+    /// Require indexed v6 without legacy deduplication.
+    V6,
+    /// Preserve the explicit indexed v5 writer for older readers.
     Indexed,
     /// Use the v2–v4 TAR stream writer.
     Legacy,
@@ -251,7 +259,7 @@ pub struct Options {
     /// Include 7Z, XZ and Bzip2 in comparisons. These can take much longer.
     pub extended_benchmark: bool,
     pub qfold_mode: QfoldMode,
-    /// Scan all eligible v5 inputs for shared sections even when sampling sees little reuse.
+    /// Scan all eligible indexed inputs for shared sections even when sampling sees little reuse.
     pub thorough: bool,
     /// Soft working-memory target in MiB for QFold worker pools. Zero means automatic.
     pub memory_mib: usize,

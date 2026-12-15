@@ -1,6 +1,6 @@
 # QuarkFold roadmap
 
-Target milestone **0.5.0**. The current public format stays on v5 while indexed v6 runs in the opt-in build. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+The **0.5.0 candidate** defaults to indexed v6 Balanced in the desktop app and CLI. The public 0.4.0 release still writes v5. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
 | Order | Work | Acceptance check | Status |
 | --- | --- | --- | --- |
@@ -15,9 +15,11 @@ Target milestone **0.5.0**. The current public format stays on v5 while indexed 
 
 ## Release checks
 
-- [ ] Freeze the v6 format and test older archives and new readers across Windows, Linux and macOS.
+- [x] Assign v6 the `QFAR` version 6 header. Keep indexed preview archives readable. Offer v5 explicitly in Add, Compare and the CLI.
+- [x] Verify v1 through v6 fixtures on Windows. Confirm that 0.4.0 restores the candidate's v5 outputs and rejects v6.
+- [ ] Run the [CI matrix](.github/workflows/ci.yml) on the candidate and confirm Windows, Linux and macOS compatibility before publishing.
 - [x] Check encrypted and selective restores, malformed archives and failed writes on Windows. [Reader compatibility results](benchmarks/v6-roadmap/README.md#reader-compatibility).
-- [ ] Repeat comparisons on the final candidate and get independent validation before changing defaults.
+- [ ] Repeat comparisons on the final candidate and get independent validation before publishing 0.5.0.
 
 ## Work log
 
@@ -46,11 +48,26 @@ Starting point on 2026-12-15 is `26d95f0`. [Previous measurements](benchmarks/v6
 - [x] Show remaining bytes in the current phase, elapsed time since the last progress change after five seconds, cancellation status and worker-memory guidance. File changes and archive writes reset the inactivity timer.
 - [x] Check the progress panel at 830 × 480 in both themes and the activity timer with synthetic progress events.
 
-## Windows validation
+## Windows validation before switching the default
 
 - [x] Run 152 hybrid tests plus the optional in-memory, solid 7z and password interoperability tests. Confirm that the new Small archives still open with the previous Small reader. The live update service check was outside this pass.
 - [x] Regenerate tables from the raw measurements and run all nine benchmark checks. Include the [CPU-only probe](benchmarks/v6-roadmap/gpu/README.md) as a fallback check.
 - [x] Build both configurations in release mode. Pass 136 standard tests, including restoration of v1 through v5 archives, both Clippy checks and formatting.
+
+## Windows 0.5.0 candidate
+
+- [x] Run 153 workspace tests, three additional engine tests, six single-stream example tests, and nine benchmark tests. Check formatting, workspace and Zarr Clippy, and the portable CLI. The live update check was skipped.
+- [x] Run `python -B scripts/qfold_compat.py --previous PATH_TO_0.4.0_CLI`. Verify default, Small, v5, --indexed and legacy output. Restore four older indexed preview archives and compare paths and bytes. Check a 1 GiB sparse restore. Verify all 125 trials in the v5 regression suite against 0.4.0. Adaptive v5 matched the previous writer's size on all five datasets.
+- [x] Compare Balanced on the same four inputs with four alternating runs per version. The Windows x64 CLI used default settings, adding only `--v5` for compatibility. Each of the 32 restores matched all original file paths and bytes. [Raw measurements](benchmarks/v6-roadmap/candidate-balanced.csv) include process startup and disk I/O. These are local checks on familiar inputs. Small timing differences may be noise.
+
+| Corpus | v5 bytes | v6 bytes | v5 create / restore (ms) | v6 create / restore (ms) |
+|---|---:|---:|---:|---:|
+| Canterbury | 630,019 | 630,019 | 12.52 / 9.73 | 12.00 / 9.88 |
+| Calgary | 1,045,720 | 1,045,720 | 14.11 / 12.19 | 14.23 / 12.13 |
+| Large Corpus | 3,111,675 | 2,888,853 | 22.70 / 12.65 | 21.38 / 10.85 |
+| Silesia | 63,591,101 | 62,961,387 | 123.78 / 83.50 | 120.06 / 73.71 |
+
+Times are medians. Silesia restored faster with v6, while median peak working set during extraction rose from 39.7 to 50.9 MiB. Check memory on other machines before release.
 
 ## Next pass
 

@@ -71,6 +71,16 @@ fn format_hint(f: Format) -> &'static str {
     }
 }
 
+pub(super) fn version_selector(ui: &mut Ui, mode: &mut QfoldMode, legacy: &str) {
+    ui.label("QFold");
+    ui.selectable_value(mode, QfoldMode::V6, "v6")
+        .on_hover_text("Default for QuarkFold 0.5.0 and later.");
+    ui.selectable_value(mode, QfoldMode::Indexed, "v5")
+        .on_hover_text("Indexed archives for older readers, including QuarkFold 0.4.0.");
+    ui.selectable_value(mode, QfoldMode::Legacy, legacy)
+        .on_hover_text("Streaming archive without selective extraction.");
+}
+
 pub(super) fn preset_selector(ui: &mut Ui, selected: &mut Preset, c: Palette) {
     let width = (ui.available_width() - ui.spacing().item_spacing.x * 2.) / 3.;
     ui.horizontal(|ui| {
@@ -313,7 +323,7 @@ fn time_label(duration: Duration) -> String {
 pub(super) fn comparison_tsv(
     results: &[Measurement],
     preset: Preset,
-    indexed: bool,
+    version: QfoldMode,
     thorough: bool,
     memory: usize,
     threads: usize,
@@ -324,9 +334,13 @@ pub(super) fn comparison_tsv(
     );
     for m in results {
         let mode = match m.format {
-            Format::Qf if indexed && thorough => "v5 thorough",
-            Format::Qf if indexed => "v5 adaptive",
-            Format::Qf => "v2",
+            Format::Qf => match (version, thorough) {
+                (QfoldMode::Legacy, _) => "v2",
+                (QfoldMode::Indexed, true) => "v5 thorough",
+                (QfoldMode::Indexed, false) => "v5 adaptive",
+                (_, true) => "v6 thorough",
+                (_, false) => "v6 adaptive",
+            },
             _ => "",
         };
         let budget = if m.format == Format::Qf && memory > 0 {
@@ -353,7 +367,7 @@ pub(super) fn comparison_tsv(
     out
 }
 
-pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], indexed: bool, c: Palette) {
+pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], version: QfoldMode, c: Palette) {
     let original = results[0].summary.bytes;
     let smallest = results.iter().map(|m| m.summary.packed).min().unwrap();
     let largest = results
@@ -413,12 +427,16 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], indexed: bool, 
                 for m in results {
                     let packed = m.summary.packed;
                     if m.format == Format::Qf {
-                        ui.strong(if indexed { "QFold v5" } else { "QFold v2" })
-                            .on_hover_text(if indexed {
-                                ".qfold · Indexed archive"
-                            } else {
-                                ".qfold · Streaming archive"
-                            });
+                        ui.strong(match version {
+                            QfoldMode::Legacy => "QFold v2",
+                            QfoldMode::Indexed => "QFold v5",
+                            _ => "QFold v6",
+                        })
+                        .on_hover_text(if version != QfoldMode::Legacy {
+                            ".qfold · Indexed archive"
+                        } else {
+                            ".qfold · Streaming archive"
+                        });
                     } else {
                         ui.strong(format!(".{}", m.format.ext()))
                             .on_hover_text(m.format.method());
@@ -499,10 +517,11 @@ impl App {
         }
         let deduplicate = self.deduplicate;
         let deep = self.deep_deduplicate;
-        let indexed = self.indexed;
+        let version = self.qfold_mode;
         let label = |f: Format| {
             let method = match f {
-                Format::Qf if indexed => f.method(),
+                Format::Qf if version == QfoldMode::Indexed => "QuarkFold v5 · Compatible",
+                Format::Qf if version != QfoldMode::Legacy => f.method(),
                 Format::Qf if deep => "QuarkFold v4",
                 Format::Qf if deduplicate => "QuarkFold v3",
                 Format::Qf => "QuarkFold v2 · Legacy",
@@ -510,42 +529,21 @@ impl App {
             };
             format!(".{}    ·    {method}", f.ext())
         };
-        let hybrid_label = ".q6lab    ·    QuarkFold v6 hybrid";
         ComboBox::from_id_salt("format")
             .width(ui.available_width() - 8.)
             .height(246.)
-            .selected_text(if self.hybrid {
-                hybrid_label.to_owned()
-            } else {
-                self.format.map(label).unwrap_or_else(|| auto.to_owned())
-            })
+            .selected_text(self.format.map(label).unwrap_or_else(|| auto.to_owned()))
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.format, None, auto);
                 for f in Format::ALL.into_iter().filter(|f| f.writable()) {
-                    if f == Format::Qf && cfg!(feature = "hybrid-lab") {
-                        if ui
-                            .selectable_label(self.format == Some(f) && !self.hybrid, label(f))
-                            .clicked()
-                        {
-                            self.format = Some(f);
-                            self.hybrid = false;
-                        }
-                        if ui.selectable_label(self.hybrid, hybrid_label).clicked() {
-                            self.format = Some(f);
-                            self.hybrid = true;
-                            self.indexed = true;
-                        }
-                    } else {
-                        ui.selectable_value(&mut self.format, Some(f), label(f));
-                    }
+                    ui.selectable_value(&mut self.format, Some(f), label(f));
                 }
             });
         if self.format != previous.0 {
             self.preset = self.format.map(Format::default_preset).unwrap_or_default();
         }
         if self.format != Some(Format::Qf) {
-            self.indexed = true;
-            self.hybrid = false;
+            self.qfold_mode = QfoldMode::V6;
         }
         if self.protect && !self.format.is_some_and(Format::supports_password) {
             ui.colored_label(
@@ -568,11 +566,9 @@ impl App {
         if self.format.is_none_or(Format::tunable) {
             ui.horizontal(|ui| {
                 ui.strong("Compression");
-                if self.format == Some(Format::Qf) && !self.hybrid {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.checkbox(&mut self.indexed, "Indexed archive (v5)")
-                            .on_hover_text("Turn off for the older v2–v4 formats.");
-                    });
+                if self.format == Some(Format::Qf) {
+                    ui.add_space(12.);
+                    version_selector(ui, &mut self.qfold_mode, "Legacy");
                 }
             });
             preset_selector(ui, &mut self.preset, c);
@@ -595,7 +591,9 @@ impl App {
                     }
                 }
                 ui.label(
-                    RichText::new(if self.hybrid && self.preset == Preset::Small {
+                    RichText::new(if format == Format::Qf && self.qfold_mode != QfoldMode::V6 && self.preset == Preset::Small {
+                        "Zstandard base 12. Adapts by block.".to_owned()
+                    } else if format == Format::Qf && self.preset == Preset::Small {
                         "Chooses the smallest encoding per block. Creation and extraction can take longer.".to_owned()
                     } else {
                         format.setting(self.preset)
@@ -630,7 +628,7 @@ impl App {
         }
         if self.format == Some(Format::Qf) {
             ui.add_space(8.);
-            if self.indexed {
+            if self.qfold_mode != QfoldMode::Legacy {
                 self.deduplicate = false;
                 self.deep_deduplicate = false;
                 ui.horizontal(|ui| {
@@ -650,7 +648,7 @@ impl App {
                     ui.strong("Worker memory");
                     for (budget, label) in [(0, "Auto"), (64,"64 MiB"), (128,"128 MiB"), (256,"256 MiB"), (512,"512 MiB")] {
                         ui.selectable_value(&mut self.memory_mib, budget, label)
-                            .on_hover_text(if self.hybrid {
+                            .on_hover_text(if self.qfold_mode == QfoldMode::V6 {
                                 "Applies to QFold creation and extraction this session. Lower targets use fewer concurrent models. Auto targets 256 MiB for Small creation and 128 MiB for v6 extraction. Total memory can be higher."
                             } else {
                                 "Session target for QFold workers. Indexes and buffers can add memory."
@@ -659,10 +657,8 @@ impl App {
                 });
                 ui.colored_label(
                     c.amber,
-                    if self.hybrid && self.preset == Preset::Small {
-                        "Requires a v6 build with Small support. Compare formats uses v5."
-                    } else if self.hybrid {
-                        "Requires a v6 hybrid build. Compare formats uses v5."
+                    if self.qfold_mode == QfoldMode::V6 {
+                        "Requires QuarkFold 0.5.0 or later. Choose v5 for older readers."
                     } else if self.protect {
                         "Encrypted v5 requires QuarkFold 0.2.1 or later."
                     } else {
@@ -703,7 +699,7 @@ impl App {
                 ui.colored_label(
                     c.amber,
                     format!(
-                        "Requires a QuarkFold v{version} reader. Compare formats offers v2 or v5."
+                        "Requires a QuarkFold v{version} reader. Compare formats offers v2, v5 or v6."
                     ),
                 );
             } else {
@@ -728,7 +724,7 @@ fn comparison_export_keeps_numeric_results_and_mode() {
         packing: Duration::from_micros(1750),
         testing: Duration::from_micros(225),
     };
-    let text = comparison_tsv(&[row], Preset::Balanced, true, true, 64, 16);
+    let text = comparison_tsv(&[row], Preset::Balanced, QfoldMode::Indexed, true, 64, 16);
     assert_eq!(text.lines().count(), 2);
     assert!(text.ends_with("\tqfold\tBalanced\tv5 thorough\t64\t16\t1024\t256\t1.7500\t0.2250\n"));
 }
@@ -740,7 +736,7 @@ fn deep_scan_needs_opt_in_and_fits_the_minimum_window() {
     let mut app = App::with_args(&ctx, std::iter::once(root.clone()));
     app.pending = vec![root];
     app.format = Some(Format::Qf);
-    app.indexed = false;
+    app.qfold_mode = QfoldMode::Legacy;
     assert!(!app.deduplicate && !app.deep_deduplicate);
     let viewport = Rect::from_min_size(Pos2::ZERO, vec2(830., 480.));
     let render = |app: &mut App| {

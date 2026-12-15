@@ -8,16 +8,15 @@ use std::collections::HashMap;
 const INLINE: u64 = 64 << 10;
 const BATCH: usize = 64;
 
-pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, lab: bool) -> Result<()> {
+pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, v6: bool) -> Result<()> {
     let total = job.total.load(Relaxed);
-    let dense = lab && job.options.preset == Preset::Small;
-    let (copies, recipes) = sections::indexed_plan(sources, job, lab && !dense)?;
+    let dense = v6 && job.options.preset == Preset::Small;
+    let (copies, recipes) = sections::indexed_plan(sources, job, v6 && !dense)?;
     let mut dir = Builder::new(sources.len())?;
     job.done.store(0, Relaxed);
     job.total.store(total, Relaxed);
     job.phase("Archiving", sources.len());
     let threads = job.options.qfold_workers(false);
-    #[cfg(feature = "hybrid-lab")]
     let threads = if dense {
         // The model and the match finder run sequentially in each worker.
         let budget = if job.options.memory_mib == 0 {
@@ -26,7 +25,7 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, lab: boo
             job.options.memory_mib
         };
         threads.min((budget.saturating_sub(16) / 72).max(1))
-    } else if lab
+    } else if v6
         && total >= 96 << 20
         && job.options.memory_mib != 0
         && job.options.preset == Preset::Balanced
@@ -48,7 +47,7 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, lab: boo
         .transpose()?;
     let mut seen = HashMap::new();
     let level = Qf.compression_level(job.options.preset).unwrap() as i32;
-    let version = if lab { 6 } else { 5 };
+    let version = if v6 { 6 } else { 5 };
     let frames = qf::encode(out, level, threads, total, version, |stream| {
         // Align sizable files to independent frames in the Small preset.
         // A zero-capacity writer forwards every byte before a frame boundary.
@@ -118,12 +117,8 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, lab: boo
                     Kind::Recipe(recipe.length)
                 } else {
                     let mut file = Tracked(File::open(&s.path)?, job);
-                    #[cfg(feature = "hybrid-lab")]
-                    let direct = lab && size >= 8 << 20 && buf.buffer().is_empty();
-                    #[cfg(not(feature = "hybrid-lab"))]
-                    let direct = false;
+                    let direct = v6 && size >= 8 << 20 && buf.buffer().is_empty();
                     if direct {
-                        #[cfg(feature = "hybrid-lab")]
                         buf.get_mut().ingest(&mut file, size)?;
                     } else {
                         ensure!(

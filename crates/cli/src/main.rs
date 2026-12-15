@@ -53,8 +53,9 @@ enum Action {
         /// Slower, uses more memory and requires a QuarkFold v4 reader.
         #[arg(long, conflicts_with = "auto")]
         deep_deduplicate: bool,
-        /// Request indexed QFold v5 explicitly (default for .qfold).
+        /// Write QFold v5 for older readers. The .qfold default is v6.
         #[arg(long, conflicts_with_all=["auto","legacy","deduplicate","deep_deduplicate"])]
+        #[arg(visible_alias = "v5")]
         indexed: bool,
         /// Scan all eligible files for matching sections in indexed QFold.
         #[arg(long, conflicts_with_all=["auto","legacy","deduplicate","deep_deduplicate"])]
@@ -96,13 +97,14 @@ enum Action {
         /// Also test 7Z, XZ and Bzip2. These can take much longer.
         #[arg(long)]
         extended: bool,
-        /// Compare indexed QFold v5 (default).
+        /// Compare QFold v5 for older readers. The default is v6.
         #[arg(long, conflicts_with = "legacy")]
+        #[arg(visible_alias = "v5")]
         indexed: bool,
-        /// Scan all eligible files for matching sections in the v5 trial.
+        /// Scan all eligible files for matching sections in the indexed QFold trial.
         #[arg(long, conflicts_with = "legacy")]
         thorough: bool,
-        /// Compare QFold v2 instead of v5.
+        /// Compare QFold v2 instead of v6.
         #[arg(long)]
         legacy: bool,
         #[arg(required = true)]
@@ -247,11 +249,16 @@ fn main() -> anyhow::Result<()> {
         }
         Action::Create { indexed: true, .. } => job.options.qfold_mode = QfoldMode::Indexed,
         Action::Bench {
-            extended, legacy, ..
+            extended,
+            legacy,
+            indexed,
+            ..
         } => {
             job.options.extended_benchmark = *extended;
             if *legacy {
                 job.options.qfold_mode = QfoldMode::Legacy;
+            } else if *indexed {
+                job.options.qfold_mode = QfoldMode::Indexed;
             }
         }
         _ => {}

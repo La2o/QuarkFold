@@ -34,7 +34,6 @@ impl Scan<'_> {
             self.visit(&entry.name, entry.size, entry.dir, Some(time), |to| {
                 match r.kind {
                     Kind::Directory => {}
-                    #[cfg(feature = "hybrid-lab")]
                     Kind::File if dir.hybrid => data.copy_entry(entry.size, to)?,
                     Kind::File => {
                         io::copy(&mut (&mut data).take(entry.size), to)?;
@@ -129,7 +128,6 @@ impl Scan<'_> {
         let file = RefCell::new(file);
         let mut main = Ranges::new(&file, &map);
         let mut deps = Ranges::new(&file, &map);
-        #[cfg(feature = "hybrid-lab")]
         if dir.hybrid {
             main.hybrid = Some((qf::Selection::default(), self.job));
             deps.hybrid = Some((qf::Selection::default(), self.job));
@@ -187,7 +185,6 @@ struct Ranges<'a> {
     pos: u64,
     base: u64,
     cache: Vec<u8>,
-    #[cfg(feature = "hybrid-lab")]
     hybrid: Option<(qf::Selection, &'a Job)>,
 }
 impl<'a> Ranges<'a> {
@@ -198,7 +195,6 @@ impl<'a> Ranges<'a> {
             pos: 0,
             base: 0,
             cache: vec![],
-            #[cfg(feature = "hybrid-lab")]
             hybrid: None,
         }
     }
@@ -228,7 +224,6 @@ impl Read for Ranges<'_> {
                 input.seek(SeekFrom::Start(block.physical))?;
                 qf::decode_frame(input, &block.frame)
             };
-            #[cfg(feature = "hybrid-lab")]
             let bytes = if let Some((selection, job)) = &mut self.hybrid {
                 selection.read(&mut *file, index - 1, |i| {
                     job.check()?;
@@ -238,8 +233,6 @@ impl Read for Ranges<'_> {
             } else {
                 ordinary(&mut file)?
             };
-            #[cfg(not(feature = "hybrid-lab"))]
-            let bytes = ordinary(&mut file)?;
             self.cache = bytes;
             self.base = block.start;
         }
