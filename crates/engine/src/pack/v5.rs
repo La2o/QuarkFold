@@ -126,10 +126,13 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, v6: bool
                     let size = if dense && split_lab::enabled(size) {
                         let mut raw = vec![0; size as usize];
                         file.read_exact(&mut raw)?;
-                        let (first, second) = raw.split_at(split_lab::boundary(&raw));
-                        buf.write_all(first)?;
-                        buf.get_mut().submit()?;
-                        buf.write_all(second)?;
+                        let mut start = 0;
+                        for cut in split_lab::cuts(i, &raw) {
+                            buf.write_all(&raw[start..cut])?;
+                            buf.get_mut().submit()?;
+                            start = cut;
+                        }
+                        buf.write_all(&raw[start..])?;
                         0 // The ordinary copy below must now see EOF.
                     } else {
                         size

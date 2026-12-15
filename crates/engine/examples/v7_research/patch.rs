@@ -78,6 +78,12 @@ pub(super) fn restore(
     payload: &[u8],
     len: usize,
 ) -> Result<Vec<u8>> {
+    let (offset, dict_len) = span(payload, len)?;
+    let dict = read_range(base, offset, dict_len, size)?;
+    apply(&dict, payload, len)
+}
+
+pub(super) fn span(payload: &[u8], len: usize) -> Result<(u64, usize)> {
     ensure!(
         payload.len() > HEADER && payload.len() < len,
         "Invalid patch size"
@@ -88,9 +94,12 @@ pub(super) fn restore(
         (1..=MAX).contains(&dict_len),
         "Invalid base dictionary length"
     );
-    let dict = read_range(base, offset, dict_len, size)?;
+    Ok((offset, dict_len))
+}
+
+pub(super) fn apply(dict: &[u8], payload: &[u8], len: usize) -> Result<Vec<u8>> {
     ensure!(!dict.starts_with(FORMATTED), "Expected raw base dictionary");
-    let raw = Decompressor::with_dictionary(&dict)?.decompress(&payload[HEADER..], len)?;
+    let raw = Decompressor::with_dictionary(dict)?.decompress(&payload[HEADER..], len)?;
     ensure!(raw.len() == len, "Incorrect patch output length");
     Ok(raw)
 }
