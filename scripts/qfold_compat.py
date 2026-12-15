@@ -1,4 +1,4 @@
-"""Exercise the release CLI and optionally test its output with QuarkFold 0.4.0."""
+"""Check current archives and optionally exercise the 0.4.0 and 0.5.0 readers."""
 import argparse
 import hashlib
 import os
@@ -28,9 +28,11 @@ def main():
     parser.add_argument("--cli", type=Path, default=Path("target/release") /
                         ("quarkfold.exe" if os.name == "nt" else "quarkfold"))
     parser.add_argument("--previous", type=Path, help="QuarkFold 0.4.0 CLI")
+    parser.add_argument("--v6-reader", type=Path, help="QuarkFold 0.5.0 CLI")
     args = parser.parse_args()
     cli = args.cli.resolve(strict=True)
     previous = args.previous.resolve(strict=True) if args.previous else None
+    reader = args.v6_reader.resolve(strict=True) if args.v6_reader else cli
     shared = hashlib.shake_256(b"QuarkFold").digest(131072)
     member = "sample/copy.bin"
     files = {"sample/base.bin": shared, member: shared, "sample/empty": b"",
@@ -64,6 +66,26 @@ def main():
                 if version < 6:
                     check_restore(previous, work, archive, name + "-previous", files)
             print(f"Verified {archive} (v{version})")
+        # Check that optional restart state is independent of the archive.
+        for name in ("first", "retry"):
+            archive = name + ".qfold"
+            run(cli, work, "create", archive, "sample", "--resume", "frames", "--preset", "small")
+            check_restore(reader, work, archive, name, files)
+        if not any((work / "frames").glob("*.qfc")):
+            raise ValueError("No restart frames written")
+        original = (work / "retry.qfold").read_bytes()
+        (work / "notes.txt").write_bytes(b"notes")
+        run(cli, work, "edit", "retry.qfold", "edited.qfold", "--add", "notes.txt",
+            "--remove", member, "--rename", "sample/data.txt", "sample/changed.txt")
+        edited = dict(files)
+        del edited[member]
+        edited["notes.txt"] = b"notes"
+        edited["sample/changed.txt"] = edited.pop("sample/data.txt")
+        check_restore(reader, work, "edited.qfold", "edited", edited)
+        run(cli, work, "edit", "retry.qfold", "retry.qfold", "--remove", member, reject=True)
+        if (work / "retry.qfold").read_bytes() != original:
+            raise ValueError("Edit changed the original")
+        print("Verified checkpointed and edited v6 archives")
         run(cli, work, "create", "invalid.qfold", "sample", "--v5", "--legacy", reject=True)
         run(cli, work, "create", "invalid.q6lab", "sample", reject=True)
         if any(work.glob("invalid.*")):

@@ -1,0 +1,638 @@
+//! Session-only queue for archive creation. Waiting jobs keep paths and
+//! settings, never passwords. The foreground browser remains independent.
+use super::*;
+use std::{collections::VecDeque, sync::atomic::Ordering::Relaxed};
+
+struct Waiting {
+    inputs: Vec<PathBuf>,
+    path: PathBuf,
+    job: Job,
+    protected: bool,
+}
+
+enum Outcome {
+    Created,
+    Cancelled,
+    Failed,
+}
+struct Record {
+    path: PathBuf,
+    outcome: Outcome,
+    detail: String,
+}
+
+#[derive(Default, PartialEq)]
+enum Page {
+    #[default]
+    Hidden,
+    Jobs,
+    Details,
+}
+
+#[derive(Default)]
+pub(crate) struct Queue {
+    pub(super) active: Option<Running>,
+    waiting: VecDeque<Waiting>,
+    history: VecDeque<Record>,
+    page: Page,
+    pub(super) prompting: bool,
+    pub(super) confirm_close: bool,
+    exiting: bool,
+}
+
+impl Queue {
+    pub(crate) fn showing(&self) -> bool {
+        self.page != Page::Hidden || self.confirm_close
+    }
+
+    pub(crate) fn busy(&self) -> bool {
+        self.active.is_some() || !self.waiting.is_empty() || self.prompting
+    }
+
+    pub(super) fn reserved(&self, path: &Path) -> bool {
+        let same = |other: &Path| {
+            if cfg!(windows) {
+                path.as_os_str().eq_ignore_ascii_case(other.as_os_str())
+            } else {
+                path == other
+            }
+        };
+        self.active
+            .as_ref()
+            .and_then(|r| r.archive.as_deref())
+            .is_some_and(same)
+            || self.waiting.iter().any(|w| same(&w.path))
+    }
+
+    pub(crate) fn enqueue(
+        &mut self,
+        inputs: Vec<PathBuf>,
+        path: PathBuf,
+        job: Job,
+        protected: bool,
+    ) -> Result<(), String> {
+        debug_assert!(!job.has_password());
+        if self.reserved(&path) {
+            return Err(format!(
+                "Already creating {}. Choose a different destination.",
+                path.display()
+            ));
+        }
+        self.waiting.push_back(Waiting {
+            inputs,
+            path,
+            job,
+            protected,
+        });
+        Ok(())
+    }
+
+    fn record(&mut self, path: PathBuf, outcome: Outcome, detail: String) {
+        self.history.push_front(Record {
+            path,
+            outcome,
+            detail,
+        });
+        self.history.truncate(50);
+    }
+
+    fn cancel_waiting(&mut self, index: usize) {
+        if let Some(item) = self.waiting.remove(index) {
+            self.record(
+                item.path,
+                Outcome::Cancelled,
+                "Removed before starting".into(),
+            );
+        }
+    }
+
+    pub(super) fn cancel_prompt(&mut self, task: Task) {
+        self.prompting = false;
+        if let Task::Create(_, path) = task {
+            self.record(path, Outcome::Cancelled, "Password prompt cancelled".into());
+        }
+    }
+
+    pub(crate) fn check_close(&mut self, ctx: &Context) {
+        if self.busy() && !self.exiting && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.confirm_close = true;
+        }
+    }
+
+    pub(crate) fn shutdown(&mut self) {
+        self.waiting.clear();
+        if let Some(task) = self.active.take() {
+            task.job.cancel();
+            let _ = task.rx.recv();
+        }
+    }
+
+    pub(super) fn close_dialog(&mut self, ctx: &Context, c: Palette) {
+        let response = dialog(ctx,"close-background-jobs", c).show(ctx, |ui| {
+            ui.set_width(404.);
+            dialog_title(ui, Icon::Box, "Close QuarkFold?", c);
+            ui.label("Closing the app cancels work in progress and discards the waiting list. Completed archives stay on disk.");
+            action_row(ui, |ui| {
+                if primary(ui, "Keep open") {
+                    self.confirm_close = false;
+                }
+                if ui.button("Cancel jobs and exit").clicked() {
+                    self.exiting = true;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            });
+        });
+        if response.should_close() {
+            self.confirm_close = false;
+        }
+    }
+
+    fn finish(&mut self, ctx: &Context) -> Option<PathBuf> {
+        let r = self.active.as_ref()?;
+        let result = match r.rx.try_recv() {
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(150));
+                return None;
+            }
+            Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("Archive worker stopped")),
+            Ok(result) => result,
+        };
+        let r = self.active.take()?;
+        let elapsed = r.elapsed().as_secs_f32();
+        let path = r.archive.expect("creation has a destination");
+        if self.page == Page::Details {
+            self.page = Page::Jobs;
+        }
+        let (outcome, detail) = match result {
+            Ok(Done::Created(_, s)) => {
+                let stats = format!(
+                    "{} to {}   ·   Ratio {}   ·   {:.2} s",
+                    size(s.bytes),
+                    size(s.packed),
+                    ratio(s.packed, s.bytes),
+                    elapsed
+                );
+                self.record(path.clone(), Outcome::Created, stats);
+                return Some(path);
+            }
+            Err(_) if r.job.cancelled.load(Relaxed) => {
+                (Outcome::Cancelled, "Creation cancelled".into())
+            }
+            Err(e) => (Outcome::Failed, format!("{e:#}")),
+            _ => (Outcome::Failed, "Unexpected archive result".into()),
+        };
+        self.record(path, outcome, detail);
+        None
+    }
+
+    pub(super) fn panel(&mut self, ctx: &Context, c: Palette) {
+        if !self.busy() && self.history.is_empty() {
+            return;
+        }
+        TopBottomPanel::bottom("creation-status")
+            .show_separator_line(false)
+            .exact_height(46.)
+            .frame(frame(c.surface, 7, c.line))
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let waiting = self.waiting.len();
+                    let title = if waiting == 0 {
+                        "Jobs".to_owned()
+                    } else {
+                        format!("Jobs   ·   {waiting} waiting")
+                    };
+                    if ui.button(title).clicked() {
+                        self.page = Page::Jobs;
+                    }
+                    if let Some(r) = &mut self.active {
+                        let paused = r.job.is_paused();
+                        let cancelling = r.job.cancelled.load(Relaxed);
+                        let color = if paused || cancelling {
+                            c.amber
+                        } else {
+                            c.blue
+                        };
+                        let total = r.job.total.load(Relaxed);
+                        let done = r.job.done.load(Relaxed);
+                        let phase = if cancelling {
+                            "Cancelling…"
+                        } else if paused {
+                            "Paused"
+                        } else {
+                            "Creating"
+                        };
+                        ui.colored_label(color, phase);
+                        let name = r.archive.as_deref().map(filename).unwrap_or_default();
+                        let width = (ui.available_width() - 330.).max(64.);
+                        ui.allocate_ui(vec2(width, 24.), |ui| {
+                            ui.add(Label::new(&name).truncate()).on_hover_text(&name);
+                        });
+                        let fraction = if total == 0 {
+                            0.
+                        } else {
+                            (done as f32 / total as f32).min(1.)
+                        };
+                        ui.add(
+                            ProgressBar::new(fraction)
+                                .desired_width(102.)
+                                .desired_height(7.)
+                                .fill(color),
+                        );
+                        ui.label(if total == 0 {
+                            "—".to_owned()
+                        } else {
+                            format!("{}%", (fraction * 100.) as u32)
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Details").clicked() {
+                                self.page = Page::Details;
+                            }
+                            pause_button(ui, r);
+                        });
+                    } else if self.prompting || waiting != 0 {
+                        ui.colored_label(c.amber, "Waiting to start");
+                    } else if let Some(last) = self.history.front() {
+                        let (label, color) = last.outcome.label(c);
+                        ui.colored_label(color, label);
+                        ui.add(
+                            Label::new(format!("{}   ·   {}", filename(&last.path), last.detail))
+                                .truncate(),
+                        )
+                        .on_hover_text(&last.detail);
+                    }
+                });
+            });
+    }
+}
+
+pub(super) fn pause_button(ui: &mut Ui, r: &mut Running) {
+    let title = if r.job.is_paused() { "Resume" } else { "Pause" };
+    if ui
+        .add_enabled(!r.job.cancelled.load(Relaxed), Button::new(title))
+        .on_hover_text("Pause at the next processing boundary. Keep the app open to resume.")
+        .clicked()
+    {
+        r.toggle_pause();
+        ui.ctx().request_repaint();
+    }
+}
+
+impl Outcome {
+    fn label(&self, c: Palette) -> (&'static str, Color32) {
+        match self {
+            Self::Created => ("Created", c.green),
+            Self::Cancelled => ("Cancelled", c.muted),
+            Self::Failed => ("Failed", c.amber),
+        }
+    }
+}
+
+impl App {
+    pub(crate) fn poll_queue(&mut self, ctx: &Context) {
+        if let Some(path) = self.queue.finish(ctx) {
+            self.remember(&path);
+        }
+        if self.queue.active.is_some()
+            || self.queue.prompting
+            || self.queue.waiting.is_empty()
+            || self.queue.exiting
+            || self.queue.confirm_close
+        {
+            return;
+        }
+        if self.queue.waiting[0].protected && !self.browser_ready() {
+            return;
+        }
+        let item = self.queue.waiting.pop_front().unwrap();
+        let task = Task::Create(item.inputs, item.path);
+        let job = item.job;
+        if item.protected {
+            self.queue.prompting = true;
+            self.password_prompt = Some(PasswordPrompt::new(task, job, false));
+        } else {
+            self.queue.active = Some(Running::start(ctx, task, job));
+        }
+        ctx.request_repaint();
+    }
+
+    pub(super) fn queue_dialog(&mut self, ctx: &Context, c: Palette) {
+        let q = &mut self.queue;
+        if q.page == Page::Details
+            && let Some(r) = &mut q.active
+        {
+            let response = dialog(ctx, "background-detail", c)
+                .show(ctx, |ui| progress(ui, r, c, "Back to jobs"));
+            if response.inner || response.should_close() {
+                q.page = Page::Jobs;
+            }
+            return;
+        }
+        let mut reveal = None;
+        let response = dialog(ctx, "background-jobs", c).show(ctx, |ui| {
+            ui.set_width(548.);
+            dialog_title(ui, Icon::Box, "Archive jobs", c);
+            let hint =
+                "Use Add to queue another archive. Waiting jobs read their files when they start.";
+            ui.label(RichText::new(hint).size(13.).color(c.muted));
+            ui.add_space(8.);
+            if let Some(r) = &mut q.active {
+                Frame::new()
+                    .inner_margin(10)
+                    .fill(c.paper)
+                    .corner_radius(8.)
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        if let Some(path) = &r.archive {
+                            selection(ui, std::slice::from_ref(path), c);
+                        }
+                        ui.horizontal(|ui| {
+                            let cancelling = r.job.cancelled.load(Relaxed);
+                            let label = if cancelling {
+                                "Cancelling…"
+                            } else if r.job.is_paused() {
+                                "Paused"
+                            } else {
+                                "Creating archive"
+                            };
+                            ui.colored_label(c.blue, label);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.add_enabled(!cancelling, Button::new("Cancel")).clicked() {
+                                    r.job.cancel();
+                                }
+                                pause_button(ui, r);
+                                if ui.button("Details").clicked() {
+                                    q.page = Page::Details;
+                                }
+                            });
+                        });
+                    });
+            }
+            let mut remove = None;
+            ScrollArea::vertical()
+                .id_salt("jobs-list")
+                .auto_shrink([false, true])
+                .max_height((ctx.content_rect().height() - 260.).max(90.))
+                .show(ui, |ui| {
+                    if !q.waiting.is_empty() {
+                        section(ui, "WAITING");
+                    }
+                    for (i, item) in q.waiting.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(c.muted, format!("{}.", i + 1));
+                            if ui.small_button("Remove").clicked() {
+                                remove = Some(i);
+                            }
+                            if item.protected {
+                                ui.colored_label(c.amber, "Password");
+                            }
+                            ui.add(Label::new(filename(&item.path)).truncate())
+                                .on_hover_text(item.path.display().to_string());
+                        });
+                    }
+                    if !q.history.is_empty() {
+                        section(ui, "RECENT JOBS");
+                    }
+                    for record in &q.history {
+                        ui.horizontal(|ui| {
+                            let (label, color) = record.outcome.label(c);
+                            ui.colored_label(color, label);
+                            if matches!(record.outcome, Outcome::Created)
+                                && ui.small_button("Show file").clicked()
+                            {
+                                reveal = Some(record.path.clone());
+                            }
+                            ui.add(Label::new(filename(&record.path)).truncate())
+                                .on_hover_text(record.path.display().to_string());
+                        });
+                        ui.add(
+                            Label::new(RichText::new(&record.detail).size(13.).color(c.muted))
+                                .wrap(),
+                        );
+                        ui.separator();
+                    }
+                });
+            if let Some(index) = remove {
+                q.cancel_waiting(index);
+            }
+            action_row(ui, |ui| {
+                if primary(ui, "Close") {
+                    q.page = Page::Hidden;
+                }
+                if !q.history.is_empty()
+                    && ui
+                        .button("Clear history")
+                        .on_hover_text("Leave completed files on disk")
+                        .clicked()
+                {
+                    q.history.clear();
+                    if !q.busy() {
+                        q.page = Page::Hidden;
+                    }
+                }
+            });
+        });
+        if response.should_close() || reveal.is_some() {
+            q.page = Page::Hidden;
+        }
+        if let Some(path) = reveal {
+            self.reveal(&path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn drain(app: &mut App, ctx: &Context) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while app.queue.busy() {
+            assert!(Instant::now() < deadline, "queue did not finish");
+            app.poll(ctx);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn queue_captures_settings_and_continues_after_errors_and_cancellation() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let file = root.join("input.bin");
+        fs::write(&file, [7; 65536])?;
+        let ctx = Context::default();
+        let mut app = App::with_args(&ctx, std::iter::empty());
+        let first = root.join("first.qfold");
+        let task = Task::Create(vec![file.clone()], first.clone());
+        let job = app.job_for(&task);
+        job.pause();
+        app.queue.active = Some(Running::start(&ctx, task, job));
+        let output = root.join("ok.qfold");
+        app.start(
+            &ctx,
+            Task::Create(vec![file.clone()], root.join("removed.zip")),
+        );
+        app.start(
+            &ctx,
+            Task::Create(vec![root.join("missing")], root.join("failed.zip")),
+        );
+        app.qfold_mode = QfoldMode::Indexed;
+        app.start(&ctx, Task::Create(vec![file.clone()], output.clone()));
+        app.start(&ctx, Task::Create(vec![file.clone()], output.clone()));
+        assert!(app.error.take().unwrap().contains("Already creating"));
+        assert_eq!(app.queue.waiting.len(), 3);
+        app.qfold_mode = QfoldMode::V6;
+        app.queue.cancel_waiting(0);
+        app.poll(&ctx);
+        assert_eq!(app.queue.waiting.len(), 2);
+        assert!(!output.exists());
+        app.browse(root.to_path_buf());
+        app.search = "keep this filter".into();
+        app.queue.active.as_ref().unwrap().job.cancel();
+        drain(&mut app, &ctx);
+        assert!(!first.exists() && !root.join("removed.zip").exists());
+        assert_eq!(app.search, "keep this filter");
+        assert_eq!(app.recent.first(), Some(&output));
+        assert_eq!(&fs::read(&output)?[..8], b"QFAR\r\n\x1a\x05");
+        assert!(matches!(app.queue.history[0].outcome, Outcome::Created));
+        assert!(matches!(app.queue.history[1].outcome, Outcome::Failed));
+        assert!(matches!(app.queue.history[2].outcome, Outcome::Cancelled));
+        assert!(matches!(app.queue.history[3].outcome, Outcome::Cancelled));
+        assert!(app.error.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn password_prompt_blocks_later_creations_and_never_writes_plaintext() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let ctx = Context::default();
+        let mut app = App::with_args(&ctx, std::iter::empty());
+        let input = tmp.path().join("sample");
+        fs::write(&input, "hello")?;
+        let path = tmp.path().join("protected.qfold");
+        app.queue
+            .enqueue(vec![input.clone()], path.clone(), Job::default(), true)
+            .unwrap();
+        let later = tmp.path().join("later.zip");
+        app.start(&ctx, Task::Create(vec![input.clone()], later.clone()));
+        app.about = true;
+        app.poll(&ctx);
+        assert!(app.password_prompt.is_none());
+        app.about = false;
+        app.poll(&ctx);
+        app.poll(&ctx);
+        assert!(app.password_prompt.is_some() && app.queue.prompting);
+        assert!(app.queue.active.is_none() && !later.exists());
+        app.password_prompt = None;
+        app.queue
+            .cancel_prompt(Task::Create(vec![input], path.clone()));
+        drain(&mut app, &ctx);
+        assert!(!path.exists() && later.is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoints_are_opt_in_for_unprotected_v6_only() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let input = tmp.path().join("sample");
+        let data = b"repeat this line over and over".repeat(9000);
+        fs::write(&input, &data)?;
+        let cache = tmp.path().join("checkpoints");
+        let ctx = Context::default();
+        let mut app = App::with_args(&ctx, std::iter::empty());
+        app.checkpoint = Some(cache.clone());
+        for (name, mode, reused) in [
+            ("old", QfoldMode::Indexed, 0),
+            ("fresh", QfoldMode::V6, 0),
+            ("retry", QfoldMode::V6, data.len() as u64),
+        ] {
+            app.qfold_mode = mode;
+            app.start(
+                &ctx,
+                Task::Create(
+                    vec![input.clone()],
+                    tmp.path().join(name).with_extension("qfold"),
+                ),
+            );
+            let r = app.running.take().unwrap();
+            assert!(matches!(
+                r.rx.recv_timeout(Duration::from_secs(20))??,
+                Done::Created(..)
+            ));
+            assert_eq!(r.job.reused_bytes(), reused);
+            assert_eq!(cache.exists(), mode == QfoldMode::V6);
+        }
+        app.protect = true;
+        let _ = ctx.run(Default::default(), |ctx| {
+            CentralPanel::default().show(ctx, |ui| app.checkpoint_option(ui, Palette::new(false)));
+        });
+        assert!(app.checkpoint.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn job_controls_fit_in_both_themes_at_minimum_size() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let ctx = Context::default();
+        let mut app = App::with_args(&ctx, std::iter::empty());
+        let input = tmp.path().join("input");
+        fs::write(&input, [5; 65536])?;
+        let task = Task::Create(
+            vec![input.clone()],
+            tmp.path().join("long-name-".repeat(10) + ".zip"),
+        );
+        let job = app.job_for(&task);
+        let mut r = Running::start(&ctx, task, job);
+        r.toggle_pause();
+        let held = r.elapsed();
+        assert!(r.job.is_paused());
+        app.queue.active = Some(r);
+        app.start(&ctx, Task::Create(vec![input], tmp.path().join("next.zip")));
+        let viewport = Rect::from_min_size(Pos2::ZERO, vec2(830., 480.));
+        for dark in [true, false] {
+            app.dark = dark;
+            theme::apply(&ctx, dark);
+            for (page, labels) in [
+                (Page::Hidden, ["Resume", "Details", "Paused"]),
+                (Page::Jobs, ["Cancel", "Remove", "Close"]),
+                (Page::Details, ["Back to jobs", "Resume", "Cancel"]),
+            ] {
+                app.queue.page = page;
+                let mut render = || {
+                    ctx.run(
+                        RawInput {
+                            screen_rect: Some(viewport),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            app.panels(ctx);
+                            app.dialogs(ctx);
+                        },
+                    )
+                };
+                let _ = render();
+                let _ = render();
+                let output = render();
+                for label in labels {
+                    assert!(
+                        output
+                            .shapes
+                            .iter()
+                            .any(|s| matches!(&s.shape,Shape::Text(t)
+                        if t.galley.text()==label && viewport.contains(t.pos)
+                        && viewport.contains(t.pos+t.galley.size()))),
+                        "missing {label}"
+                    );
+                }
+            }
+        }
+        let r = app.queue.active.as_mut().unwrap();
+        assert_eq!(held, r.elapsed());
+        r.toggle_pause();
+        assert!(!r.job.is_paused());
+        drain(&mut app, &ctx);
+        assert_eq!(app.queue.history.len(), 2);
+        Ok(())
+    }
+}

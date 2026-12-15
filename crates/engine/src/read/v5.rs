@@ -4,7 +4,7 @@ use super::*;
 use crate::indexed::{Directory, Frame, Kind};
 use crate::protection::ReadSeek;
 use io::{Seek, SeekFrom};
-use std::cell::RefCell;
+use std::{cell::RefCell, rc::Rc};
 
 impl Scan<'_> {
     pub(super) fn v5(&mut self, mut file: Box<dyn ReadSeek>, packed: u64) -> Result<Summary> {
@@ -184,7 +184,7 @@ struct Ranges<'a> {
     map: &'a [Block],
     pos: u64,
     base: u64,
-    cache: Vec<u8>,
+    cache: Rc<Vec<u8>>,
     hybrid: Option<(qf::Selection, &'a Job)>,
 }
 impl<'a> Ranges<'a> {
@@ -194,24 +194,23 @@ impl<'a> Ranges<'a> {
             map,
             pos: 0,
             base: 0,
-            cache: vec![],
+            cache: Rc::default(),
             hybrid: None,
         }
     }
     fn copy(&mut self, pos: u64, n: u64, to: &mut Target) -> Result<()> {
         self.pos = pos;
-        ensure!(
-            io::copy(&mut self.take(n), to)? == n,
-            "Incomplete QFold range"
-        );
+        let mut remaining = n;
+        while remaining != 0 {
+            let bytes = self.available()?;
+            let count = remaining.min(bytes.len() as u64) as usize;
+            to.write_all(&bytes[..count])?;
+            self.pos += count as u64;
+            remaining -= count as u64;
+        }
         Ok(())
     }
-}
-impl Read for Ranges<'_> {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if out.is_empty() {
-            return Ok(0);
-        }
+    fn available(&mut self) -> io::Result<&[u8]> {
         if self.pos < self.base || self.pos >= self.base + self.cache.len() as u64 {
             let index = self.map.partition_point(|b| b.start <= self.pos);
             let block = self
@@ -231,14 +230,23 @@ impl Read for Ranges<'_> {
                     Ok((frame.physical, frame.frame))
                 })?
             } else {
-                ordinary(&mut file)?
+                Rc::new(ordinary(&mut file)?)
             };
             self.cache = bytes;
             self.base = block.start;
         }
         let off = (self.pos - self.base) as usize;
-        let n = out.len().min(self.cache.len() - off);
-        out[..n].copy_from_slice(&self.cache[off..off + n]);
+        Ok(&self.cache[off..])
+    }
+}
+impl Read for Ranges<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let bytes = self.available()?;
+        let n = out.len().min(bytes.len());
+        out[..n].copy_from_slice(&bytes[..n]);
         self.pos += n as u64;
         Ok(n)
     }

@@ -115,6 +115,8 @@ struct App {
     folder: PathBuf,
     archive: Option<PathBuf>,
     archive_indexed: bool,
+    archive_protected: bool,
+    editor: Option<view::Editor>,
     rows: Vec<Entry>,
     selected: BTreeSet<usize>,
     search: String,
@@ -124,6 +126,7 @@ struct App {
     message: String,
     error: Option<String>,
     running: Option<Running>,
+    queue: view::Queue,
     pending: Vec<PathBuf>,
     extract_prompt: Option<PathBuf>,
     format: Option<Format>,
@@ -133,6 +136,7 @@ struct App {
     deduplicate: bool,
     deep_deduplicate: bool,
     protect: bool,
+    checkpoint: Option<PathBuf>,
     password_prompt: Option<view::PasswordPrompt>,
     recommendation: Option<Recommendation>,
     preset: Preset,
@@ -177,6 +181,8 @@ impl App {
             folder: home(),
             archive: None,
             archive_indexed: false,
+            archive_protected: false,
+            editor: None,
             rows: vec![],
             selected: BTreeSet::new(),
             search: String::new(),
@@ -186,6 +192,7 @@ impl App {
             message: "Ready".into(),
             error: None,
             running: None,
+            queue: Default::default(),
             pending: vec![],
             extract_prompt: None,
             format: Some(Format::Qf),
@@ -195,6 +202,7 @@ impl App {
             deduplicate: false,
             deep_deduplicate: false,
             protect: false,
+            checkpoint: None,
             password_prompt: None,
             recommendation: None,
             preset: Format::Qf.default_preset(),
@@ -251,6 +259,7 @@ impl App {
         self.folder = dir;
         self.archive = None;
         self.archive_indexed = false;
+        self.archive_protected = false;
         self.rows = rows;
         self.message = "Ready".into();
     }
@@ -262,11 +271,15 @@ impl App {
     fn job_for(&self, task: &Task) -> Job {
         let mut job = Job::default();
         job.track_items();
-        if self.max_cpu && matches!(task, Task::Create(..) | Task::Bench(_)) {
+        if self.max_cpu && matches!(task, Task::Create(..) | Task::Edit(..) | Task::Bench(_)) {
             job.options.threads = self.available_threads;
         }
         job.options.preset = if matches!(task, Task::Bench(_)) {
             self.benchmark_preset
+        } else if let Task::Edit(_, path, _) = task {
+            Format::for_creation(path)
+                .map(Format::default_preset)
+                .unwrap_or_default()
         } else {
             self.preset
         };
@@ -292,21 +305,44 @@ impl App {
         if self.running.is_some() || self.password_prompt.is_some() {
             return;
         }
-        let job = self.job_for(&task);
+        let mut job = self.job_for(&task);
         self.destination = None;
-        if self.protect {
-            if !matches!(&task, Task::Create(_, path)
-                if self.format.is_some_and(|f| f.supports_password() && Format::detect(path).ok() == Some(f)))
-            {
-                self.error = Some("Choose a format that supports password protection.".into());
-                return;
+        if self.protect
+            && !matches!(&task, Task::Create(_, path)
+            if self.format.is_some_and(|f| f.supports_password() && Format::detect(path).ok() == Some(f)))
+        {
+            self.error = Some("Choose a format that supports password protection.".into());
+            return;
+        }
+        if !self.protect
+            && job.options.qfold_mode == QfoldMode::V6
+            && matches!(task, Task::Create(..))
+            && let Some(path) = &self.checkpoint
+            && let Err(e) = job.use_checkpoints(path)
+        {
+            self.error = Some(format!(
+                "Cannot use checkpoint folder {}. {e:#}",
+                path.display()
+            ));
+            return;
+        }
+        if self.queue.busy()
+            && let Task::Create(files, out) = task
+        {
+            if let Err(reason) = self.queue.enqueue(files, out, job, self.protect) {
+                self.error = Some(reason);
             }
+            ctx.request_repaint();
+            return;
+        }
+        if self.protect {
             self.password_prompt = Some(view::PasswordPrompt::new(task, job, false));
             return;
         }
         self.running = Some(Running::start(ctx, task, job));
     }
     fn poll(&mut self, ctx: &Context) {
+        self.poll_queue(ctx);
         let Some(r) = &self.running else { return };
         let result = match r.rx.try_recv() {
             Err(TryRecvError::Empty) => {
@@ -316,7 +352,8 @@ impl App {
             Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("Archive worker stopped")),
             Ok(result) => result,
         };
-        let duration = format!("{:.2} s", r.started.elapsed().as_secs_f32());
+        let duration = format!("{:.2} s", r.elapsed().as_secs_f32());
+        let protected = r.job.has_password();
         let cancelled = r.job.cancelled.load(std::sync::atomic::Ordering::Relaxed);
         self.running = None;
         match result {
@@ -339,6 +376,7 @@ impl App {
                 self.rows = rows;
                 self.archive = Some(p);
                 self.archive_indexed = indexed;
+                self.archive_protected = protected;
                 self.message = if indexed {
                     "Indexed archive   ·   Select items to extract".into()
                 } else {
@@ -472,6 +510,19 @@ impl App {
             self.start(ctx, self.extract_task(p, out));
         }
     }
+    fn browser_ready(&self) -> bool {
+        self.running.is_none()
+            && self.password_prompt.is_none()
+            && self.editor.is_none()
+            && self.pending.is_empty()
+            && self.extract_prompt.is_none()
+            && self.benchmark_inputs.is_empty()
+            && !self.parts_dialog
+            && !self.about
+            && self.error.is_none()
+            && self.results.is_empty()
+    }
+
     fn add(&mut self) {
         self.recommendation = None;
         self.pending = self.inputs();
@@ -488,6 +539,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.dark = ctx.theme() == Theme::Dark;
         self.poll(ctx);
+        self.queue.check_close(ctx);
         if ctx.input(|i| {
             i.viewport().focused == Some(true)
                 && i.events
@@ -496,16 +548,7 @@ impl eframe::App for App {
         }) {
             self.drives = drives::roots();
         }
-        if self.running.is_none()
-            && self.password_prompt.is_none()
-            && self.pending.is_empty()
-            && self.extract_prompt.is_none()
-            && self.benchmark_inputs.is_empty()
-            && !self.parts_dialog
-            && !self.about
-            && self.error.is_none()
-            && self.results.is_empty()
-        {
+        if self.browser_ready() && !self.queue.showing() {
             let dropped = ctx.input(|i| {
                 i.raw
                     .dropped_files
@@ -537,6 +580,7 @@ impl eframe::App for App {
         self.dialogs(ctx);
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.queue.shutdown();
         if let Some(task) = &self.running {
             task.job.cancel();
             let _ = task.rx.recv();

@@ -53,6 +53,17 @@ impl Block {
         if !(1..=limit).contains(&self.len) || !(1..=self.len).contains(&packed) {
             return Err(invalid());
         }
+        // A raw block is already its own output. Refill the larger vector
+        // directly instead of keeping a second full-size allocation per slot.
+        if kind == RAW {
+            if packed != self.len {
+                return Err(invalid());
+            }
+            if self.bytes.capacity() > self.payload.capacity() {
+                std::mem::swap(&mut self.bytes, &mut self.payload);
+            }
+            self.bytes = Vec::new();
+        }
         // A slightly larger payload must not double every recycled allocation.
         if self.payload.capacity() < packed {
             self.payload = Vec::with_capacity(packed.next_multiple_of(64 << 10));
@@ -101,6 +112,11 @@ impl Block {
             }
             super::dense::LZMA..=super::dense::SHUFFLED => {
                 super::dense::decode(self.kind, &self.payload, self.len, &mut self.bytes)?;
+                // Dense frames take much longer than buffer allocation. Do not
+                // pin compressed data while waiting for earlier frames to finish.
+                if self.len >= (1 << 20) {
+                    self.payload = Vec::new();
+                }
             }
             super::hybrid::PATCH => {
                 return Ok(self);
@@ -129,6 +145,24 @@ impl Block {
     }
 }
 
+/// Validate an independent compressed frame before restart-cache reuse.
+pub(super) fn decode_cached(kind: u8, payload: &[u8], len: usize, crc: u32) -> io::Result<Vec<u8>> {
+    if matches!(kind, RAW | super::hybrid::PATCH)
+        || kind > super::dense::SHUFFLED
+        || !(1..=LARGE).contains(&len)
+        || payload.is_empty()
+        || payload.len() >= len
+    {
+        return Err(invalid());
+    }
+    let mut block = Block::new()?;
+    block.kind = kind;
+    block.payload = payload.to_vec();
+    block.len = len;
+    block.crc = crc;
+    Ok(block.decode()?.bytes)
+}
+
 pub(crate) fn decode_frame(input: &mut impl Read, frame: &Frame) -> io::Result<Vec<u8>> {
     let [kind] = take(input)?;
     let mut block = Block::new()?;
@@ -142,7 +176,8 @@ pub(crate) fn decode_frame(input: &mut impl Read, frame: &Frame) -> io::Result<V
 struct Limits {
     workers: usize,
     queue: usize,
-    dense: usize,
+    frame: usize,
+    space: usize,
 }
 
 impl Limits {
@@ -151,7 +186,8 @@ impl Limits {
         Self {
             workers,
             queue: workers + 1,
-            dense: workers + 1,
+            frame: 0,
+            space: 0,
         }
     }
 
@@ -168,21 +204,45 @@ impl Limits {
         let queue = (workers + 1)
             .min((24 << 20) / frame)
             .min((space / slot).max(1));
-        let model = super::dense::MODEL as usize;
-        let active = workers.min((space / (model + slot)).max(1));
-        let dense = if active < workers {
-            active
-        } else {
-            (active * 2)
-                .min(space.saturating_sub(model * active) / slot)
-                .max(1)
-        };
         Self {
             workers,
             queue,
-            dense,
+            frame,
+            space,
         }
     }
+
+    // Charge both frame buffers for every pending slot. The most expensive
+    // possible set of active models is PPMd first, followed by LZMA dictionaries.
+    // Ordinary frames have no dense model. Retained history is already reserved.
+    fn fits(&self, count: usize, ppmd: usize, lzma: usize) -> bool {
+        let ppm = ppmd.min(self.workers);
+        let lz = lzma.min(self.workers - ppm);
+        let models = ppm * super::dense::MODEL as usize + lz * (self.frame + (64 << 10));
+        count * 2 * self.frame + models <= self.space
+    }
+
+    fn admits(&self, pending: &VecDeque<Pending>, kind: u8) -> bool {
+        let (mut ppmd, mut lzma) = (0, 0);
+        for tag in pending.iter().map(|p| p.kind).chain([kind]) {
+            if tag >= super::dense::LZMA {
+                // For small frames, keep the conservative model reservation.
+                // A short LZMA task can otherwise bring another 16 MiB PPMd
+                // model into the queue with little improvement in throughput.
+                if tag == super::dense::PPMD || self.frame < (1 << 20) {
+                    ppmd += 1;
+                } else {
+                    lzma += 1;
+                }
+            }
+        }
+        self.fits(pending.len() + 1, ppmd, lzma)
+    }
+}
+
+struct Pending {
+    kind: u8,
+    rx: Receiver<io::Result<Block>>,
 }
 
 pub(crate) struct Decoder<R> {
@@ -194,7 +254,7 @@ pub(crate) struct Decoder<R> {
     deferred_tag: Option<u8>,
     version: u8,
     pool: Option<rayon::ThreadPool>,
-    pending: VecDeque<Receiver<io::Result<Block>>>,
+    pending: VecDeque<Pending>,
     current: Option<Block>,
     pos: usize,
     checksum: crc32fast::Hasher,
@@ -317,8 +377,7 @@ impl<R: Read> Decoder<R> {
                 }
             }
         }
-        let mut limit = self.limits.queue;
-        while self.pending.len() < limit && self.footer.is_none() {
+        while self.pending.len() < self.limits.queue && self.footer.is_none() {
             let kind = match self.deferred_tag.take() {
                 Some(tag) => tag,
                 None => take::<1>(&mut self.input)?[0],
@@ -339,12 +398,14 @@ impl<R: Read> Decoder<R> {
                 self.footer = Some((size, crc));
                 break;
             }
-            if self.version == 6 && (kind & !super::hybrid::RETAIN) >= super::dense::LZMA {
-                // A mixed stream can switch to model-heavy frames after
-                // filling the cheap queue. Drain excess work before allocating.
-                self.limits.queue = self.limits.dense;
-                limit = self.limits.queue;
-                if self.pending.len() >= limit {
+            if self.version == 6 {
+                let tag = kind & !super::hybrid::RETAIN;
+                if tag >= super::dense::LZMA {
+                    self.limits.queue = self.limits.workers * 2;
+                }
+                if !self.pending.is_empty() && !self.limits.admits(&self.pending, tag) {
+                    // Leave the body unread. Retry this tag after a result
+                    // is consumed, even if the previous frame was lightweight.
                     self.deferred_tag = Some(kind);
                     break;
                 }
@@ -361,16 +422,17 @@ impl<R: Read> Decoder<R> {
             }
             if let Some(pool) = &self.pool {
                 let (tx, rx) = mpsc::sync_channel(1);
+                let kind = block.kind;
                 pool.spawn_fifo(move || {
                     let _ = tx.send(block.decode());
                 });
-                self.pending.push_back(rx);
+                self.pending.push_back(Pending { kind, rx });
             } else {
                 self.current = Some(block.decode()?);
                 break;
             }
         }
-        if let Some(rx) = self.pending.pop_front() {
+        if let Some(Pending { rx, .. }) = self.pending.pop_front() {
             self.current = Some(
                 rx.recv()
                     .map_err(|_| io::Error::other("QF worker stopped"))??,
@@ -411,11 +473,21 @@ fn queue_accounts_for_both_buffers_history_and_active_models() {
                 let plan = Limits::new(threads, budget, size);
                 let frame = size.next_multiple_of(64 << 10);
                 assert!((1..=threads.min(8)).contains(&plan.workers));
-                assert!(plan.queue > 0 && plan.dense > 0);
+                assert!(plan.queue > 0);
                 let reserved = frame * super::hybrid::WINDOW;
-                let models = plan.dense.min(plan.workers) * super::dense::MODEL as usize;
                 assert!(reserved + 2 * frame * plan.queue <= budget << 20);
-                assert!(reserved + 2 * frame * plan.dense + models <= budget << 20);
+                assert!(plan.fits(1, 1, 0));
+                for n in 1..=2 * plan.workers {
+                    for ppmd in 0..=n {
+                        let active = ppmd.min(plan.workers);
+                        let models = active * super::dense::MODEL as usize
+                            + (n.min(plan.workers) - active) * (frame + (64 << 10));
+                        assert_eq!(
+                            plan.fits(n, ppmd, n - ppmd),
+                            reserved + 2 * frame * n + models <= budget << 20
+                        );
+                    }
+                }
             }
         }
     }
@@ -423,15 +495,79 @@ fn queue_accounts_for_both_buffers_history_and_active_models() {
 
 #[cfg(test)]
 #[test]
-fn a_deferred_model_tag_survives_draining_raw_frames() -> io::Result<()> {
+fn dense_queue_balances_dictionary_size_and_peak_memory() {
+    let pending = (0..6)
+        .map(|_| Pending {
+            kind: super::dense::LZMA,
+            rx: mpsc::channel().1,
+        })
+        .collect();
+    let large = Limits::new(8, 128, LARGE);
+    assert!(large.admits(&pending, super::dense::LZMA));
+    assert!(!large.admits(&pending, super::dense::PPMD));
+    let small = Limits::new(8, 128, 768 << 10);
+    assert!(!small.admits(&pending, super::dense::LZMA));
+}
+
+#[cfg(test)]
+#[test]
+fn cached_frames_require_independent_validated_payloads() -> io::Result<()> {
+    let data = b"repeat".repeat(1024);
+    let len = data.len();
+    let crc = crc32fast::hash(&data);
+    let payload = zstd::bulk::compress(&data, 1)?;
+    assert_eq!(decode_cached(ZSTD, &payload, len, crc)?, data);
+    for kind in [
+        RAW,
+        super::hybrid::PATCH,
+        super::dense::SHUFFLED + 1,
+        ZSTD | super::hybrid::RETAIN,
+        END,
+    ] {
+        assert!(decode_cached(kind, &payload, len, crc).is_err());
+    }
+    for n in [0, 1, payload.len(), len + 1, LARGE + 1] {
+        assert!(decode_cached(ZSTD, &payload, n, crc).is_err());
+    }
+    assert!(decode_cached(ZSTD, &[], len, crc).is_err());
+    assert!(decode_cached(ZSTD, &payload, len, crc ^ 1).is_err());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn raw_blocks_reuse_one_allocation() -> io::Result<()> {
+    let bytes = vec![5; 65536];
+    let mut record = (bytes.len() as u32).to_le_bytes().repeat(2);
+    record.extend(crc32fast::hash(&bytes).to_le_bytes());
+    record.extend_from_slice(&bytes);
+    let mut block = Block::new()?;
+    for _ in 0..3 {
+        block.load(&mut record.as_slice(), RAW, false, true)?;
+        block = block.decode()?;
+        assert_eq!(block.bytes, bytes);
+        assert_eq!(block.payload.capacity(), 0);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn a_deferred_model_tag_survives_draining_mixed_frames() -> io::Result<()> {
     let raw = b"A long repeated phrase for a model. ".repeat(512);
     let mut wire = crate::indexed::LAB.to_vec();
     let mut index = Vec::new();
     let mut packed = vec![];
-    let model = super::dense::encode(&raw, &mut packed)?;
-    assert!(model >= super::dense::LZMA);
+    let model = super::dense::PPMD;
+    {
+        use std::io::Write;
+        let mut encoder = ppmd_rust::Ppmd7Encoder::new(&mut packed, 8, super::dense::MODEL)
+            .map_err(io::Error::other)?;
+        encoder.write_all(&raw)?;
+        encoder.finish(false)?;
+    }
     for i in 0..8 {
-        let (tag, data) = if i == 5 {
+        let (tag, data) = if (2..=5).contains(&i) {
             (model, &packed)
         } else {
             (RAW, &raw)

@@ -8,13 +8,14 @@ use std::{
         mpsc::{self, Receiver},
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 pub enum Task {
     Analyze(Vec<PathBuf>),
     Open(PathBuf),
     Create(Vec<PathBuf>, PathBuf),
+    Edit(PathBuf, PathBuf, engine::Edits),
     Extract(PathBuf, PathBuf),
     ExtractSelected(PathBuf, PathBuf, Vec<String>),
     Test(PathBuf),
@@ -41,13 +42,33 @@ pub struct Running {
     pub label: &'static str,
     pub job: Arc<Job>,
     pub rx: Receiver<anyhow::Result<Done>>,
-    pub started: Instant,
+    started: Instant,
+    paused_at: Option<Instant>,
+    paused_for: Duration,
+    pub creating: bool,
     pub estimate: crate::estimate::Estimate,
     pub activity: crate::estimate::Activity,
     pub archive: Option<PathBuf>,
     roots: HashMap<String, PathBuf>,
 }
 impl Running {
+    pub fn elapsed(&self) -> Duration {
+        self.paused_at
+            .unwrap_or_else(Instant::now)
+            .saturating_duration_since(self.started)
+            .saturating_sub(self.paused_for)
+    }
+
+    pub fn toggle_pause(&mut self) {
+        if let Some(since) = self.paused_at.take() {
+            self.paused_for += since.elapsed();
+            self.job.resume();
+        } else {
+            self.paused_at = Some(Instant::now());
+            self.job.pause();
+        }
+    }
+
     // The engine reports archive-relative paths. Keep the selected roots so
     // a user can distinguish same-named folders located on different drives.
     pub fn source_path(&self, name: &str) -> PathBuf {
@@ -60,6 +81,7 @@ impl Running {
     }
 
     pub fn start(ctx: &egui::Context, task: Task, job: Job) -> Self {
+        let creating = matches!(task, Task::Create(..));
         let roots = match &task {
             Task::Create(inputs, _) | Task::Analyze(inputs) | Task::Bench(inputs) => inputs
                 .iter()
@@ -75,6 +97,7 @@ impl Running {
             | Task::Repair(path, ..)
             | Task::Join(_, path)
             | Task::Create(_, path)
+            | Task::Edit(_, path, _)
             | Task::Extract(path, _)
             | Task::ExtractSelected(path, ..)
             | Task::Save(_, path) => Some(path.clone()),
@@ -84,6 +107,7 @@ impl Running {
             Task::Analyze(_) => "QuarkFold Auto · Analyzing files",
             Task::Open(_) => "Reading archive",
             Task::Create(..) => "Creating archive",
+            Task::Edit(..) => "Saving edited archive",
             Task::Extract(..) => "Extracting",
             Task::ExtractSelected(..) => "Extracting selected items",
             Task::Test(_) => "Testing archive",
@@ -109,6 +133,16 @@ impl Running {
                     Task::Create(paths, out) => {
                         let s = engine::create(out, paths, &active)?;
                         Done::Created(out.clone(), s)
+                    }
+                    Task::Edit(path, out, changes) => {
+                        let summary = engine::edit(path, out, changes, &active).map_err(|e| {
+                            if e.is::<engine::PasswordRequired>() || e.is::<engine::PasswordRejected>() {
+                                anyhow::anyhow!("Use quarkfold edit --password for encrypted archives. No copy was saved.")
+                            } else {
+                                e
+                            }
+                        })?;
+                        Done::Created(out.clone(), summary)
                     }
                     Task::Extract(path, out) => {
                         let s = engine::extract(path, out, &active)?;
@@ -172,6 +206,9 @@ impl Running {
             job,
             rx,
             started: Instant::now(),
+            paused_at: None,
+            paused_for: Duration::ZERO,
+            creating,
             estimate: Default::default(),
             activity: Default::default(),
             archive,

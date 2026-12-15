@@ -49,6 +49,7 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, v6: bool
     let level = Qf.compression_level(job.options.preset).unwrap() as i32;
     let version = if v6 { 6 } else { 5 };
     let frames = qf::encode(out, level, threads, total, version, |stream| {
+        stream.checkpoint = job.checkpoint.clone();
         // Align sizable files to independent frames in the Small preset.
         // A zero-capacity writer forwards every byte before a frame boundary.
         let mut buf = BufWriter::with_capacity(if dense { 0 } else { 256 << 10 }, stream);
@@ -117,8 +118,16 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, v6: bool
                     Kind::Recipe(recipe.length)
                 } else {
                     let mut file = Tracked(File::open(&s.path)?, job);
-                    let direct = v6 && size >= 8 << 20 && buf.buffer().is_empty();
-                    if direct {
+                    if v6 && size >= 8 << 20 {
+                        if !buf.buffer().is_empty() {
+                            // Forward a preceding small file without flushing the
+                            // encoder's current frame or draining its worker queue.
+                            // Otherwise one short file forces the entire next file
+                            // through the staging buffer.
+                            let capacity = buf.capacity();
+                            let stream = buf.into_inner().map_err(|e| e.into_error())?;
+                            buf = BufWriter::with_capacity(capacity, stream);
+                        }
                         buf.get_mut().ingest(&mut file, size)?;
                     } else {
                         ensure!(

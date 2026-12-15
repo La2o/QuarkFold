@@ -61,6 +61,22 @@ Every package includes the [CLI](#command-line). No external archiver is require
 >
 > **New in 0.2.0** · [Indexed QFold v5](#indexed-qfold-v5), [recovery records](#recovery-records), [solid 7Z](#solid-7z), [Split / Join](#split-and-join-files), ten-format comparisons, [password protection](#password-protection), [matching sections](#find-matching-sections) and a quiet [update check](#check-for-updates).
 
+## 0.6.0 development
+
+These features are available in builds from this checkout. The downloads above are for 0.5.0.
+
+- **Background and queue** · Send a creation job to the background, then use **Add** to queue more archives. Jobs run one at a time. Pause takes effect at a processing boundary. Keep the app open to resume a paused job. The queue lasts for the current session. Protected jobs request a password when they start.
+- **Restart interrupted creation** · For unprotected v6 archives, choose **Keep checkpoints…** and a private folder outside the inputs. Repeat creation with the same folder and settings after interruption. QuarkFold rereads the sources and checks every reused frame against their current bytes. The desktop app creates a `QuarkFold-checkpoints` subfolder. The CLI uses the directory given to `--resume` directly. **Checkpoints contain unencrypted data and remain on disk after success.** Delete the dedicated checkpoint folder when finished. A forced process exit can also leave an incomplete temporary file beside the destination.
+- **Edit archive** · Add, rename or remove entries in a ZIP, 7z or QFold archive. Save to a new name in the same format. The original stays intact. Rebuilding needs space for an unpacked temporary copy and the new archive. Format-specific metadata may change. For protected archives, use the CLI with `--password` on a trusted machine. Temporary files are plaintext and the new archive uses the supplied password.
+
+```sh
+quarkfold create backup.qfold photos --preset small --resume ./my-checkpoints
+quarkfold edit backup.qfold updated.qfold --rename photos vacation --add notes.txt
+quarkfold test updated.qfold
+```
+
+V6 remains the default. See the [development roadmap](ROADMAP.md), [writer results](benchmarks/v6-development/README.md), [restore results](benchmarks/v6-restore-060/README.md) and [separate v7 research](QFOLD-V7.md).
+
 ## Try it
 
 | What you want to do | In the desktop app |

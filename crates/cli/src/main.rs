@@ -13,20 +13,20 @@ use zeroize::Zeroizing;
 struct Args {
     #[command(subcommand)]
     action: Action,
-    /// Creation defaults to solid Small for 7Z and Balanced elsewhere. Bench defaults to Balanced.
+    /// Creation and editing default to solid Small for 7Z and Balanced elsewhere. Bench defaults to Balanced.
     #[arg(long, global = true, value_enum)]
     preset: Option<Level>,
     /// Maximum worker count for QuarkFold, ZIP and Zstandard creation
     #[arg(long,global=true,value_parser=clap::value_parser!(u32).range(1..=64))]
     threads: Option<u32>,
-    /// Request all available CPU threads (up to 64) for create and bench.
+    /// Request all available CPU threads (up to 64) for create, edit and bench.
     /// Codec, input size and QFold memory limits still apply.
     #[arg(long, global = true, conflicts_with = "threads")]
     max_threads: bool,
     /// QFold worker memory target in MiB (64-65536). Total process memory can be higher.
     #[arg(long, global=true, value_parser=clap::value_parser!(u32).range(64..=65536))]
     memory_mib: Option<u32>,
-    /// Prompt privately for a ZIP, 7Z or QFold password on create, list, test or extract.
+    /// Prompt privately for a ZIP, 7Z or QFold password on create, edit, list, test or extract.
     /// ZIP filenames remain visible. Never put the password on the command line.
     #[arg(long, global = true)]
     password: bool,
@@ -45,6 +45,9 @@ enum Action {
         /// Sample the inputs and append the chosen format's extension to OUTPUT
         #[arg(long, conflicts_with = "password")]
         auto: bool,
+        /// Reuse verified frames from this private directory. Keeps unencrypted cache files after exit.
+        #[arg(long, value_name="DIR", conflicts_with_all=["auto","password","legacy","indexed","deduplicate","deep_deduplicate"])]
+        resume: Option<PathBuf>,
         /// Store duplicate files once in .qfold. Checking identical files of 64 KiB or larger
         /// takes extra time. Requires the latest QuarkFold v3 reader.
         #[arg(long, conflicts_with = "auto")]
@@ -66,6 +69,20 @@ enum Action {
         output: PathBuf,
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
+    },
+    /// Rebuild ZIP, 7Z or QFold into a new archive. Needs temporary space for all unpacked files.
+    Edit {
+        archive: PathBuf,
+        output: PathBuf,
+        /// Add a file or folder at the archive root. Repeat for more.
+        #[arg(long)]
+        add: Vec<PathBuf>,
+        /// Remove an archive path and its descendants.
+        #[arg(long)]
+        remove: Vec<String>,
+        /// Rename a file or directory by archive path, using forward slashes.
+        #[arg(long,num_args=2,value_names=["FROM","TO"],action=clap::ArgAction::Append)]
+        rename: Vec<String>,
     },
     List {
         archive: PathBuf,
@@ -139,6 +156,12 @@ fn prompt_password(
             );
             (output, true)
         }
+        Action::Edit { archive, .. } => {
+            eprintln!(
+                "Edit uses temporary unpacked files and protects the new archive with the same password."
+            );
+            (archive, true)
+        }
         Action::List { archive } | Action::Test { archive } | Action::Extract { archive, .. } => {
             (archive, false)
         }
@@ -148,7 +171,7 @@ fn prompt_password(
         | Action::Bench { .. }
         | Action::Split { .. }
         | Action::Join { .. } => {
-            anyhow::bail!("Use --password only with create, list, test or extract.")
+            anyhow::bail!("Use --password only with create, edit, list, test or extract.")
         }
     };
     let format = if creating {
@@ -187,7 +210,8 @@ impl Args {
             Some(Level::Fast) => Preset::Fast,
             Some(Level::Small) => Preset::Small,
             None => match &self.action {
-                Action::Create {
+                Action::Edit { output, .. }
+                | Action::Create {
                     auto: false,
                     output,
                     ..
@@ -212,8 +236,11 @@ fn main() -> anyhow::Result<()> {
     job.options.preset = args.effective_preset()?;
     if args.max_threads {
         ensure!(
-            matches!(&args.action, Action::Create { .. } | Action::Bench { .. }),
-            "--max-threads applies to create and bench."
+            matches!(
+                &args.action,
+                Action::Create { .. } | Action::Edit { .. } | Action::Bench { .. }
+            ),
+            "--max-threads applies to create, edit and bench."
         );
         job.options.threads = engine::Options::max_threads();
     } else if let Some(n) = args.threads {
@@ -280,6 +307,18 @@ fn main() -> anyhow::Result<()> {
         job.options.deduplicate = true;
         job.options.deep_deduplicate = *deep_deduplicate;
     }
+    if let Action::Create {
+        resume: Some(path),
+        output,
+        ..
+    } = &args.action
+    {
+        ensure!(
+            Format::for_creation(output)? == Format::Qf,
+            "--resume requires .qfold output"
+        );
+        job.use_checkpoints(path)?;
+    }
     if args.password {
         prompt_password(&args.action, &mut job, rpassword::prompt_password)?;
     }
@@ -307,6 +346,7 @@ fn run(action: Action, job: &Job) -> anyhow::Result<()> {
             auto,
             mut output,
             inputs,
+            resume,
             ..
         } => {
             if auto {
@@ -325,7 +365,34 @@ fn run(action: Action, job: &Job) -> anyhow::Result<()> {
                     choice.reason
                 );
             }
-            engine::create(&output, &inputs, job)?
+            let summary = engine::create(&output, &inputs, job)?;
+            if let Some(dir) = resume {
+                eprintln!(
+                    "Reused {} bytes from verified frames. Unencrypted checkpoints retained in {}",
+                    job.reused_bytes(),
+                    dir.display()
+                );
+            }
+            summary
+        }
+        Action::Edit {
+            archive,
+            output,
+            add,
+            remove,
+            rename,
+        } => {
+            let changes = engine::Edits {
+                add,
+                remove,
+                rename: rename
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|pair| (pair[0].clone(), pair[1].clone()))
+                    .collect(),
+            };
+            engine::edit(&archive, &output, &changes, job)?
         }
         Action::Test { archive } => engine::test(&archive, job)?,
         Action::Extract {

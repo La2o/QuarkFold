@@ -1,0 +1,9 @@
+gib,run,method,bytes,create_ms,peak_kib,test_ms,test_peak_kib,extract_ms,verified
+1,1,previous,40110,157.3341,63396,16.1869,30444,,integrity
+1,1,current,40110,121.3391,63356,15.7691,30480,244.0759,byte comparison
+1,2,current,40110,122.1827,63264,15.6426,30504,,integrity
+1,2,previous,40110,110.0399,63292,15.9054,30468,,integrity
+50,1,previous,1997924,7551.7876,64172,373.2852,30952,,integrity
+50,1,current,1997924,7649.103,64228,372.0457,30948,,integrity
+50,2,current,1997924,7608.9999,64108,373.1509,30952,,integrity
+50,2,previous,1997924,8012.4481,63968,385.7774,30956,,integrity
