@@ -3,7 +3,8 @@
 Run with reference and candidate executable paths, then one or more input
 folders. Select --preset small or balanced. With --selection, also restore
 the largest file of each input in isolation. With --each, restore every file
-individually. Use --check-writer to require byte-identical candidate archives. The optional --noise-mib N
+individually. Use --check-writer to require byte-identical candidate archives.
+Use --non-solid with --seven for independent access. The optional --noise-mib N
 adds a deterministic incompressible folder to measure raw frame reuse.
 """
 import argparse
@@ -41,11 +42,13 @@ def compare(args, source, root, output):
             with archive.open("rb") as a, candidate.open("rb") as b:
                 if hashlib.file_digest(a, "sha256").digest() != hashlib.file_digest(b, "sha256").digest():
                     raise ValueError(f"Candidate writer changed the archive for {source.name}")
+    seven_method = "7z-independent" if args.non_solid else "7z"
     if args.seven:
-        solid = root / (source.name + ".7z")
-        ms, mem = timed([args.seven, "a", "-t7z", "-mx=9", "-ms=on", "-mmt=8",
-                         solid, source.name], source.parent)
-        solid_creation = (solid.stat().st_size, ms, mem)
+        seven_archive = root / (source.name + ".7z")
+        solid_flag = "-ms=off" if args.non_solid else "-ms=on"
+        ms, mem = timed([args.seven, "a", "-t7z", "-mx=9", solid_flag, "-mmt=8",
+                         seven_archive, source.name], source.parent)
+        seven_creation = (seven_archive.stat().st_size, ms, mem)
     with archive.open("rb") as stream:
         if stream.read(8) != b"QFAR\r\n\x1a\x06":
             raise ValueError("Expected a v6 reference archive")
@@ -57,16 +60,16 @@ def compare(args, source, root, output):
                 extra.extend(["--select", relative])
             methods = [("reference", args.reference), ("candidate", args.candidate)]
             if args.seven:
-                methods.append(("7z", args.seven))
+                methods.append((seven_method, args.seven))
             for n in range(args.runs + 1):
                 for pos, (method, cli) in enumerate(methods, 1):
                     with tempfile.TemporaryDirectory(dir=root) as folder:
                         out = Path(folder) / "restored"
-                        if method == "7z":
-                            cmd = [cli, "x", "-mmt=8", solid, f"-o{out}"]
+                        if args.seven and method == seven_method:
+                            cmd = [cli, "x", "-mmt=8", seven_archive, f"-o{out}"]
                             if selected:
                                 cmd.extend(["-spd", "--", relative])
-                            info = solid_creation
+                            info = seven_creation
                         else:
                             cmd = [cli, "extract", archive, out, "--threads", "8", *extra]
                             info = creation
@@ -98,12 +101,15 @@ def main():
     mode.add_argument("--each", action="store_true", help="restore each member in isolation")
     parser.add_argument("--check-writer", action="store_true", help="require matching archive SHA-256")
     parser.add_argument("--seven", type=Path, help="optional 7z CLI, solid level 9")
+    parser.add_argument("--non-solid", action="store_true", help="disable 7z solid blocks for random access")
     parser.add_argument("--noise-mib", type=int, default=0)
     parser.add_argument("--memory", nargs="+", type=int, default=[0],
                         help="worker memory targets in MiB, 0 means automatic")
     parser.add_argument("--runs", type=int)
     parser.add_argument("--work", type=Path)
     args = parser.parse_args()
+    if args.non_solid and not args.seven:
+        parser.error("--non-solid requires --seven")
     if args.seven:
         args.seven = args.seven.resolve(strict=True)
     methods = 3 if args.seven else 2
