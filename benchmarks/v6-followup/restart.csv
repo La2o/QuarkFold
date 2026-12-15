@@ -1,0 +1,2 @@
+source_bytes,files,reused_bytes,archive_bytes,retry_ms,restore_ms,restore_peak_kib,abandoned_stages,verified
+1073741846,2,146800640,67238264,250.0,230.0286,32584,0,byte comparison

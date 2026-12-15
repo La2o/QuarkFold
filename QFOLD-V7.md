@@ -1,6 +1,6 @@
 # QFold v7 research
 
-**Keep v6 Balanced as the default.** In these tests a bounded index helped when identical data reappeared far apart, and an existing base file made a small incremental transfer possible. The release writer produced smaller archives and ran faster on all five public inputs.
+**Keep v6 Balanced as the default.** In these tests a bounded index helped when identical data reappeared far apart, and an existing base file made a small incremental transfer possible. The release writer produced smaller standalone archives on all five public Silesia inputs and all five package updates. Revision 3 substantially shrank several updates when the receiver already had the base.
 
 This [Rust example](crates/engine/examples/v7_research.rs) reads one regular file and restores its bytes. Its test extension is `.q7lab`. The desktop app and production CLI do not use this format. Keep originals. The example has no encryption, file names, timestamps, directory tree, recovery records or selective extraction. Use stable, non-sensitive input copies and a separate empty output path. The format can change.
 
@@ -31,6 +31,25 @@ For an incremental backup, **keep the exact uncompressed base**. The reader chec
 - **16-bit numeric data.** A probe of up to 4 KiB checks for nearby little-endian values. The writer tries modulo-65,536 differences with separate low and high byte planes, preserves any odd tail, and compares the compressed result with normal Zstandard level 3 and raw bytes. The transform reverses by adding the differences in order.
 - **Dictionary training.** For targets of at least 1 MiB, `train` samples 256 evenly spaced 2 KiB regions and trains a Zstandard dictionary of up to 16 KiB. Each literal can also try compression with that dictionary. The program writes two temporary candidates and keeps the trained one only when its complete file, including the dictionary, is smaller. Allow scratch space for both. Training can expose target samples inside the archive.
 
+## Current writer and incremental revision 3
+
+**Standalone archives still use revision 2.** For normal creation and target training, the writer groups adjacent unmatched chunks into literal records up to 512 KiB. It flushes each group before a reference. The index keeps the individual chunk boundaries. A history reference can therefore point into an earlier grouped record. This gives Zstandard a larger context without changing the decoder. The `baseline` command disables grouping and reproduces the previous revision 2 encoding policy.
+
+**Incremental creation uses revision 3.** The [patch module](crates/engine/examples/v7_research/patch.rs) tries a local dictionary for each changed chunk. Exact whole-chunk base and history matches keep their existing representation. For the remaining chunks, the encoder follows these steps.
+
+1. Split the base chunks into smaller FastCDC regions with 1, 4 and 16 KiB minimum, target and maximum sizes. Save the first endpoint for up to 262,144 distinct cut hashes.
+2. Look for matching endpoints in a changed target chunk. Their median displacement predicts where similar data may now be. A hash hit only chooses a dictionary. It never directly substitutes base bytes.
+3. Read a bounded window around that prediction. Its length is the minimum of the target chunk length plus 32 KiB, 512 KiB and the base size. Skip a window whose prefix would identify a formatted Zstandard dictionary.
+4. Try the target with those raw dictionary bytes at Zstandard level 3. Keep it only if the frame and its 12-byte range descriptor together beat the best literal. A stored dictionary trained on the current target can still win in `train` mode. Incremental mode keeps individual chunks separate to preserve exact-base matching and local alignment.
+
+With a base, `baseline` produces the old revision 2 exact-reference encoding. Both paths rehash the base before publishing to detect changes after indexing. Use immutable snapshots for both inputs. The digest check cannot make live files into consistent snapshots.
+
+### Reader and recovery review
+
+The reader accepts revisions 1, 2 and 3. Only revision 3 permits tag 9. It requires a raw base verified by SHA-256, checks offset arithmetic and dictionary length before allocation, bounds decoded data per record, then checks the final SHA-256, CRC and end of stream before publishing. Tests cover invalid ranges, missing and altered bases, disallowed tags under older headers and a mismatched output digest even with a valid outer CRC.
+
+**Decision.** Keep revision 3 out of production. A lost base makes the incremental file unusable. One corrupt record prevents whole-file recovery, and this prototype has no per-member index, repair records, password protection or authenticated manifest. A recovery workflow would need independently restorable full backups, redundant verified base storage and a tested way to locate each base by its digest. Readers would need format and resource-limit review on independent systems before a production version change.
+
 ## Revision 2 filter selection
 
 The [filters](crates/engine/examples/v7_research/filters.rs) read up to 4 KiB of header data to select a candidate. The encoder measures the complete candidate payload after Zstandard level 3, including any parameter byte. It keeps the candidate only when it beats both raw storage and the best existing compressed form. A trained dictionary can still beat the selected payload. Each tag uses the same nine-byte record header.
@@ -43,11 +62,71 @@ To disable these additions, use the `control` operation in place of `pack`. It e
 
 ### Stream layout
 
-All numbers use little-endian unsigned encoding. The eight-byte header `51 37 4c 41 42 0d 0a 02` identifies revision 2. Revision 1 ends in `01`. Next come the decoded length (u64), a base-present flag (u8), the 32-byte base SHA-256 when present, and the dictionary length (u32) and bytes.
+All numbers use little-endian unsigned encoding. The eight-byte header `51 37 4c 41 42 0d 0a 02` identifies revision 2. Revision 1 ends in `01`. Incremental revision 3 ends in `03` and requires the base-present flag. Next come the decoded length (u64), a base-present flag (u8), the 32-byte base SHA-256 when present, and the dictionary length (u32) and bytes.
 
-Each record contains a tag (u8), decoded length (u32), payload length (u32) and payload bytes. Tags 0–3 denote raw, Zstandard, transformed Zstandard and dictionary Zstandard. Tags 4–5 contain an eight-byte offset into the base and prior output, respectively. Revision 2 also permits filter tags 6–8 as described above. Only the last record can decode to fewer than 32 KiB. Records stop at the declared output length. A 32-byte output SHA-256 and CRC-32 over all preceding archive bytes follow. The reader rejects trailing bytes.
+Each record contains a tag (u8), decoded length (u32), payload length (u32) and payload bytes. Tags 0–3 denote raw, Zstandard, transformed Zstandard and dictionary Zstandard. Tags 4–5 contain an eight-byte offset into the base and prior output, respectively. Revision 2 also permits filter tags 6–8 as described above. Revision 3 adds tag 9 with a base offset (u64), dictionary byte length (u32, 1 through 524,288) and the compressed frame. Only the last record can decode to fewer than 32 KiB. Records stop at the declared output length. A 32-byte output SHA-256 and CRC-32 over all preceding archive bytes follow. The reader rejects trailing bytes.
 
-## Windows x64 filter comparison
+## New Windows x64 comparisons
+
+### Public package updates
+
+[All trials](crates/engine/examples/v7_research/versions.csv) · [Benchmark runner](crates/engine/examples/v7_research/compare.py)
+
+Each pair uses two published source archives from the local Cargo cache. We removed only the outer gzip layer, preserving TAR headers, package paths and content. These five version pairs were separate from the earlier filters and Silesia tests. They represent source packages, a narrow workload. The CSV contains hashes of both inputs, per-process peak working sets, input bytes encoded by each dictionary or base reference and the combined retained size.
+
+| Package and versions | V6 standalone | V7 before grouping | V7 grouped | V7 exact delta | V7 dictionary delta | Raw base + dictionary delta |
+|---|---:|---:|---:|---:|---:|---:|
+| libc 0.2.190 → 0.2.191 | ✅ 714,519 | 845,456 | 809,547 | 802,012 | ✅ 62,961 | 5,014,001 |
+| quick-xml 0.41.0 → 0.42.0 | ✅ 222,624 | 262,323 | 241,747 | 262,355 | ✅ 226,453 | 1,649,813 |
+| brotli 9.0.0 → 9.1.5 | ✅ 804,486 | 922,470 | 900,696 | 419,112 | ✅ 73,676 | 4,693,452 |
+| windows-sys 0.60.2 → 0.61.2 | ✅ 2,415,069 | 2,756,271 | 2,700,870 | 2,313,974 | ✅ 217,228 | 18,665,612 |
+| lzma-rust2 0.25.0 → 0.26.1 | ✅ 235,352 | 264,375 | 248,823 | 264,407 | ✅ 9,445 | 1,326,821 |
+
+Values are bytes. Checks compare standalone archives with each other and incremental transfers with each other. Both deltas require the raw base, counted once in the final column for the new delta. The base and delta together exceed the standalone v6 archive for every pair. The incremental transfer alone was smaller than standalone v6 on four of five updates. The quick-xml delta cost 3,829 bytes more than v6. Training a separate target dictionary failed to reduce any grouped result after paying its storage cost.
+
+| Update | V6 create / restore ms | V7 grouped create / restore ms | Exact delta create / restore ms | Dictionary delta create / restore ms |
+|---|---:|---:|---:|---:|
+| libc | 15.0 / 10.4 | 22.9 / 12.3 | 31.3 / 15.2 | 53.0 / 15.9 |
+| quick-xml | 10.3 / 8.6 | 10.8 / 7.5 | 13.3 / 9.0 | 17.6 / 9.2 |
+| brotli | 19.7 / 11.0 | 24.0 / 13.8 | 28.4 / 15.2 | 39.7 / 15.4 |
+| windows-sys | 24.6 / 14.6 | 58.0 / 29.4 | 90.0 / 37.2 | 157.2 / 38.9 |
+| lzma-rust2 | 11.5 / 10.0 | 16.0 / 9.4 | 16.8 / 10.3 | 23.0 / 10.7 |
+
+### Repeating the previous inputs
+
+[General results](crates/engine/examples/v7_research/combined.csv) · [Profile results](crates/engine/examples/v7_research/combined-profiles.csv)
+
+| Input | V6 bytes | V7 grouped bytes | V7 trained bytes | V6 create / restore ms | V7 grouped create / restore ms |
+|---|---:|---:|---:|---:|---:|
+| far.bin | 52,429,393 | ✅ 44,085,778 | ✅ 44,085,778 | 35.7 / 29.6 | 106.5 / 43.8 |
+| edited.bin | 8,388,678 | ✅ 8,388,625 | — | 14.8 / 13.4 | 24.7 / 13.0 |
+| dickens | ✅ 3,521,873 | 3,829,982 | 3,829,982 | 21.1 / 11.4 | 56.1 / 20.9 |
+| mozilla | ✅ 18,236,102 | 19,017,729 | 18,982,674 | 39.6 / 22.1 | 225.4 / 76.8 |
+| x-ray | ✅ 3,780,665 | 3,791,857 | 3,791,857 | 10.7 / 10.4 | 84.2 / 39.1 |
+| xml | ✅ 603,365 | 694,360 | 694,360 | 11.4 / 9.4 | 20.1 / 11.5 |
+| osdb | ✅ 3,486,832 | 3,605,954 | 3,538,311 | 20.8 / 13.6 | 43.5 / 20.3 |
+| events.sqlite | ✅ 171,367 | 219,971 | 219,971 | 10.7 / 8.3 | 13.5 / 8.0 |
+| raster16.bin | ✅ 627,418 | 687,480 | 687,480 | 9.5 / 8.5 | 24.5 / 14.1 |
+| quarkfold.exe | ✅ 2,856,503 | 2,875,917 | 2,875,917 | 15.3 / 10.8 | 53.5 / 17.7 |
+
+Checks mark the smallest standalone size. The edited synthetic file also took **1,201 bytes** as an incremental transfer with a verified 8,388,608-byte base. Keeping both costs **8,389,809 bytes**. These synthetic edits preserve most of the original data. V7 lacks filenames and archive metadata, which matters in the 53-byte standalone margin on that input.
+
+### Method
+
+The reference is the Windows x64 0.5.0 CLI with default threading and v6 Balanced. V7 uses a single-threaded example. Each setting had one warmup followed by six measured trials per package pair and four per earlier input, with setting order rotated. Each of the 340 measured restores and 70 warmups passed a byte comparison. Times are medians including process startup, I/O, base checks where applicable and integrity checks. Other development tasks ran on this machine during testing, so treat time differences as indicative. These are local trials, pending independent replication.
+
+Build the example above and run the following with Python 3.11 or newer. The versions directory must contain both original `name-version.crate` downloads for every pair in the table. Substitute paths for the release binary, Silesia inputs and package directory.
+
+```powershell
+$bench = 'crates/engine/examples/v7_research/compare.py'
+$v6 = 'release/quarkfold.exe'
+$v7 = 'target/release/examples/v7_research.exe'
+python -B $bench $v6 $v7 --versions path/to/crate-cache > versions.csv
+python -B $bench $v6 $v7 --profiles $v6 > combined-profiles.csv
+python -B $bench $v6 $v7 silesia/dickens silesia/mozilla silesia/x-ray silesia/xml silesia/osdb > combined.csv
+```
+
+## Earlier Windows x64 filter comparison (revision 2)
 
 [All 48 measured runs](crates/engine/examples/v7_research/profiles.csv) · [Input generator and verification](crates/engine/examples/v7_research/compare.py)
 
@@ -85,10 +164,61 @@ Checks mark the smallest standalone size and the faster create and restore pair 
 
 **Incremental result.** The edited target is 8,388,397 bytes. When the reader already had the exact 8,388,608-byte base, the change file took 44,474 bytes to transfer. Retaining both files costs **8,433,082 bytes**. This exceeds the standalone v6 archive. Incremental creation and restore took 35.1 and 17.8 ms, including base reads. The generated revision deliberately retains most source bytes.
 
-Run from the checkout with Python 3.11 or later. Substitute the release CLI path, example path and local corpus paths. Without public files the two generated tests still run. The command uses the chosen example binary. A new build will include the revision 2 filters, so the earlier results may differ.
+Run from the checkout with Python 3.11 or later. Substitute the release CLI path, example path and local corpus paths. Without public files the two generated tests still run. The command uses the chosen example binary. Use a historical checkout to reproduce older writer behavior. The current example includes filters and grouped literals.
 
 ```sh
 python -B crates/engine/examples/v7_research/compare.py release/quarkfold target/release/examples/v7_research silesia/dickens silesia/mozilla silesia/x-ray silesia/xml silesia/osdb > results.csv
 ```
 
-The next comparison should group unmatched literals into larger v6-style frames, retain the index only for workloads likely to benefit, and measure on previously unseen versions of real datasets before considering a format change.
+## Binary updates across two builds
+
+[Measured rows](benchmarks/v6-followup/binaries.csv) · [Runner](benchmarks/v6-followup/binaries.py)
+
+The source-package comparison above uses real third-party projects. This additional check uses QuarkFold's own CLI and desktop binaries from the [0.4.0](https://github.com/La2o/QuarkFold/tree/a25b05b9f309709d88813345a05574853a345363) and [0.5.0](https://github.com/La2o/QuarkFold/tree/dcb5ca401192e377fccd5c633fa29ae70f8cd43f) build artifacts. The tests ran on Windows. The platform column identifies the target binary. The benchmark handled executables as data. The full and delta columns measure bytes for the newer binary. A delta only restores with the older binary. All 96 timed restores and 24 warmups matched every byte.
+
+| Build | File | V6 full | V7 full | Exact delta | Dictionary delta | Base + new delta |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| windows | quarkfold.exe | 2,856,503 | 2,875,917 | 2,802,261 | 592,296 | 7,069,608 |
+| windows | quarkfold-desktop.exe | 5,818,438 | 5,886,110 | 5,186,245 | 949,831 | 13,861,959 |
+| ubuntu | quarkfold | 2,913,732 | 3,098,795 | 2,967,514 | 495,796 | 7,141,492 |
+| ubuntu | quarkfold-desktop | 7,749,946 | 7,979,997 | 7,077,452 | 1,276,250 | 18,923,202 |
+| macos | quarkfold | 2,570,444 | 2,752,911 | 2,367,059 | 510,880 | 6,060,992 |
+| macos | quarkfold-desktop | 5,454,869 | 5,723,785 | 4,330,876 | 834,607 | 12,184,159 |
+
+V6 produced the smaller standalone copy in every case. The dictionary delta transferred 79–84% fewer bytes than v6 when the exact older file was already present. Keeping the base just for this purpose cost more storage in all six cases. These inputs come from the same project and may share more structure than unrelated binary backups.
+
+To repeat, place each build's three original CI ZIPs in its own folder and pass the two directories in chronological order. The script expects QuarkFold-windows-latest.zip, QuarkFold-ubuntu-latest.zip and QuarkFold-macos-latest.zip. File digests are recorded in the CSV.
+
+```sh
+python -B benchmarks/v6-followup/binaries.py release/quarkfold.exe target/release/examples/v7_research.exe artifacts/release-a25b05b artifacts/release-dcb5ca4 > local-binaries.csv
+```
+
+## Retaining two versions
+
+[Raw measurements](benchmarks/v6-followup/retained.csv) · [Test runner](benchmarks/v6-followup/versions.py)
+
+A user keeping two versions can compress the original too. We tested this by storing the first version as v6 Balanced and keeping either a full second v6 archive or a v7 delta. The delta path first extracted the older version to a fresh directory and then applied the patch. Four measured rounds alternated order after a warmup. All 88 measured restores and 22 warmups verified the resulting bytes. The delta path also compared the restored base.
+
+| Newer file | Two v6 copies (bytes) | V6 base + v7 delta (bytes) | Storage saved | Full ms | Via base ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| libc-0.2.191 | 1,427,071 | 775,513 | +45.7% | 8.66 | 22.66 |
+| quick-xml-0.42.0 | 444,593 | 448,422 | -0.9% | 7.59 | 16.24 |
+| brotli-9.1.5 | 1,543,972 | 813,162 | +47.3% | 8.68 | 21.85 |
+| windows-sys-0.61.2 | 4,832,350 | 2,634,509 | +45.5% | 12.60 | 48.29 |
+| lzma-rust2-0.26.1 | 466,618 | 240,711 | +48.4% | 7.39 | 15.31 |
+| windows quarkfold.exe | 5,517,309 | 3,253,102 | +41.0% | 10.08 | 126.41 |
+| windows quarkfold-desktop.exe | 11,580,000 | 6,711,393 | +42.0% | 12.68 | 169.26 |
+| ubuntu quarkfold | 5,791,141 | 3,373,205 | +41.8% | 9.75 | 29.58 |
+| ubuntu quarkfold-desktop | 15,498,762 | 9,025,066 | +41.8% | 14.50 | 52.60 |
+| macos quarkfold | 5,059,155 | 2,999,591 | +40.7% | 9.21 | 26.33 |
+| macos quarkfold-desktop | 10,845,645 | 6,225,383 | +42.6% | 11.62 | 40.50 |
+
+Storage for both versions fell by 40.7–48.4% on 10 of 11 pairs. The quick-xml pair grew by 0.9%. Restoring the newest file through the base was slower in every case and needed additional temporary space. Timings measure the sum of two sequential processes for delta recovery and one for direct extraction, including I/O. This comparison uses a compressed base on disk. It does not include a catalog or a remote download.
+
+Use the same Cargo cache and binary build folders as above. The v6 reader for the benchmark was the public 0.5.0 Windows CLI.
+
+```sh
+python -B benchmarks/v6-followup/versions.py release/quarkfold.exe target/release/examples/v7_research.exe path/to/crate-cache artifacts/release-a25b05b artifacts/release-dcb5ca4 > local-retained.csv
+```
+
+For future backup work, try one verified base with independent updates. Keep the full version when it costs less. Test recovery from a damaged or missing base before considering app integration.
