@@ -15,6 +15,8 @@ struct Slot {
     retain: bool,
     #[cfg(feature = "hybrid-lab")]
     level: i32,
+    #[cfg(feature = "hybrid-lab")]
+    constant: Option<(usize, u8)>,
     raw: Vec<u8>,
     packed: Vec<u8>,
     encoder: zstd::bulk::Compressor<'static>,
@@ -40,6 +42,8 @@ impl Slot {
             retain: false,
             #[cfg(feature = "hybrid-lab")]
             level,
+            #[cfg(feature = "hybrid-lab")]
+            constant: None,
             raw,
             packed: Vec::with_capacity(zstd::zstd_safe::compress_bound(size)),
             encoder,
@@ -50,6 +54,19 @@ impl Slot {
 
     fn compress(mut self) -> io::Result<Self> {
         let raw = &self.raw;
+        #[cfg(feature = "hybrid-lab")]
+        if self.hybrid.is_some() {
+            // Large sparse files can contain thousands of identical fill
+            // frames. Only reuse this slot's own independent payload and CRC
+            // after checking every byte, never just a sample or a hash.
+            let fill = (raw.len() >= 256 << 10 && !self.retain && raw[1..] == raw[..raw.len() - 1])
+                .then(|| (raw.len(), raw[0]));
+            if fill.is_some() && self.constant == fill && self.kind != super::hybrid::PATCH {
+                self.hybrid = None;
+                return Ok(self);
+            }
+            self.constant = fill;
+        }
         self.crc.reset();
         self.crc.update(raw);
         self.packed.clear();
@@ -487,6 +504,33 @@ impl Write for Encoder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "hybrid-lab")]
+    #[test]
+    fn fill_reuse_checks_the_tail_value_and_length() -> io::Result<()> {
+        let plan = Plan::new(3, 2, 16 << 20);
+        let mut slot = Slot::new(&plan, 0, vec![])?;
+        let mut history = super::super::hybrid::History::default();
+        for (n, byte, tail) in [
+            (BLOCK, 0, 0),
+            (BLOCK, 0, 0),
+            (BLOCK, 0, 1),
+            (BLOCK, 0, 0),
+            (BLOCK, 3, 3),
+            (BLOCK - 1, 3, 3),
+        ] {
+            slot.raw = vec![byte; n];
+            slot.raw[n - 1] = tail;
+            let task = history.prepare(&slot.raw, slot.level);
+            slot.retain = task.retain();
+            slot.hybrid = Some(task);
+            slot = slot.compress()?;
+            assert_eq!(slot.crc.clone().finalize(), crc32fast::hash(&slot.raw));
+            assert_eq!(slot.kind, ZSTD);
+            assert_eq!(zstd::bulk::decompress(&slot.packed, n)?, slot.raw);
+        }
+        Ok(())
+    }
 
     #[cfg(feature = "hybrid-lab")]
     #[test]
