@@ -16,9 +16,9 @@ The published 0.6.0 binaries are the baseline. Keep v6 Balanced as the default. 
 | 4 | Adaptive splitting | [One boundary at a time](benchmarks/v6-split/README.md#individual-boundary-follow-up) saved 0.12% across seven public inputs and slowed creation. [Repeating on the twelve packages](benchmarks/v6-split/README.md#package-boundaries) saved just 518 bytes. Keep the standard writer unchanged. |
 | 5 | Monitor changes | One display is active. The physical multi-monitor check remains open. |
 | 6 | Updates | The live service and 0.6.0 package verification checks passed. 0.6.0 is still the latest signed release. Test the live upgrade when a newer stable installer exists. |
-| 7 | Validation | 188 workspace tests, 28 lab tests and ten harness checks passed locally, along with compatibility, formatting and Clippy. Three optional engine tests passed, including solid 7z and password interoperability. The [Windows and Ubuntu exchange](benchmarks/compact-070/README.md#cross-platform-recovery) passed in both directions. [Windows, Linux and Zarr passed](https://github.com/La2o/QuarkFold/actions/runs/49578492946). [Intel macOS passed the workspace tests](https://github.com/La2o/QuarkFold/actions/runs/49579218061). The Apple silicon cross-build and native runner retry are pending. |
+| 7 | Validation | 188 workspace tests, 28 lab tests and ten harness checks passed locally, along with compatibility, formatting and Clippy. Three optional engine tests passed, including solid 7z and password interoperability. The [Windows and Ubuntu exchange](benchmarks/compact-070/README.md#cross-platform-recovery) passed in both directions. [Windows, Linux and Zarr passed](https://github.com/La2o/QuarkFold/actions/runs/49578492946). [Intel macOS passed 213 workspace and lab tests](https://github.com/La2o/QuarkFold/actions/runs/49585543710). The CLI and desktop cross-builds passed Apple silicon architecture and code-signature checks. GitHub cancelled the native arm64 job after repeated capacity shortages. |
 
-This pass added **4,388 verified timed trials**. The [main tables](benchmarks/compact-070/RESULTS.md) cover 2,874, including 684 across [two](https://github.com/La2o/QuarkFold/actions/runs/49575068888/job/152650752093) [hosted Windows jobs](https://github.com/La2o/QuarkFold/actions/runs/49578492946/job/152663053656). The development scheduler added 360, the split studies 452 and the three v7 comparisons 702. Warmups and the initial pass below are excluded.
+This pass added **4,388 verified timed trials**. The [main tables](benchmarks/compact-070/RESULTS.md) cover 2,874, including 684 across the [first Windows job](https://github.com/La2o/QuarkFold/actions/runs/49575068888/job/152650752093) and [repeat](https://github.com/La2o/QuarkFold/actions/runs/49578492946/job/152663053656). The development scheduler added 360, the split studies 452 and the three v7 comparisons 702. Warmups and the initial pass below are excluded.
 
 ### Initial checks
 
@@ -90,6 +90,8 @@ Keep prototypes isolated from the archive writer and from private research. Chec
 - [x] [Pick the smaller verified representation](benchmarks/v7-retention/results.csv) and reject missing, incorrect and corrupt bases. Keeping two versions saved 42.1% overall on eleven pairs, including each compressed base.
 
 ## Next checks
+
+- [ ] Run the [native Apple silicon job](https://github.com/La2o/QuarkFold/actions/runs/49578492946/job/152680467729) when hosted capacity is available. The Intel runner verified the binaries without executing them on arm64.
 
 - [ ] Test the first live in-app upgrade from 0.6.0 when a newer signed version is published.
 - [x] Recheck Small memory use and restore speed at three budgets on a [second Windows machine](benchmarks/restore-070/RESULTS.md#small-restores-on-hosted-windows).
