@@ -5,11 +5,12 @@ use crate::qf::hybrid::{self, PATCH, RETAIN, WINDOW};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Read, Seek, SeekFrom},
+    rc::Rc,
 };
 
 #[derive(Default)]
 pub(crate) struct Selection {
-    verified: BTreeMap<usize, Vec<u8>>,
+    verified: BTreeMap<usize, Rc<Vec<u8>>>,
 }
 
 fn load(input: &mut (impl Read + Seek), (offset, frame): (u64, Frame)) -> io::Result<Block> {
@@ -48,7 +49,7 @@ fn enqueue(pending: &mut BTreeSet<usize>, i: usize, mask: u8) -> io::Result<()> 
 }
 
 impl Selection {
-    fn store(&mut self, i: usize, bytes: Vec<u8>) {
+    fn store(&mut self, i: usize, bytes: Rc<Vec<u8>>) {
         self.verified.insert(i, bytes);
         while self.verified.len() > WINDOW {
             self.verified.pop_first();
@@ -64,7 +65,7 @@ impl Selection {
                 let source = i.checked_sub(back as usize).ok_or_else(invalid)?;
                 self.verified
                     .get(&source)
-                    .map(Vec::as_slice)
+                    .map(|bytes| bytes.as_slice())
                     .ok_or_else(invalid)
             })?;
             if crc32fast::hash(&block.bytes) != block.crc {
@@ -79,7 +80,7 @@ impl Selection {
         input: &mut (impl Read + Seek),
         index: usize,
         mut locate: impl FnMut(usize) -> io::Result<(u64, Frame)>,
-    ) -> io::Result<Vec<u8>> {
+    ) -> io::Result<Rc<Vec<u8>>> {
         if let Some(data) = self.verified.get(&index) {
             return Ok(data.clone());
         }
@@ -110,7 +111,7 @@ impl Selection {
                         return Err(invalid());
                     }
                     self.resolve(i, &mut source)?;
-                    source.bytes
+                    Rc::new(source.bytes)
                 };
                 self.store(i, data);
             }
@@ -121,10 +122,13 @@ impl Selection {
                 }
             }
         }
+        // Share verified data with the output cursor. A second full frame
+        // copy is unnecessary even if the cursor outlives cache eviction.
+        let bytes = Rc::new(target.bytes);
         if target.retain {
-            self.store(index, target.bytes.clone());
+            self.store(index, Rc::clone(&bytes));
         }
-        Ok(target.bytes)
+        Ok(bytes)
     }
 }
 
@@ -168,7 +172,8 @@ fn selection_walks_long_chains_and_reuses_checked_sources() -> io::Result<()> {
             loaded.insert(i);
             Ok(index[i])
         })?;
-        assert_eq!(out, bytes);
+        assert_eq!(*out, bytes);
+        assert!(Rc::ptr_eq(&out, &selection.verified[&target]));
         assert_eq!(loaded.len(), limit);
         assert!(selection.verified.len() <= WINDOW);
     }

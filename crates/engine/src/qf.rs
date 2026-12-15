@@ -2,6 +2,8 @@
 use std::io::{self, Read};
 
 mod branch;
+mod checkpoint;
+pub(super) use checkpoint::Cache;
 mod delta;
 mod dense;
 mod encoder;

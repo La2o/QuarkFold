@@ -44,6 +44,29 @@ impl Slot {
         })
     }
 
+    fn with_checkpoint(mut self, cache: Option<std::sync::Arc<super::Cache>>) -> io::Result<Self> {
+        // Frames using the rolling window are context dependent. Never let
+        // an earlier job override the current search for a better patch.
+        let Some(cache) = cache.filter(|_| !self.retain) else {
+            return self.compress();
+        };
+        let path = cache.key(&self.raw, self.level);
+        if let Some((kind, payload)) = cache.lookup(&path, &self.raw)? {
+            self.crc.reset();
+            self.crc.update(&self.raw);
+            self.kind = kind;
+            self.hybrid = None;
+            self.constant = None;
+            self.packed = payload;
+            return Ok(self);
+        }
+        let slot = self.compress()?;
+        if slot.kind != RAW && slot.kind != super::hybrid::PATCH {
+            cache.save(&path, slot.kind, &slot.packed)?;
+        }
+        Ok(slot)
+    }
+
     fn compress(mut self) -> io::Result<Self> {
         let raw = &self.raw;
         if self.hybrid.is_some() {
@@ -315,6 +338,7 @@ pub(crate) fn encode(
         _ => MAGIC,
     })?;
     let mut writer = Encoder {
+        checkpoint: None,
         out,
         plan,
         pool,
@@ -340,6 +364,7 @@ pub(crate) fn encode(
 }
 
 pub(crate) struct Encoder<'a> {
+    pub(crate) checkpoint: Option<std::sync::Arc<super::Cache>>,
     out: &'a mut dyn Write,
     plan: Plan,
     pool: Option<rayon::ThreadPool>,
@@ -370,12 +395,13 @@ impl Encoder<'_> {
         };
         if let Some(pool) = &self.pool {
             let (tx, rx) = mpsc::channel();
+            let cache = self.checkpoint.clone();
             pool.spawn_fifo(move || {
-                let _ = tx.send(slot.compress());
+                let _ = tx.send(slot.with_checkpoint(cache));
             });
             self.pending.push_back(rx);
         } else {
-            let mut done = slot.compress()?;
+            let mut done = slot.with_checkpoint(self.checkpoint.clone())?;
             self.emit(&mut done)?;
             done.raw.clear();
             self.current = Some(done);

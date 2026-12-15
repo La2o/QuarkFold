@@ -5,6 +5,8 @@ use zip::{ZipArchive, ZipWriter, write::FileOptions};
 
 mod auto;
 mod dedup;
+mod edit;
+pub use edit::{Edits, edit};
 mod sections;
 mod seven;
 mod v5;
@@ -182,6 +184,17 @@ pub(super) fn create_mode(
     format: Format,
     mode: QfoldMode,
 ) -> Result<Summary> {
+    build(output, inputs, job, format, mode, None)
+}
+
+fn build(
+    output: &Path,
+    inputs: &[PathBuf],
+    job: &Job,
+    format: Format,
+    mode: QfoldMode,
+    edits: Option<(&Path, &Edits)>,
+) -> Result<Summary> {
     let legacy_matching = job.options.deduplicate || job.options.deep_deduplicate;
     let indexed = match mode {
         QfoldMode::Auto => format == Qf && !legacy_matching,
@@ -201,6 +214,12 @@ pub(super) fn create_mode(
         "Indexed mode requires .qfold without legacy deduplication flags"
     );
     let v6 = indexed && mode != QfoldMode::Indexed;
+    if job.checkpoint.is_some() {
+        ensure!(
+            v6 && !job.has_password(),
+            "Checkpoints require unencrypted QFold v6"
+        );
+    }
     ensure!(format.writable(), ".{} is read-only", format.ext());
     ensure!(
         (1..=64).contains(&job.options.threads),
@@ -209,13 +228,31 @@ pub(super) fn create_mode(
     let output = destination(output)?;
     job.begin("Scanning", format);
     job.archive_bytes(0);
-    let (sources, index) = collect(inputs, Some(&output), job)?;
+    // An edit reads the original into a private staging area. Only the final
+    // archive is published, after validating the newly encoded output.
+    let workspace;
+    let (sources, index) = if let Some((archive, changes)) = edits {
+        workspace = edit::workspace()?;
+        edit::plan(archive, changes, &output, workspace.path(), job)?
+    } else {
+        collect(inputs, Some(&output), job)?
+    };
+    if let Some(cache) = &job.checkpoint {
+        ensure!(
+            !sources.iter().any(|s| cache.path.starts_with(&s.path))
+                && !output.starts_with(&cache.path)
+                && cache.path != output,
+            "Use a separate checkpoint directory outside the inputs and away from the output"
+        );
+        cache.prepare()?;
+    }
     job.phase("Archiving", sources.len());
     job.total.store(index.bytes, Relaxed);
     job.done.store(0, Relaxed);
     let parent = output.parent().unwrap();
     let stage = if format == Qf
         && !indexed
+        && edits.is_none()
         && !job.has_password()
         && let [s] = sources.as_slice()
         && !s.entry.dir
@@ -225,7 +262,13 @@ pub(super) fn create_mode(
         job.item(0, &s.entry.name);
         compact_archive(s, parent, job)?
     } else {
-        let mut stage = tempfile::NamedTempFile::new_in(parent)?;
+        let mut stage = if edits.is_some() {
+            tempfile::Builder::new()
+                .suffix(&format!(".{}", format.ext()))
+                .tempfile_in(parent)?
+        } else {
+            tempfile::NamedTempFile::new_in(parent)?
+        };
         let target = Output {
             inner: stage.as_file_mut(),
             job,
@@ -276,6 +319,14 @@ pub(super) fn create_mode(
     job.phase("Saving archive", sources.len());
     job.check()?;
     let summary = index.summary(stage.as_file().metadata()?.len());
+    if edits.is_some() {
+        let checked = crate::test(stage.path(), job)?;
+        ensure!(
+            checked.bytes == summary.bytes && checked.count == summary.count,
+            "Edited archive differs from plan"
+        );
+        job.check()?;
+    }
     stage.persist_noclobber(output)?;
     Ok(summary)
 }

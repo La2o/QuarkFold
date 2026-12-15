@@ -24,7 +24,7 @@ pub use read::extract_selected;
 mod read;
 pub mod recovery;
 pub mod volumes;
-pub use pack::{Recommendation, create, recommend};
+pub use pack::{Edits, Recommendation, create, edit, recommend};
 pub use read::{extract, list, list_with_index, test};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -336,12 +336,47 @@ pub struct Job {
     pub done: AtomicU64,
     pub total: AtomicU64,
     pub cancelled: AtomicBool,
+    pub(crate) checkpoint: Option<std::sync::Arc<qf::Cache>>,
+    paused: AtomicBool,
+    gate: std::sync::Mutex<()>,
+    wake: std::sync::Condvar,
 }
 impl Job {
+    /// Park workers at their next I/O or progress checkpoint. A codec already
+    /// running can finish its current block before it reaches a checkpoint.
+    pub fn pause(&self) {
+        let _lock = self.gate.lock().unwrap();
+        if !self.cancelled.load(Relaxed) {
+            self.paused
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn resume(&self) {
+        let _lock = self.gate.lock().unwrap();
+        self.paused
+            .store(false, std::sync::atomic::Ordering::Release);
+        self.wake.notify_all();
+    }
+
     pub fn cancel(&self) {
         self.cancelled.store(true, Relaxed);
+        self.resume();
     }
+
     fn check(&self) -> io::Result<()> {
+        // Unpaused work never takes the mutex. Always recheck the flag under
+        // the lock so a racing Resume or Cancel cannot lose a wake-up.
+        if self.is_paused() {
+            let _guard = self
+                .wake
+                .wait_while(self.gate.lock().unwrap(), |_| self.is_paused())
+                .unwrap();
+        }
         if self.cancelled.load(Relaxed) {
             return Err(io::Error::other("Cancelled"));
         }

@@ -156,9 +156,21 @@ impl App {
                 self.password_prompt = Some(prompt);
                 return;
             }
-            Decision::Cancel => self.message = "Cancelled".into(),
+            Decision::Cancel => {
+                if self.queue.prompting {
+                    self.queue.cancel_prompt(prompt.task);
+                    ctx.request_repaint();
+                } else {
+                    self.message = "Cancelled".into();
+                }
+            }
             Decision::Start => {
-                self.running = Some(Running::start(ctx, prompt.task, prompt.job));
+                let run = Running::start(ctx, prompt.task, prompt.job);
+                if std::mem::take(&mut self.queue.prompting) {
+                    self.queue.active = Some(run);
+                } else {
+                    self.running = Some(run);
+                }
             }
         }
         for salt in [SECRET, CONFIRM] {

@@ -17,22 +17,40 @@ fn dictionary(n: usize) -> u32 {
     (n as u32).clamp(4096, super::LARGE as u32)
 }
 
-fn lz(data: &[u8]) -> io::Result<Vec<u8>> {
+// Range encoders append bytes and never retract them. Once a candidate
+// exceeds the winning size it cannot recover, even before its final flush.
+// Preserve ties to keep the original codec preference order.
+fn lz_limit(data: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
     let mut opts = LzmaOptions::with_preset(6);
     opts.dict_size = dictionary(data.len());
     opts.nice_len = 96;
     let mut stream = LzmaWriter::new_no_header(Vec::new(), &opts, false)?;
-    stream.write_all(data)?;
-    stream.finish()
+    for part in data.chunks(16 << 10) {
+        stream.write_all(part)?;
+        if stream.inner().len() > limit {
+            return Ok(None);
+        }
+    }
+    let bytes = stream.finish()?;
+    Ok((bytes.len() <= limit).then_some(bytes))
 }
 
-fn ppm(data: &[u8]) -> io::Result<Vec<u8>> {
+fn ppm_limit(data: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
     let mut stream = Ppmd7Encoder::new(Vec::new(), ORDER, MODEL).map_err(io::Error::other)?;
-    stream.write_all(data)?;
-    stream.finish(false)
+    for part in data.chunks(16 << 10) {
+        stream.write_all(part)?;
+        if stream.get_ref().len() > limit {
+            return Ok(None);
+        }
+    }
+    let bytes = stream.finish(false)?;
+    Ok((bytes.len() <= limit).then_some(bytes))
 }
 
 pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>) -> io::Result<u8> {
+    if raw.is_empty() {
+        return Ok(RAW);
+    }
     // Avoid an expensive search on uniformly incompressible data.
     if raw.len() >= 65536
         && raw
@@ -42,60 +60,74 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>) -> io::Result<u8> {
     {
         return Ok(RAW);
     }
-    let mut best = lz(raw)?;
-    let mut kind = LZMA;
-    if raw.len() >= 4096 {
-        let model = ppm(raw)?;
-        if model.len() < best.len() {
-            best = model;
-            kind = PPMD;
-        }
-    }
-    let extra = if branch::promising(raw) {
-        let mut data = raw.to_vec();
-        branch::transform(&mut data, false);
-        Some((ADDRESS, lz(&data)?))
-    } else if delta::promising(raw) {
-        Some((DELTA, lz(&delta::forward(raw))?))
-    } else if let Some(stride) = shuffle::detect(raw) {
-        let mut packed = lz(&shuffle::forward(raw, stride))?;
-        packed.insert(0, stride as u8);
-        Some((SHUFFLED, packed))
-    } else {
-        None
-    };
-    if let Some((tag, data)) = extra
-        && data.len() < best.len()
-    {
-        kind = tag;
-        best = data;
-    }
-    // Reuse the existing numeric and four-symbol formats. Compare complete
-    // payloads, including metadata, against the best general-purpose model.
+    // Specialized encodings give us a cheap upper bound for the more
+    // expensive models. The frame size includes all per-codec metadata.
+    let mut best = Vec::new();
+    let mut kind = RAW;
     if raw.len() >= 32768
         && super::rows::promising(raw, raw.len() / 2)
         && let Some(rows) = super::rows::encode(raw)
         && rows.len() <= raw.len()
     {
         let packed = zstd::bulk::compress(&rows, 3)?;
-        if packed.len() + 4 < rows.len().min(best.len()) {
-            best.clear();
+        if packed.len() + 4 < rows.len() {
             best.extend_from_slice(&(rows.len() as u32).to_le_bytes());
             best.extend_from_slice(&packed);
             kind = super::hybrid::PACKED_ROWS;
-        } else if rows.len() < best.len() {
+        } else {
             best = rows;
             kind = super::ROWS;
         }
     }
-    if best.len() > raw.len() / 8 {
-        let mut four = Vec::new();
-        if super::four::encode(raw, &mut four)? && four.len() < best.len() {
-            best = four;
-            kind = super::hybrid::FOUR;
-        }
+    let mut four = Vec::new();
+    if super::four::encode(raw, &mut four)? && (best.is_empty() || four.len() < best.len()) {
+        best = four;
+        kind = super::hybrid::FOUR;
     }
-    if best.len() >= raw.len() {
+    let limit = if best.is_empty() {
+        raw.len() - 1
+    } else {
+        best.len()
+    };
+    if let Some(data) = lz_limit(raw, limit)? {
+        best = data;
+        kind = LZMA;
+    }
+    let limit = if best.is_empty() {
+        raw.len() - 1
+    } else {
+        best.len() - usize::from(kind == LZMA)
+    };
+    if raw.len() >= 4096
+        && let Some(model) = ppm_limit(raw, limit)?
+    {
+        best = model;
+        kind = PPMD;
+    }
+    let limit = if best.is_empty() {
+        raw.len() - 1
+    } else {
+        best.len() - usize::from(matches!(kind, LZMA | PPMD))
+    };
+    let extra = if branch::promising(raw) {
+        let mut data = raw.to_vec();
+        branch::transform(&mut data, false);
+        lz_limit(&data, limit)?.map(|p| (ADDRESS, p))
+    } else if delta::promising(raw) {
+        lz_limit(&delta::forward(raw), limit)?.map(|p| (DELTA, p))
+    } else if let Some(stride) = shuffle::detect(raw) {
+        lz_limit(&shuffle::forward(raw, stride), limit.saturating_sub(1))?.map(|mut packed| {
+            packed.insert(0, stride as u8);
+            (SHUFFLED, packed)
+        })
+    } else {
+        None
+    };
+    if let Some((tag, data)) = extra {
+        kind = tag;
+        best = data;
+    }
+    if best.is_empty() || best.len() >= raw.len() {
         return Ok(RAW);
     }
     *out = best;
@@ -150,6 +182,38 @@ pub(super) fn decode(kind: u8, mut data: &[u8], n: usize, out: &mut Vec<u8>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lz(data: &[u8]) -> io::Result<Vec<u8>> {
+        let mut opts = LzmaOptions::with_preset(6);
+        opts.dict_size = dictionary(data.len());
+        opts.nice_len = 96;
+        let mut writer = LzmaWriter::new_no_header(Vec::new(), &opts, false)?;
+        writer.write_all(data)?;
+        writer.finish()
+    }
+
+    fn ppm(data: &[u8]) -> io::Result<Vec<u8>> {
+        let mut writer = Ppmd7Encoder::new(Vec::new(), ORDER, MODEL).map_err(io::Error::other)?;
+        writer.write_all(data)?;
+        writer.finish(false)
+    }
+
+    #[test]
+    fn model_limits_keep_winners_and_ties_byte_identical() -> io::Result<()> {
+        let raw = (0..12000)
+            .map(|i| format!("record {i} has value {}\n", i * 59))
+            .collect::<String>();
+        for (full, limited) in [
+            (lz as fn(&[u8]) -> _, lz_limit as fn(&[u8], usize) -> _),
+            (ppm, ppm_limit),
+        ] {
+            let original = full(raw.as_bytes())?;
+            assert_eq!(limited(raw.as_bytes(), original.len())?.unwrap(), original);
+            assert!(limited(raw.as_bytes(), original.len() - 1)?.is_none());
+            assert!(limited(raw.as_bytes(), 10)?.is_none());
+        }
+        Ok(())
+    }
 
     #[test]
     fn numeric_candidate_beats_both_models_and_restores() -> io::Result<()> {

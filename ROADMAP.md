@@ -2,6 +2,48 @@
 
 **QuarkFold 0.5.0** defaults to indexed v6 Balanced in the desktop app and CLI. Select v5 to share with 0.4.0 users. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
+## 0.6.0 development
+
+Keep v6 as the default. Use the published 0.5.0 binaries for comparisons. Only count a restore after checking all paths and bytes. Report creation time, extraction time, peak memory and size together.
+
+| Priority | Work | Acceptance check | Status |
+| --- | --- | --- | --- |
+| 1 | V6 extraction | Compare identical Small and Balanced archives against 0.5.0. Include 7-Zip for Small. | Measured, [Silesia faster, Calgary slower](benchmarks/v6-restore-060/README.md). 7-Zip remains faster on Small. |
+| 2 | Memory | Measure peak working set at multiple budgets and avoid regressions on large archives. | Measured at 64, automatic and 256 MiB. Reduced raw buffer use. Some Balanced peaks rose. |
+| 3 | Adaptive compression | Evaluate block encodings on measured inputs and preserve the v6 wire format. | Small now stops losing encoders early. Same sizes on all nine paired cases. |
+| 4 | Large files | Check sustained throughput, bounded memory and exact restores on sparse and mixed data. | Byte checks passed on mixed data, 1 GiB sparse and a [50 GiB interrupted backup](benchmarks/v6-development/README.md#restart-after-forced-interruption). The separate 50 GiB sparse test passed integrity. |
+| 5 | Pause and resume | Park active jobs, cancel while paused and resume interrupted creation safely. | Implemented pause, cancel and restart with opt-in unencrypted v6 checkpoints. Source files are reread. |
+| 6 | Archive editing | Add, remove and rename members, preserving the original on failure. | Implemented for ZIP, 7z and QFold. Rebuild to a new verified archive. Protected edits use the CLI. |
+| 7 | Background jobs | Queue multiple jobs and control each job without losing errors. | Implemented a session queue for creation, with per-job results and delayed password entry. |
+| 8 | Desktop | Expose progress and queue controls in both themes at compact sizes. | Compact layout tests passed in both themes. Manual multi-display checks remain. |
+| 9 | Independent benchmarks | Compare the release and new code with rotated run order and held-out data. | [Local paired trials](benchmarks/v6-development/README.md) include held-out Python source. External replication remains open. |
+
+### Validation so far
+
+- [x] Windows x64 and Ubuntu 24.04 under WSL 2 each passed the release workspace suite (171 tests), 6 v6 lab tests and 12 v7 lab tests. Both passed Clippy with warnings denied. Windows also passed the three optional engine tests, formatting and the Zarr crate build check. The live update service check was skipped.
+- [x] Run the CLI compatibility script on Windows and Linux. Windows additionally checked the previous readers. Version 0.4.0 reads v2/v5 and rejects v6 as expected. Version 0.5.0 extracted checkpointed and edited v6 archives byte for byte.
+- [x] Preserve both [initial and isolated paired results](benchmarks/v6-development/README.md). Small creation on the held-out Python sources was essentially tied in the isolated run. All nine archive sizes matched across versions.
+
+### Before releasing 0.6.0
+
+- [x] Interrupt a 50 GiB non-sparse synthetic backup, restart with verified frames, compare all 51 restored files byte for byte and check scratch space.
+- [ ] Investigate cleanup of temporary outputs after a forced process exit. Avoid touching files owned by other jobs.
+- [ ] Repeat Small restores on Calgary and Silesia under controlled load. Track 7-Zip and v6 at each memory target.
+- [ ] Exercise the desktop on mixed-DPI displays, close with pending jobs, and check cancellation during editing.
+- [ ] Run macOS and hosted CI, then validate Windows installation, Explorer integration and upgrades separately from the installed 0.5.0.
+
+## V7 research
+
+Keep prototypes isolated from the archive writer and from private research. Check exact restoration before evaluating savings. Include all required dictionary bytes and identify any base file needed for a restore.
+
+- [x] [Test distant reuse and base-dependent incremental changes](QFOLD-V7.md). A synthetic distant repeat shrank by 15.9%. The incremental example needs its original 8 MiB base.
+- [x] Measure trained dictionaries and executable, SQLite and 16-bit raster filters. Revision 2 improved the lab results. V6 still won size and creation on all three profile inputs.
+- [x] [Compare the zero-page compactor including transfers](benchmarks/v6-development/README.md#gpu-decision). CPU won on the test machine.
+- [ ] Measure dictionary reuse and incremental deltas across independent real-world backup versions, including storage for retained bases.
+- [ ] Consider a format change only after independent measurements and review of the reader and recovery plan.
+
+## 0.5.0 history
+
 | Order | Work | Acceptance check | Status |
 | --- | --- | --- | --- |
 | 1 | Extraction speed | Compare Small on identical archives, aim to beat solid 7z level 9 while retaining the size advantage. | Faster, 7z goal open |
@@ -13,15 +55,15 @@
 | 7 | GPU | Measure end-to-end costs including transfers. Keep CPU fallback unless acceleration pays off. | CPU retained for sparse pages |
 | 8 | Interface | Improve progress and operation feedback in both themes. | Both themes checked |
 
-## Release checks
+## 0.5.0 release checks
 
 - [x] Assign v6 the `QFAR` version 6 header. Keep indexed preview archives readable. Offer v5 explicitly in Add, Compare and the CLI.
 - [x] Verify v1 through v6 fixtures on Windows. Confirm that 0.4.0 restores the candidate's v5 outputs and rejects v6.
 - [x] Build the desktop and CLI from `1ef76f8` on Ubuntu 24.04 LTS x86-64 under WSL 2. All 153 standard workspace tests and six codec example tests passed, along with formatting, Clippy and the CLI compatibility script. Four optional workspace tests were skipped.
 - [x] Exchange v5, v6 Balanced and v6 Small archives between Windows and Ubuntu under WSL 2. All six full restores matched the original paths and bytes, including an Arabic filename and an empty directory. Each selective restore returned just the requested copy and its parent directories.
-- [ ] Run the [CI matrix](.github/workflows/ci.yml) on the candidate and confirm Windows, Linux and macOS compatibility before publishing.
+- [x] [Windows, Linux, macOS and Zarr passed](https://github.com/La2o/QuarkFold/actions/runs/49441542281), including installation and uninstallation on Windows.
 - [x] Check encrypted and selective restores, malformed archives and failed writes on Windows. [Reader compatibility results](benchmarks/v6-roadmap/README.md#reader-compatibility).
-- [ ] Repeat comparisons on the final candidate and get independent validation before publishing 0.5.0.
+- [x] [Hosted comparisons](https://github.com/La2o/QuarkFold/actions/runs/49441542255) verified 432 restores. [Release 0.5.0](https://github.com/La2o/QuarkFold/releases/tag/v0.5.0) shipped from `dcb5ca4`.
 
 ## Work log
 
@@ -71,6 +113,6 @@ Starting point on 2026-12-15 is `26d95f0`. [Previous measurements](benchmarks/v6
 
 Times are medians. Silesia restored faster with v6, while median peak working set during extraction rose from 39.7 to 50.9 MiB. Check memory on other machines before release.
 
-## Next pass
+## Follow-up from 0.5.0
 
 Begin with item 1. Revisit Small extraction on freshly created archives now that numeric and four-symbol frames can avoid the more expensive models. Compare equal memory targets as well as the faster 256 MiB setting. Preserve the separate results for old archives.

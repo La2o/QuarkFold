@@ -1,0 +1,406 @@
+//! Isolated single-file research example. See QFOLD-V7.md.
+#[path = "v7_research/codec.rs"]
+mod codec;
+#[path = "v7_research/filters.rs"]
+mod filters;
+#[cfg(test)]
+#[path = "v7_research/tests.rs"]
+mod tests;
+
+use anyhow::{Context, Result, bail, ensure};
+use codec::{Codec, Decoder, Record};
+use fastcdc::v2020::StreamCDC;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    env,
+    fs::File,
+    io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write},
+    path::Path,
+};
+use tempfile::NamedTempFile;
+
+const INITIAL: &[u8; 8] = b"Q7LAB\r\n\x01";
+const MAGIC: &[u8; 8] = b"Q7LAB\r\n\x02";
+const KIB: usize = 1024;
+const MIN: usize = 32 * KIB;
+const TARGET: usize = 128 * KIB;
+const MAX: usize = 512 * KIB;
+const LIMIT: u64 = 64 << 30;
+const MAX_KEYS: usize = 131_072;
+const BASE: u8 = 4;
+const HISTORY: u8 = 5;
+
+type Hash = [u8; 32];
+
+// Offsets always address original, uncompressed bytes. A full index stops
+// admitting new entries, retaining earlier matches without unbounded growth.
+#[derive(Default)]
+struct Index(HashMap<Hash, (u8, u64)>);
+impl Index {
+    fn add(&mut self, key: Hash, kind: u8, offset: u64) {
+        if self.0.len() < MAX_KEYS {
+            self.0.entry(key).or_insert((kind, offset));
+        }
+    }
+}
+
+fn chunks(f: &mut File) -> StreamCDC<&mut File> {
+    StreamCDC::new(f, MIN, TARGET, MAX)
+}
+
+fn file_size(f: &File) -> Result<u64> {
+    let meta = f.metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() <= LIMIT,
+        "Expected a regular file up to 64 GiB"
+    );
+    Ok(meta.len())
+}
+
+fn index_base(file: &mut File, index: &mut Index) -> Result<Hash> {
+    let size = file_size(file)?;
+    let mut hash = Sha256::new();
+    let mut read = 0;
+    for part in chunks(file) {
+        let c = part?;
+        hash.update(&c.data);
+        index.add(Sha256::digest(&c.data).into(), BASE, c.offset);
+        read += c.length as u64;
+    }
+    ensure!(read == size, "Base changed size");
+    Ok(hash.finalize().into())
+}
+
+fn read_range(f: &mut File, offset: u64, len: usize, limit: u64) -> Result<Vec<u8>> {
+    ensure!(
+        offset
+            .checked_add(len as u64)
+            .is_some_and(|end| end <= limit),
+        "Invalid reference"
+    );
+    f.seek(SeekFrom::Start(offset))?;
+    let mut bytes = vec![0; len];
+    f.read_exact(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[derive(Debug, Default)]
+struct Stats {
+    history_bytes: u64,
+    base_bytes: u64,
+    dict_bytes: usize,
+    delta_bytes: u64,
+    longest_distance: u64,
+    entries: usize,
+}
+
+struct Candidate {
+    out: BufWriter<NamedTempFile>,
+    checksum: crc32fast::Hasher,
+    delta_bytes: u64,
+    dict_bytes: usize,
+}
+impl Candidate {
+    fn new(
+        dir: &Path,
+        len: u64,
+        base: Option<Hash>,
+        dictionary: &[u8],
+        magic: &[u8; 8],
+    ) -> Result<Self> {
+        let mut this = Self {
+            out: BufWriter::new(NamedTempFile::new_in(dir)?),
+            checksum: crc32fast::Hasher::new(),
+            delta_bytes: 0,
+            dict_bytes: dictionary.len(),
+        };
+        this.emit(magic)?;
+        this.emit(&len.to_le_bytes())?;
+        this.emit(&[u8::from(base.is_some())])?;
+        if let Some(key) = base {
+            this.emit(&key)?;
+        }
+        this.emit(&(dictionary.len() as u32).to_le_bytes())?;
+        this.emit(dictionary)?;
+        Ok(this)
+    }
+    fn emit(&mut self, bytes: &[u8]) -> Result<()> {
+        self.out.write_all(bytes)?;
+        self.checksum.update(bytes);
+        Ok(())
+    }
+    fn record(&mut self, len: usize, block: &Record) -> Result<()> {
+        if block.kind == codec::DELTA {
+            self.delta_bytes += len as u64;
+        }
+        self.emit(&[block.kind])?;
+        self.emit(&(len as u32).to_le_bytes())?;
+        self.emit(&(block.payload.len() as u32).to_le_bytes())?;
+        self.emit(&block.payload)
+    }
+    fn finish(mut self, hash: &Hash) -> Result<NamedTempFile> {
+        self.emit(hash)?;
+        self.out
+            .write_all(&self.checksum.finalize().to_le_bytes())?;
+        self.out.flush()?;
+        Ok(self.out.into_inner()?)
+    }
+}
+
+fn pack(
+    src: &Path,
+    dir: &Path,
+    mut base: Option<File>,
+    operation: &str,
+) -> Result<(NamedTempFile, Stats)> {
+    let mut input = File::open(src)?;
+    let size = file_size(&input)?;
+    let mut previous = File::open(src)?;
+    let mut index = Index::default();
+    let key = base
+        .as_mut()
+        .map(|f| index_base(f, &mut index))
+        .transpose()?;
+    let (profile, magic) = if operation == "control" {
+        (None, INITIAL)
+    } else {
+        let mut header = vec![0; size.min(4096) as usize];
+        previous.read_exact(&mut header)?;
+        (Some(filters::Profile::detect(&header)), MAGIC)
+    };
+    let dictionary = if operation == "train" {
+        codec::train(&mut previous, size)?
+    } else {
+        Vec::new()
+    };
+    let mut codec = Codec::new(&dictionary)?;
+    let mut plain = Candidate::new(dir, size, key, &[], magic)?;
+    let mut trial = if dictionary.is_empty() {
+        None
+    } else {
+        Some(Candidate::new(dir, size, key, &dictionary, magic)?)
+    };
+    let mut stats = Stats::default();
+    let mut hash = Sha256::new();
+    let mut read = 0;
+    for part in chunks(&mut input) {
+        let c = part?;
+        read += c.length as u64;
+        ensure!(read <= size, "Input grew during creation");
+        hash.update(&c.data);
+        let key = Sha256::digest(&c.data).into();
+        let block = if let Some(&(kind, offset)) = index.0.get(&key) {
+            let original = if kind == BASE {
+                stats.base_bytes += c.length as u64;
+                let file = base.as_mut().context("Missing base")?;
+                read_range(file, offset, c.length, file_size(file)?)?
+            } else {
+                stats.history_bytes += c.length as u64;
+                stats.longest_distance = stats.longest_distance.max(c.offset - offset);
+                read_range(&mut previous, offset, c.length, c.offset)?
+            };
+            ensure!(original == c.data, "Reference mismatch or source changed");
+            Record {
+                kind,
+                payload: offset.to_le_bytes().to_vec(),
+            }
+        } else {
+            index.add(key, HISTORY, c.offset);
+            codec.encode(&c.data, profile, c.offset)?
+        };
+        plain.record(c.length, &block)?;
+        if let Some(out) = &mut trial {
+            let trained = if !matches!(block.kind, BASE | HISTORY) {
+                codec.trained(&c.data, block.payload.len())?
+            } else {
+                None
+            };
+            out.record(c.length, trained.as_ref().unwrap_or(&block))?;
+        }
+    }
+    ensure!(read == size, "Input changed size");
+    let hash = hash.finalize().into();
+    stats.entries = index.0.len();
+    stats.delta_bytes = plain.delta_bytes;
+    let mut winner = plain.finish(&hash)?;
+    if let Some(candidate) = trial {
+        let (dict_bytes, delta_bytes) = (candidate.dict_bytes, candidate.delta_bytes);
+        let trained = candidate.finish(&hash)?;
+        if trained.as_file().metadata()?.len() < winner.as_file().metadata()?.len() {
+            stats.dict_bytes = dict_bytes;
+            stats.delta_bytes = delta_bytes;
+            winner = trained;
+        }
+    }
+    Ok((winner, stats))
+}
+
+struct Reader {
+    stream: BufReader<File>,
+    checksum: crc32fast::Hasher,
+}
+impl Reader {
+    fn get(&mut self, bytes: &mut [u8]) -> Result<()> {
+        self.stream.read_exact(bytes)?;
+        self.checksum.update(bytes);
+        Ok(())
+    }
+    fn field<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let mut bytes = [0; N];
+        self.get(&mut bytes)?;
+        Ok(bytes)
+    }
+    fn number(&mut self) -> Result<usize> {
+        Ok(u32::from_le_bytes(self.field()?) as usize)
+    }
+}
+
+fn unpack(file: File, out: &mut File, mut base: Option<File>) -> Result<()> {
+    let mut input = Reader {
+        stream: BufReader::new(file),
+        checksum: crc32fast::Hasher::new(),
+    };
+    let magic = input.field::<8>()?;
+    ensure!(
+        &magic == MAGIC || &magic == INITIAL,
+        "Unknown research format"
+    );
+    let size = u64::from_le_bytes(input.field()?);
+    ensure!(size <= LIMIT, "Declared size over 64 GiB");
+    ensure!(
+        input.field::<1>()? == [u8::from(base.is_some())],
+        "Wrong base selection"
+    );
+    let mut base_size = 0;
+    if let Some(f) = base.as_mut() {
+        base_size = file_size(f)?;
+        let key: Hash = input.field()?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0; MAX];
+        let mut remaining = base_size;
+        while remaining > 0 {
+            let n = remaining.min(MAX as u64) as usize;
+            f.read_exact(&mut buffer[..n])?;
+            hasher.update(&buffer[..n]);
+            remaining -= n as u64;
+        }
+        ensure!(
+            f.read(&mut [0])? == 0 && Hash::from(hasher.finalize()) == key,
+            "Base digest mismatch"
+        );
+    }
+    let len = input.number()?;
+    ensure!(len <= codec::DICT_LIMIT, "Oversized dictionary");
+    let mut dict = vec![0; len];
+    input.get(&mut dict)?;
+    let mut decoder = Decoder::new(&dict)?;
+    let mut hash = Sha256::new();
+    let mut pos = 0;
+    while pos < size {
+        let [kind] = input.field()?;
+        ensure!(
+            &magic == MAGIC || kind <= HISTORY,
+            "Unexpected v7 revision 1 tag"
+        );
+        let len = input.number()?;
+        let packed = input.number()?;
+        ensure!(
+            (1..=MAX).contains(&len) && len as u64 <= size - pos,
+            "Invalid output length"
+        );
+        ensure!(
+            len >= MIN || len as u64 == size - pos,
+            "Short interior record"
+        );
+        let decoded = match kind {
+            BASE | HISTORY => {
+                ensure!(packed == 8, "Invalid offset length");
+                let offset = u64::from_le_bytes(input.field()?);
+                if kind == BASE {
+                    read_range(
+                        base.as_mut().context("Base required")?,
+                        offset,
+                        len,
+                        base_size,
+                    )?
+                } else {
+                    let bytes = read_range(out, offset, len, pos)?;
+                    out.seek(SeekFrom::Start(pos))?;
+                    bytes
+                }
+            }
+            _ => {
+                ensure!((1..=len).contains(&packed), "Invalid stored length");
+                let mut payload = vec![0; packed];
+                input.get(&mut payload)?;
+                decoder.decode(kind, payload, len)?
+            }
+        };
+        hash.update(&decoded);
+        out.write_all(&decoded)?;
+        pos += len as u64;
+    }
+    ensure!(
+        input.field::<32>()? == Hash::from(hash.finalize()),
+        "Output digest mismatch"
+    );
+    let mut check = [0; 4];
+    input.stream.read_exact(&mut check)?;
+    ensure!(
+        check == input.checksum.finalize().to_le_bytes(),
+        "Archive checksum mismatch"
+    );
+    ensure!(input.stream.read(&mut [0])? == 0, "Trailing bytes");
+    Ok(())
+}
+
+fn run(op: &str, src: &Path, dst: &Path, base: Option<&Path>) -> Result<Stats> {
+    ensure!(!dst.try_exists()?, "Choose a new destination");
+    let dir = dst.parent().context("Invalid destination")?;
+    let base = base.map(File::open).transpose()?;
+    let (file, stats) = match op {
+        "pack" | "train" | "control" => {
+            ensure!(
+                dst.extension().is_some_and(|s| s == "q7lab"),
+                "Use .q7lab for research files"
+            );
+            pack(src, dir, base, op)?
+        }
+        "unpack" => {
+            let mut out = NamedTempFile::new_in(dir)?;
+            unpack(File::open(src)?, out.as_file_mut(), base)?;
+            (out, Stats::default())
+        }
+        _ => bail!("Unknown operation"),
+    };
+    file.persist_noclobber(dst)?;
+    Ok(stats)
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = env::args_os().collect();
+    ensure!(
+        (4..=5).contains(&args.len()),
+        "Usage: v7_research <pack|train|control|unpack> INPUT OUTPUT [RAW_BASE]"
+    );
+    let op = args[1].to_str().context("Bad operation")?;
+    let stats = run(
+        op,
+        Path::new(&args[2]),
+        Path::new(&args[3]),
+        args.get(4).map(Path::new),
+    )?;
+    if op != "unpack" {
+        println!(
+            "history_bytes={} longest_distance={} base_bytes={} delta_bytes={} dictionary_bytes={} index_entries={}",
+            stats.history_bytes,
+            stats.longest_distance,
+            stats.base_bytes,
+            stats.delta_bytes,
+            stats.dict_bytes,
+            stats.entries
+        );
+    }
+    Ok(())
+}

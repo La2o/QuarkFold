@@ -114,7 +114,9 @@ pub(super) fn preset_selector(ui: &mut Ui, selected: &mut Preset, c: Palette) {
     });
 }
 
-pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette) {
+pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &str) -> bool {
+    let mut hide = false;
+    let paused = r.job.is_paused();
     ui.set_width(486.);
     let p = r.job.progress().unwrap_or_default();
     let logical = r.job.done.load(Relaxed);
@@ -146,6 +148,8 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette) {
     ui.horizontal(|ui| {
         let phase = if cancelling {
             "Cancelling…"
+        } else if paused {
+            "Paused"
         } else if p.phase.is_empty() {
             "Working…"
         } else {
@@ -227,7 +231,7 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette) {
     } else {
         0.
     };
-    let elapsed = r.started.elapsed();
+    let elapsed = r.elapsed();
     let quiet = r.activity.quiet_seconds(&p, logical, elapsed);
     let estimate = r.estimate.observe(p.phase, p.format, total, done, elapsed);
     ui.add(ProgressBar::new(fraction).desired_height(8.).fill(ACCENT));
@@ -248,14 +252,14 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette) {
         } else {
             ui.label(format!("{} processed", size(done)));
         }
-        if let Some((rate, _)) = estimate {
+        if !paused && let Some((rate, _)) = estimate {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.colored_label(c.muted, format!("{}/s", size(rate)));
             });
         }
     });
     ui.add_space(6.);
-    let left = if cancelling || total == 0 {
+    let left = if cancelling || paused || total == 0 {
         "—".to_owned()
     } else if done >= total {
         "Finishing…".to_owned()
@@ -286,13 +290,23 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette) {
                 .on_hover_text("Archive bytes written divided by input processed so far. Buffered data can change this estimate. Lower is smaller.");
         }
     });
+    let reused = r.job.reused_bytes();
+    if reused > 0 {
+        ui.small(format!("Reused {} from verified checkpoints", size(reused)));
+    }
     action_row(ui, |ui| {
         if ui.add_enabled(!cancelling, Button::new("Cancel")).clicked() {
             r.job.cancel();
         }
+        if r.creating {
+            super::queue::pause_button(ui, r);
+            hide = ui.button(return_label).clicked();
+        }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             let (status, color) = if cancelling {
                 ("Stopping work and cleaning up…".to_owned(), c.muted)
+            } else if paused {
+                ("Paused".to_owned(), c.amber)
             } else if quiet >= 5 {
                 (format!("Last progress change {} ago", crate::estimate::remaining(quiet)), c.amber)
             } else if total > done {
@@ -304,11 +318,12 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette) {
                 ("Waiting for a total…".to_owned(), c.muted)
             };
             let response = ui.add(Label::new(RichText::new(status).size(13.).color(color)).truncate());
-            if quiet >= 5 && !cancelling {
+            if quiet >= 5 && !cancelling && !paused {
                 response.on_hover_text("The file, phase and byte counters have not changed. Compression and disk writes can take time between updates.");
             }
         });
     });
+    hide
 }
 
 fn time_label(duration: Duration) -> String {
@@ -491,6 +506,43 @@ impl App {
                 "Already using the available thread limit."
             } else { hint }).color(c.muted).size(12.));
         });
+    }
+
+    pub(super) fn checkpoint_option(&mut self, ui: &mut Ui, c: Palette) {
+        if self.format != Some(Format::Qf) || self.qfold_mode != QfoldMode::V6 || self.protect {
+            self.checkpoint = None;
+            return;
+        }
+        ui.add_space(6.);
+        ui.horizontal(|ui| {
+            let label = if self.checkpoint.is_some() {
+                "Change folder…"
+            } else {
+                "Keep checkpoints…"
+            };
+            if ui.button(label).clicked()
+                && let Some(folder) = FileDialog::new()
+                    .set_title(
+                        "Choose a private folder outside the inputs for unencrypted checkpoints",
+                    )
+                    .pick_folder()
+            {
+                self.checkpoint = Some(folder.join("QuarkFold-checkpoints"));
+            }
+            if self.checkpoint.is_some() && ui.button("Disable").clicked() {
+                self.checkpoint = None;
+            }
+            ui.label(
+                RichText::new("Retains unencrypted data on disk.")
+                    .size(12.)
+                    .color(c.amber),
+            );
+        });
+        if let Some(path) = &self.checkpoint {
+            ui.add(Label::new(RichText::new(path.display().to_string()).size(12.)).truncate())
+                .on_hover_text(path.display().to_string());
+            ui.small("To retry, choose the same inputs, settings and parent folder. Remove the QuarkFold-checkpoints folder when finished.");
+        }
     }
 
     pub(super) fn creation_options(&mut self, ui: &mut Ui, c: Palette) {

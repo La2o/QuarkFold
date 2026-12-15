@@ -2,7 +2,11 @@ use super::*;
 use icons::{Icon, draw};
 
 mod dialogs;
+mod edit;
+pub(super) use edit::Editor;
 mod password;
+mod queue;
+pub(super) use queue::Queue;
 mod tools;
 use dialogs::{action_row, dialog, dialog_title, progress, result_table, selection};
 pub(super) use password::PasswordPrompt;
@@ -335,6 +339,15 @@ impl App {
                             }
                         }
                     }
+                    if let Some(path) = &self.archive
+                        && let Some(format) = edit::editable(path)
+                        && ui.add_enabled(!self.archive_protected, Button::new("Edit archive…"))
+                            .on_hover_text("Add files, rename an entry or remove selected entries in a new copy")
+                            .on_disabled_hover_text("Use quarkfold edit --password for protected archives.")
+                            .clicked()
+                    {
+                        self.editor = Some(Editor::new(path, format, &self.selected, &self.rows));
+                    }
                     let path = self
                         .archive
                         .as_ref()
@@ -451,6 +464,7 @@ impl App {
                     });
                 });
             });
+        self.queue.panel(ctx, c);
         SidePanel::left("places")
             .show_separator_line(false)
             .resizable(false)
@@ -574,7 +588,9 @@ impl App {
             });
             return;
         }
-        if (self.archive.is_none() || self.archive_indexed)
+        if (self.archive.is_none()
+            || self.archive_indexed
+            || self.archive.as_deref().and_then(edit::editable).is_some())
             && !ctx.wants_keyboard_input()
             && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A))
         {
@@ -681,8 +697,15 @@ impl App {
 
     pub fn dialogs(&mut self, ctx: &Context) {
         let c = Palette::new(self.dark);
-        if let Some(r) = &mut self.running {
-            dialog(ctx, "progress", c).show(ctx, |ui| progress(ui, r, c));
+        if self.queue.confirm_close {
+            self.queue.close_dialog(ctx, c);
+        } else if let Some(r) = &mut self.running {
+            let send = dialog(ctx, "progress", c)
+                .show(ctx, |ui| progress(ui, r, c, "Background"))
+                .inner;
+            if send {
+                self.queue.active = self.running.take();
+            }
         } else if self.password_prompt.is_some() {
             self.password_dialog(ctx, c);
         } else if let Some(message) = self.error.clone() {
@@ -699,6 +722,10 @@ impl App {
             if response.should_close() {
                 self.error = None;
             }
+        } else if self.editor.is_some() {
+            self.edit_dialog(ctx, c);
+        } else if self.queue.showing() {
+            self.queue_dialog(ctx, c);
         } else if self.about {
             let response = dialog(ctx, "about", c).show(ctx, |ui| {
                 ui.set_width(350.);
@@ -764,13 +791,21 @@ impl App {
                     .max_height((ctx.content_rect().height() - 196.).max(110.))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
+                        if self.queue.busy() {
+                            ui.colored_label(c.blue, "This archive will run after the jobs already in the queue.");
+                            if self.protect {
+                                ui.label("You’ll be asked for a password when it’s ready to start.");
+                            }
+                            ui.add_space(5.);
+                        }
                         self.creation_options(ui, c);
                         self.cpu_option(ui, self.format.or(self.recommendation.map(|r| r.format)), c);
+                        self.checkpoint_option(ui, c);
                     });
                 action_row(ui, |ui| {
                     let allowed = !self.protect || self.format.is_some_and(Format::supports_password);
                     if let Some(format) = self.format.or(self.recommendation.map(|r| r.format)) {
-                        if ui.add_enabled_ui(allowed, |ui| primary(ui, "Choose destination…")).inner {
+                        if ui.add_enabled_ui(allowed, |ui| primary(ui, if self.queue.busy() { "Add to queue…" } else { "Choose destination…" })).inner {
                             let first = &self.pending[0];
                             let base = if self.pending.len() == 1 {
                                 filename(first)
@@ -814,6 +849,7 @@ impl App {
                 self.deduplicate = false;
                 self.deep_deduplicate = false;
                 self.protect = false;
+                self.checkpoint = None;
             }
         } else if let Some(winner) = self.winner.clone() {
             let response = dialog(ctx, "bench", c).show(ctx, |ui| {
