@@ -96,7 +96,12 @@ impl Selection {
             }
             jobs.push(block);
         }
-        if jobs.len() < 2 {
+        // A tiny second PPMd block still needs an entire 16 MiB model.
+        // Avoid overlapping model lifetimes for a short final tail.
+        let short_tail = matches!(jobs.as_slice(), [head, tail]
+            if head.kind == dense::PPMD && tail.kind == dense::PPMD
+                && tail.len <= head.len / 32);
+        if jobs.len() < 2 || short_tail {
             return jobs.into_iter().map(|b| Ok(b.decode()?.bytes)).collect();
         }
         if self.pool.is_none() {
@@ -253,7 +258,8 @@ fn dense_selection_respects_budget_threads_and_corruption() -> io::Result<()> {
     let mut entries = Vec::new();
     let mut originals = Vec::new();
     for i in 0..4 {
-        let raw = format!("selected frame {i}\n").repeat(500).into_bytes();
+        let count = if i == 0 { 32 * 500 } else { 500 };
+        let raw = format!("selected frame {i}\n").repeat(count).into_bytes();
         let mut encoder =
             ppmd_rust::Ppmd7Encoder::new(Vec::new(), 8, MODEL).map_err(io::Error::other)?;
         encoder.write_all(&raw)?;
@@ -283,6 +289,24 @@ fn dense_selection_respects_budget_threads_and_corruption() -> io::Result<()> {
     assert_eq!(reader.position(), 0);
 
     job.options.threads = 8;
+    // The tiny second PPMd frame can reuse the first model's budget.
+    assert_eq!(
+        selection.dense_batch(&mut reader, entries[..2].iter().copied(), &job)?,
+        originals[..2]
+    );
+    assert!(selection.pool.is_none());
+
+    // Matching index and header must not mask a damaged tail.
+    entries[1].1.crc ^= 1;
+    reader.get_mut()[entries[1].0 as usize + 9] ^= 1;
+    assert!(
+        selection
+            .dense_batch(&mut reader, entries[..2].iter().copied(), &job)
+            .is_err()
+    );
+    entries[1].1.crc ^= 1;
+    reader.get_mut()[entries[1].0 as usize + 9] ^= 1;
+
     job.options.memory_mib = 64;
     assert_eq!(
         selection.dense_batch(&mut reader, entries.iter().copied(), &job)?,

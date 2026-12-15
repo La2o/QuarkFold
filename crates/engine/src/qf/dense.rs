@@ -1,9 +1,10 @@
 //! Small preset, independent bounded models per frame. No model settings
 //! or allocation sizes are accepted from the input.
 use super::{RAW, branch, delta, invalid, shuffle};
-use lzma_rust2::{LzmaOptions, LzmaReader, LzmaWriter};
-use ppmd_rust::{Ppmd7Decoder, Ppmd7Encoder};
-use std::io::{self, Read, Write};
+use lzma_rust2::{LzmaOptions, LzmaWriter};
+use lzma_turbo::{FinishMode, LzmaDecoder, LzmaProps, Status};
+use ppmd_turbo::{Params, SevenZDecoder, SevenZEncoder, SevenZStatus};
+use std::io::{self, Write};
 
 pub(super) const LZMA: u8 = 9;
 pub(super) const PPMD: u8 = 10;
@@ -36,15 +37,35 @@ fn lz_limit(data: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
 }
 
 fn ppm_limit(data: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
-    let mut stream = Ppmd7Encoder::new(Vec::new(), ORDER, MODEL).map_err(io::Error::other)?;
-    for part in data.chunks(16 << 10) {
-        stream.write_all(part)?;
-        if stream.get_ref().len() > limit {
+    let params = Params::new(ORDER, MODEL).map_err(io::Error::other)?;
+    let mut stream = SevenZEncoder::new(params).map_err(io::Error::other)?;
+    // One extra byte distinguishes a tie from an overrun even on the
+    // final range-coder flush. Never allocate the full input for a loser.
+    let mut bytes = Vec::new();
+    let mut rest = data;
+    let mut buf = [0; 16 << 10];
+    loop {
+        let cap = buf.len().min((limit - bytes.len()).saturating_add(1));
+        let (written, done) = if rest.is_empty() {
+            let step = stream
+                .finish(&mut buf[..cap], false)
+                .map_err(io::Error::other)?;
+            (step.produced, step.done)
+        } else {
+            let step = stream
+                .encode(rest, &mut buf[..cap])
+                .map_err(io::Error::other)?;
+            rest = &rest[step.consumed..];
+            (step.produced, false)
+        };
+        if written > limit - bytes.len() {
             return Ok(None);
         }
+        bytes.extend_from_slice(&buf[..written]);
+        if done {
+            return Ok(Some(bytes));
+        }
     }
-    let bytes = stream.finish(false)?;
-    Ok((bytes.len() <= limit).then_some(bytes))
 }
 
 pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>) -> io::Result<u8> {
@@ -143,9 +164,16 @@ pub(super) fn decode(kind: u8, mut data: &[u8], n: usize, out: &mut Vec<u8>) -> 
     }
     out.resize(n, 0);
     if kind == PPMD {
-        let mut reader = Ppmd7Decoder::new(data, ORDER, MODEL).map_err(|_| invalid())?;
-        reader.read_exact(out)?;
-        if !reader.is_finished_ok() || !reader.into_inner().is_empty() {
+        let params = Params::new(ORDER, MODEL).map_err(|_| invalid())?;
+        let mut reader = SevenZDecoder::new(params, Some(n as u64)).map_err(|_| invalid())?;
+        // QFold frames have a known size and no PPMd end marker. Require
+        // a finished range coder as well as exact input and output lengths.
+        reader.set_finish_stream(true);
+        let step = reader.decode(data, true, out).map_err(|_| invalid())?;
+        if step.status != SevenZStatus::ReachedSize
+            || step.consumed != data.len()
+            || step.produced != n
+        {
             return Err(invalid());
         }
         return Ok(());
@@ -159,20 +187,22 @@ pub(super) fn decode(kind: u8, mut data: &[u8], n: usize, out: &mut Vec<u8>) -> 
         }
         data = rest;
     }
-    let mut reader = LzmaReader::new_with_props(data, n as u64, 93, dictionary(n), None)?;
-    reader.set_relaxed_end_condition(false);
-    reader.read_exact(out)?;
-    if reader.read(&mut [0])? != 0 {
-        return Err(invalid());
-    }
-    let (tail, buffered) = reader.into_parts();
-    if !tail.is_empty() || !buffered.is_empty() {
+    // Raw LZMA property 93 is lc=3, lp=0, pb=2. Release the dictionary
+    // before allocating any inverse transform buffers.
+    let props = LzmaProps::new(3, 0, 2, dictionary(n)).map_err(|_| invalid())?;
+    let step = LzmaDecoder::new(props)
+        .and_then(|mut reader| reader.decode(data, out, FinishMode::End))
+        .map_err(|_| invalid())?;
+    if step.read != data.len()
+        || step.written != n
+        || step.status != Status::MaybeFinishedWithoutMark
+    {
         return Err(invalid());
     }
     match kind {
         LZMA => (),
         ADDRESS => branch::transform(out, true),
-        DELTA => *out = delta::inverse(out),
+        DELTA => delta::inverse(out),
         SHUFFLED => *out = shuffle::inverse(out, stride),
         _ => return Err(invalid()),
     }
@@ -182,6 +212,7 @@ pub(super) fn decode(kind: u8, mut data: &[u8], n: usize, out: &mut Vec<u8>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ppmd_rust::Ppmd7Encoder;
 
     fn lz(data: &[u8]) -> io::Result<Vec<u8>> {
         let mut opts = LzmaOptions::with_preset(6);
@@ -212,6 +243,27 @@ mod tests {
             assert!(limited(raw.as_bytes(), original.len() - 1)?.is_none());
             assert!(limited(raw.as_bytes(), 10)?.is_none());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn ppm_matches_reference_across_output_chunks_and_model_restarts() -> io::Result<()> {
+        let mut state = 123456789u32;
+        let raw: Vec<u8> = (0..super::super::LARGE)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state & 31) as u8
+            })
+            .collect();
+        let reference = ppm(&raw)?;
+        let packed = ppm_limit(&raw, reference.len())?.unwrap();
+        assert!(packed == reference);
+        let mut out = Vec::new();
+        decode(PPMD, &reference, raw.len(), &mut out)?;
+        assert!(out == raw);
+        assert!(decode(PPMD, &reference, raw.len() - 1, &mut out).is_err());
         Ok(())
     }
 

@@ -6,6 +6,7 @@ the largest file of each input in isolation. With --each, restore every file
 individually. Use --check-writer to require byte-identical candidate archives.
 Use --non-solid with --seven for independent access. The optional --noise-mib N
 adds a deterministic incompressible folder to measure raw frame reuse.
+--read-threads changes both readers while keeping writer settings fixed.
 """
 import argparse
 import csv
@@ -66,12 +67,12 @@ def compare(args, source, root, output):
                     with tempfile.TemporaryDirectory(dir=root) as folder:
                         out = Path(folder) / "restored"
                         if args.seven and method == seven_method:
-                            cmd = [cli, "x", "-mmt=8", seven_archive, f"-o{out}"]
+                            cmd = [cli, "x", f"-mmt={args.read_threads}", seven_archive, f"-o{out}"]
                             if selected:
                                 cmd.extend(["-spd", "--", relative])
                             info = seven_creation
                         else:
-                            cmd = [cli, "extract", archive, out, "--threads", "8", *extra]
+                            cmd = [cli, "extract", archive, out, "--threads", str(args.read_threads), *extra]
                             info = creation
                         elapsed, peak = timed(cmd, folder)
                         if selected:
@@ -81,7 +82,7 @@ def compare(args, source, root, output):
                         else:
                             verify(source, out, False)
                         if n:
-                            output.writerow([source.name, size, digest, args.preset,
+                            output.writerow([source.name, size, digest, args.preset, args.read_threads,
                                              budget or "auto", relative, *info,
                                              n, pos, method, elapsed, peak, "yes"])
                             sys.stdout.flush()
@@ -105,9 +106,13 @@ def main():
     parser.add_argument("--noise-mib", type=int, default=0)
     parser.add_argument("--memory", nargs="+", type=int, default=[0],
                         help="worker memory targets in MiB, 0 means automatic")
+    parser.add_argument("--read-threads", type=int, default=8,
+                        help="requested extraction threads for all readers (default 8)")
     parser.add_argument("--runs", type=int)
     parser.add_argument("--work", type=Path)
     args = parser.parse_args()
+    if args.read_threads < 1:
+        parser.error("--read-threads must be positive")
     if args.non_solid and not args.seven:
         parser.error("--non-solid requires --seven")
     if args.seven:
@@ -139,7 +144,7 @@ def main():
         if len({s.name for s in sources}) != len(sources):
             parser.error("Choose distinct dataset names")
         output = csv.writer(sys.stdout, lineterminator="\n")
-        output.writerow("input input_bytes input_sha256 preset memory_mib selection archive_bytes "
+        output.writerow("input input_bytes input_sha256 preset read_threads memory_mib selection archive_bytes "
                         "source_create_ms source_create_peak_kib run "
                         "position method extract_ms extract_peak_kib verified".split())
         for source in sources:

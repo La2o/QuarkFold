@@ -36,18 +36,16 @@ pub(super) fn forward(input: &[u8]) -> Vec<u8> {
     out
 }
 
-pub(super) fn inverse(input: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(input.len());
-    let (lo, hi) = input.split_at(input.len() / 2);
+pub(super) fn inverse(data: &mut [u8]) {
+    // Preserve just the low plane. For i < pairs, 2*i+1 <= pairs+i,
+    // so a write cannot destroy a future high byte or the odd final byte.
+    let pairs = data.len() / 2;
+    let low = data[..pairs].to_vec();
     let mut prev = 0u16;
-    for (&l, &h) in lo.iter().zip(hi) {
-        let code = u16::from_le_bytes([l, h]);
+    for (i, l) in low.into_iter().enumerate() {
+        let code = u16::from_le_bytes([l, data[pairs + i]]);
         let delta = (code >> 1) ^ 0u16.wrapping_sub(code & 1);
         prev = prev.wrapping_add(delta);
-        out.extend_from_slice(&prev.to_le_bytes());
+        [data[2 * i], data[2 * i + 1]] = prev.to_le_bytes();
     }
-    if input.len() % 2 == 1 {
-        out.push(input[input.len() - 1]);
-    }
-    out
 }

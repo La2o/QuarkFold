@@ -4,6 +4,7 @@
 use super::*;
 use quarkfold_engine::{Job, extract_v6_file_to};
 use std::{
+    collections::BTreeMap,
     io,
     sync::mpsc::{Receiver, SyncSender, sync_channel},
     thread,
@@ -14,7 +15,7 @@ use std::{
 const MAX_OUTPUT: u64 = 512 << 20;
 const MAX_SPANS: usize = 16_384;
 const MAX_PAYLOAD: usize = 8 << 20;
-const MAX_HISTORY: usize = 2 << 20;
+const MAX_PENDING: usize = MAX;
 
 struct Span {
     end: u64,
@@ -27,12 +28,34 @@ struct Span {
 
 pub(super) struct Plan {
     spans: Vec<Span>,
-    history: usize,
     needed: u64,
     scatter: bool,
     base_hash: Hash,
     output_hash: Hash,
     size: u64,
+}
+
+// Simulate the output cursor before deciding whether random writes are
+// necessary. Parsing assigned each span exactly one disjoint destination.
+fn fits_pending(spans: &[Span]) -> bool {
+    let mut queue = BTreeMap::new();
+    let (mut next, mut held) = (0, 0);
+    for span in spans {
+        if span.dst == next {
+            next += span.len as u64;
+            while let Some(n) = queue.remove(&next) {
+                held -= n;
+                next += n as u64;
+            }
+        } else {
+            held += span.len;
+            if held > MAX_PENDING {
+                return false;
+            }
+            queue.insert(span.dst, span.len);
+        }
+    }
+    queue.is_empty()
 }
 
 impl Plan {
@@ -110,23 +133,14 @@ impl Plan {
             dst += len as u64;
         }
         let output_hash = input.finish()?;
-        // To keep target order, a later span needs bytes as far back as its
-        // start from the highest end offset already requested. The decoder
-        // also retains the current batch until all available spans run.
-        let mut needed = 0u64;
-        let mut history = MAX as u64;
-        for s in &spans {
-            needed = needed.max(s.end);
-            history = history.max(needed - (s.end - s.width as u64));
-        }
-        let scatter = history > MAX_HISTORY as u64;
-        if scatter {
-            spans.sort_unstable_by_key(|s| (s.end, s.dst));
-            history = MAX as u64;
-        }
+        // Ordering by the last required base byte always needs at most
+        // MAX bytes of history. Briefly hold early results if they fit a
+        // one-block queue, even when their base offsets are far apart.
+        spans.sort_unstable_by_key(|s| (s.end, s.dst));
+        let needed = spans.last().map_or(0, |s| s.end);
+        let scatter = !fits_pending(&spans);
         Ok(Some(Self {
             spans,
-            history: history as usize,
             needed,
             scatter,
             base_hash,
@@ -136,8 +150,9 @@ impl Plan {
     }
 
     pub(super) fn restore(self, path: &Path, out: &mut File, mut job: Job) -> Result<u64> {
-        // Leave room for the bounded patch schedule and one rolling window.
-        job.options.threads = job.options.threads.min(3);
+        // Two base workers keep decoding overlapped with verification
+        // without reserving another pair of frame buffers.
+        job.options.threads = job.options.threads.min(2);
         thread::scope(|scope| {
             let (send, input) = sync_channel::<Vec<u8>>(2);
             let (release, free) = sync_channel(2);
@@ -179,7 +194,8 @@ impl Plan {
     ) -> Result<u64> {
         let mut sink = Sink {
             needed: self.needed,
-            history: self.history,
+            pending: BTreeMap::new(),
+            patches: patch::Reader::new()?,
             staged,
             spans: self.spans.into_iter().peekable(),
             job,
@@ -190,7 +206,6 @@ impl Plan {
             base,
             target: Sha256::new(),
             prefix: 0,
-            cursor: 0,
         };
         extract_v6_file_to(path, &mut sink, job)?;
         if let Some(writer) = sink.staged.take() {
@@ -201,7 +216,9 @@ impl Plan {
             "Base digest mismatch"
         );
         ensure!(
-            sink.spans.peek().is_none() && sink.out.metadata()?.len() == self.size,
+            sink.spans.peek().is_none()
+                && sink.pending.is_empty()
+                && sink.out.metadata()?.len() == self.size,
             "Incomplete output"
         );
         // Already hashed any contiguous prefix as it was written. Out-of-order
@@ -235,9 +252,10 @@ struct DigestQueue<'a> {
 
 impl DigestQueue<'_> {
     fn update(&self, bytes: &[u8]) -> Result<()> {
-        for chunk in bytes.chunks(HASH_BUFFER) {
+        debug_assert!(bytes.len() <= HASH_BUFFER);
+        if !bytes.is_empty() {
             let mut buffer = self.free.recv()?;
-            buffer.extend_from_slice(chunk);
+            buffer.extend_from_slice(bytes);
             self.send.send(buffer)?;
         }
         Ok(())
@@ -321,7 +339,8 @@ impl<'a> Writes<'a> {
 }
 struct Sink<'a> {
     staged: Option<Writes<'a>>,
-    history: usize,
+    pending: BTreeMap<u64, Box<[u8]>>,
+    patches: patch::Reader,
     needed: u64,
     spans: std::iter::Peekable<std::vec::IntoIter<Span>>,
     job: &'a Job,
@@ -332,11 +351,21 @@ struct Sink<'a> {
     base: DigestQueue<'a>,
     target: Sha256,
     prefix: u64,
-    cursor: u64,
 }
 
 impl Sink<'_> {
     fn push(&mut self, bytes: &[u8]) -> Result<()> {
+        if bytes.is_empty() {
+            return self.push_chunk(bytes);
+        }
+        // Service ready patch records between checksum submissions instead
+        // of blocking on a full digest queue for a whole decoder frame.
+        for chunk in bytes.chunks(HASH_BUFFER) {
+            self.push_chunk(chunk)?;
+        }
+        Ok(())
+    }
+    fn push_chunk(&mut self, bytes: &[u8]) -> Result<()> {
         if self.seen == 0 {
             let size = self.job.total.load(std::sync::atomic::Ordering::Relaxed);
             ensure!(self.needed <= size, "Reference beyond base");
@@ -356,32 +385,43 @@ impl Sink<'_> {
             let decoded;
             let chunk = if s.kind == BASE {
                 dict
+            } else if s.kind == patch::TAG {
+                self.patches.decode(dict, &s.payload, s.len)?
             } else {
-                decoded = if s.kind == patch::TAG {
-                    patch::apply(dict, &s.payload, s.len)?
-                } else {
-                    self.decoder.decode(s.kind, s.payload, s.len)?
-                };
+                decoded = self.decoder.decode(s.kind, s.payload, s.len)?;
                 &decoded[..]
             };
             if let Some(writer) = &mut self.staged {
                 writer.write(s.dst, chunk)?;
-            } else {
-                ensure!(s.dst == self.cursor, "Unexpected write order");
+                if self.prefix == s.dst {
+                    self.target.update(chunk);
+                    self.prefix += chunk.len() as u64;
+                }
+            } else if self.prefix == s.dst {
                 self.out.write_all(chunk)?;
-            }
-            self.cursor = s.dst + s.len as u64;
-            if self.prefix == s.dst {
                 self.target.update(chunk);
-                self.prefix = self.cursor;
+                self.prefix += chunk.len() as u64;
+                while let Some(ready) = self.pending.remove(&self.prefix) {
+                    self.out.write_all(&ready)?;
+                    self.target.update(&ready);
+                    self.prefix += ready.len() as u64;
+                }
+            } else {
+                // The schedule is immutable, but still guard actual allocations.
+                ensure!(
+                    chunk.len() + self.pending.values().map(|b| b.len()).sum::<usize>()
+                        <= MAX_PENDING,
+                    "Pending output over budget"
+                );
+                self.pending.insert(s.dst, Box::from(chunk));
             }
         }
         // Compact only after at least MAX new bytes to avoid quadratic work
         // when decoding a stream of very small base frames.
-        if self.window.len() >= self.history + MAX {
-            let cut = self.window.len() - self.history;
+        if self.window.len() >= 2 * MAX {
+            let cut = self.window.len() - MAX;
             self.window.copy_within(cut.., 0);
-            self.window.truncate(self.history);
+            self.window.truncate(MAX);
         }
         Ok(())
     }
@@ -458,32 +498,48 @@ mod tests {
     }
 
     #[test]
-    fn bounded_backward_reads_avoid_output_replay_up_to_the_limit() -> Result<()> {
-        let tmp = tempfile::tempdir()?;
-        let dir = tmp.path();
-        let base = (0..(MAX_HISTORY + 3 * MAX + 1))
-            .map(|i| (i % 251) as u8)
-            .collect::<Vec<_>>();
+    fn distant_references_queue_one_block_but_scatter_one_byte_over() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let base = (0..6 * MAX).map(|i| (i % 251) as u8).collect::<Vec<_>>();
         let raw = dir.join("raw");
         fs::write(&raw, &base)?;
         let arc = dir.join("base.qfold");
         quarkfold_engine::create(&arc, &[raw], &Job::default())?;
         for extra in [0, 1] {
-            // Keep the lowest requested offset at MAX so the initial
-            // backward displacement is exactly MAX_HISTORY or one byte more.
-            let offsets = [MAX_HISTORY + extra, MAX, MAX + 1, 2 * MAX, 3 * MAX];
-            let patch = raw_patch(dir, &base, &offsets)?;
+            // The first target block is read last. The second and optional
+            // third blocks must wait to be written in destination order.
+            let mut candidate = Candidate::new(
+                dir,
+                (2 * MAX + extra) as u64,
+                Some(Sha256::digest(&base).into()),
+                &[],
+                INCREMENTAL,
+            )?;
+            let mut expected = Vec::new();
+            for (start, len) in [(5 * MAX, MAX), (0, MAX), (MAX, extra)] {
+                if len == 0 {
+                    continue;
+                }
+                candidate.record(
+                    len,
+                    &Record {
+                        kind: BASE,
+                        payload: (start as u64).to_le_bytes().to_vec(),
+                    },
+                )?;
+                expected.extend_from_slice(&base[start..start + len]);
+            }
+            let patch = candidate.finish(&Sha256::digest(&expected).into())?;
             let plan = Plan::read(&patch.reopen()?)?.context("Missing plan")?;
             assert_eq!(plan.scatter, extra != 0);
             let mut out = tempfile::tempfile_in(dir)?;
             let replay = plan.restore(&arc, &mut out, Job::default())?;
             assert_eq!(replay == 0, extra == 0);
             out.rewind()?;
-            for offset in offsets {
-                let mut bytes = vec![0; MAX];
-                out.read_exact(&mut bytes)?;
-                assert!(bytes == base[offset..offset + MAX]);
-            }
+            let mut restored = Vec::new();
+            out.read_to_end(&mut restored)?;
+            assert!(restored == expected);
         }
         Ok(())
     }
