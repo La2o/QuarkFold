@@ -1,8 +1,8 @@
 # QuarkFold roadmap
 
-**QuarkFold 0.6.0** keeps indexed v6 Balanced as the default in the desktop app and CLI. Select v5 to share with 0.4.0 users. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+**QuarkFold 0.7.0** keeps indexed v6 Balanced as the default in the desktop app and CLI. Select v5 to share with 0.4.0 users. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
-## 0.7.0 development
+## 0.7.0 release
 
 The published 0.6.0 binaries are the baseline. Keep v6 Balanced as the default. Measure existing archives separately from new ones, verify every restore and record size, elapsed time and peak working set. Compare v7 recovery with the previous lab on identical retained pairs.
 
@@ -54,7 +54,7 @@ This pass adds **2,566 verified timed restores** across 1,392 local v6 measureme
 | 3 | Two-version recovery | [Schedule patch writes and overlap verification](QFOLD-V7.md#overlapping-base-verification). Against the earlier cache, all ten real patches recovered faster. Median per-pair time fell 17.7% and peak memory fell 16.1%. Full v6 remained faster. A 96 MiB permutation regressed 12.4% against the cache. Keep v7 in the lab. |
 | 4 | Adaptive splitting | [One boundary at a time](benchmarks/v6-split/README.md#individual-boundary-follow-up) saved 0.12% across seven public inputs and slowed creation. [Repeating on the twelve packages](benchmarks/v6-split/README.md#package-boundaries) saved just 518 bytes. Keep the standard writer unchanged. |
 | 5 | Monitor changes | One display is active. The physical multi-monitor check remains open. |
-| 6 | Updates | The live service and 0.6.0 package verification checks passed. 0.6.0 is still the latest signed release. Test the live upgrade when a newer stable installer exists. |
+| 6 | Updates | The live service and 0.6.0 package verification checks passed. Use 0.6.0 as the baseline for the 0.7.0 live upgrade check. |
 | 7 | Validation | 188 workspace tests, 28 lab tests and ten harness checks passed locally, along with compatibility, formatting and Clippy. Three optional engine tests passed, including solid 7z and password interoperability. The [Windows and Ubuntu exchange](benchmarks/compact-070/README.md#cross-platform-recovery) passed in both directions. [Windows, Linux and Zarr passed](https://github.com/La2o/QuarkFold/actions/runs/49578492946). [Intel macOS passed 213 workspace and lab tests](https://github.com/La2o/QuarkFold/actions/runs/49585543710). The CLI and desktop cross-builds passed Apple silicon architecture and code-signature checks. GitHub cancelled the native arm64 job after repeated capacity shortages. |
 
 This pass added **4,388 verified timed trials**. The [main tables](benchmarks/compact-070/RESULTS.md) cover 2,874, including 684 across the [first Windows job](https://github.com/La2o/QuarkFold/actions/runs/49575068888/job/152650752093) and [repeat](https://github.com/La2o/QuarkFold/actions/runs/49578492946/job/152663053656). The development scheduler added 360, the split studies 452 and the three v7 comparisons 702. Warmups and the initial pass below are excluded.
@@ -68,7 +68,7 @@ This pass added **4,388 verified timed trials**. The [main tables](benchmarks/co
 | 3 | Two-version recovery | [All ten real patches](QFOLD-V7.md#recovering-two-versions-with-a-bounded-cache) recovered faster. Median time fell 20.6% and median peak memory grew by 1.7 MiB. The eleven pairs and a 36 MiB spill case passed 216 timed restores. Standalone v6 remained faster. |
 | 4 | Adaptive splitting | [Tested four layouts](benchmarks/v6-split/README.md) against their originals. Only the synthetic change in content saved bytes. Kept splitting out of the standard writer. |
 | 5 | Monitor changes | Tested status link visibility and clicks, queue controls and editing in both themes. The update test simulates 100–200% scaling and windows on both sides of the primary screen. Only one physical monitor was active. |
-| 6 | Updates | Verified the published 0.6.0 installer download, rejected a downgrade and [tested the setup handoff](https://github.com/La2o/QuarkFold/actions/runs/49566234717) from 0.6.0. The [live upgrade](packaging/windows/UPDATES.md#checking-a-release-upgrade) needs a newer signed release. |
+| 6 | Updates | Verified the published 0.6.0 installer download, rejected a downgrade and [tested the setup handoff](https://github.com/La2o/QuarkFold/actions/runs/49566234717) from 0.6.0. The [live upgrade](packaging/windows/UPDATES.md#checking-a-release-upgrade) is scheduled for 0.7.0 publication. |
 | 7 | Validation | Passed 186 Windows workspace tests, 24 lab tests, nine harness tests, compatibility, formatting and Clippy. [Windows, Linux, macOS and Zarr passed](https://github.com/La2o/QuarkFold/actions/runs/49566234717). [1,983 verified timed trials](benchmarks/restore-070/README.md) including 360 repeat restores. At 64 MiB the candidate won all 30 pairs on each of Calgary and Canterbury. Automatic times were mixed. |
 
 ## 0.6.0
