@@ -6,7 +6,21 @@
 
 The published 0.6.0 binaries are the baseline. Keep v6 Balanced as the default. Measure existing archives separately from new ones, verify every restore and record size, elapsed time and peak working set. Compare v7 recovery with the previous lab on identical retained pairs.
 
-### Current results
+### Selected extraction and patch recovery
+
+The latest [development reader](https://github.com/La2o/QuarkFold/commit/d0b59be16d3f1c0d400c8f968931d3433084450f) keeps v6 Balanced as the default. The local extraction tests compare the preceding development build with the new one. The hosted Windows control uses 0.6.0 as its baseline.
+
+| Work | Result |
+| --- | --- |
+| [Small extraction](benchmarks/selection-070/README.md) | Extracting one file at a time from Silesia took less time for all twelve members. The median reduction was 42.3%. The highest per-file median peak rose from 30.04 to 88.48 MiB. With the 64 MiB worker target, time fell 37.7% and the highest median peak was 47.29 MiB. |
+| [Solid and non-solid comparison](benchmarks/selection-070/RESULTS.md) | The QFold archive used 46,085,463 bytes. It beat solid 7z on time for 11 of 12 selections and non-solid 7z for 5 of 12. Both 7z archives were larger. Extracting single-stream packages remains a bottleneck. |
+| [V7 recovery](QFOLD-V7.md#reading-nearby-references-in-target-order) | The 96 MiB scatter case took 27.3% less time and used 2 MiB more memory. A repeat measured 27.9% less time. Nine real patches avoided rereading output. The ten real patches showed little change in median time. Standalone v6 was faster on every patch target. Keep v7 in the lab. |
+| Correctness | 190 Windows workspace tests, 30 lab tests, 11 benchmark checks, formatting, Clippy and CLI compatibility passed. [Windows and Ubuntu](benchmarks/selection-070/README.md#cross-platform-check) produced identical archives and patches and restored each other's files. |
+| Hosted validation | [Native Apple silicon](https://github.com/La2o/QuarkFold/actions/runs/49601339619/job/152745199370) passed 217 tests and CLI compatibility. [Windows, Linux and Zarr passed](https://github.com/La2o/QuarkFold/actions/runs/49601339619), including the Windows installer and Explorer tests. |
+
+This pass adds **2,566 verified timed restores** across 1,392 local v6 measurements, two sets of 416 v7 measurements and 342 [hosted full-extraction controls](benchmarks/selection-070/README.md#full-extraction-on-hosted-windows). Warmups and removed prototypes are excluded.
+
+### Earlier memory and package trials
 
 | Priority | Work | Progress |
 | --- | --- | --- |
@@ -91,15 +105,18 @@ Keep prototypes isolated from the archive writer and from private research. Chec
 
 ## Next checks
 
-- [ ] Run the [native Apple silicon job](https://github.com/La2o/QuarkFold/actions/runs/49578492946/job/152680467729) when hosted capacity is available. The Intel runner verified the binaries without executing them on arm64.
+- [x] [Native Apple silicon validation](https://github.com/La2o/QuarkFold/actions/runs/49601339619/job/152745199370) passed on macOS 26 ARM64 with 217 tests and CLI archive compatibility.
 
 - [ ] Test the first live in-app upgrade from 0.6.0 when a newer signed version is published.
 - [x] Recheck Small memory use and restore speed at three budgets on a [second Windows machine](benchmarks/restore-070/RESULTS.md#small-restores-on-hosted-windows).
 - [x] [Compare immediate and existing restores](benchmarks/compact-070/README.md) on twelve compact collections across two PCs. All archive hashes matched. The local memory gains depended on the host.
-- [ ] Reduce Small extraction time on single-stream package inputs. Check archive size against the current Small writer, compare with solid 7z and include selected files.
+- [x] [Parallelize complete independent frames inside a selection](benchmarks/selection-070/README.md). Verify encrypted recovery, a damaged second frame, 64 MiB and automatic worker targets. Include both 7z layouts.
+- [ ] Improve single-stream Small package restores without growing the archive. Lazy allocation and prefetch showed no clear gain. Profile the decoding loops before changing the writer.
+- [ ] Reduce peak memory when a selected file has a short final frame. Repeat the automatic and 64 MiB selection tests, including the naga package.
 - [x] Reduce extra restore time and base scratch writes with a bounded v7 cache. [Results](QFOLD-V7.md#recovering-two-versions-with-a-bounded-cache).
 - [x] [Measure the cost of rereading large bases](QFOLD-V7.md#scheduled-recovery-from-a-single-base-pass). Eligible patches avoid a separate raw base file and still verify both digests.
-- [ ] Reduce the cost of scattered output and the final sequential read in v7. Retest the 96 MiB permutation alongside the ten real patches and standalone v6.
+- [x] [Reduce the cost of scattered output in v7](QFOLD-V7.md#reading-nearby-references-in-target-order). Retest the 96 MiB permutation alongside ten real patches and standalone v6.
+- [ ] Reduce the remaining output reread on wide permutations without adding another full-size scratch file. The 96 MiB case still rereads 92,247,429 bytes.
 
 ## 0.5.0 history
 

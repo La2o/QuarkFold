@@ -65,9 +65,11 @@ Every package includes the [CLI](#command-line). No external archiver is require
 
 The latest release is **0.6.0**. The [0.7.0 development branch](ROADMAP.md#070-development) keeps v6 Balanced as the default. Its Small reader can use fewer compression models at once. [Local and hosted Windows results](benchmarks/compact-070/README.md) show where that saves memory and where it costs time.
 
+The [latest development tests](benchmarks/selection-070/README.md) measured extraction of one selected file at a time. On Silesia the new Small reader cut extraction time by **42.3%** at the median across the twelve members, at the cost of more working memory. The archive was smaller than both 7z layouts. QuarkFold restored 11 files faster than solid 7z and 5 faster than non-solid 7z. [Compare all timings and memory use](benchmarks/selection-070/RESULTS.md).
+
 On [12 additional packages](benchmarks/compact-070/README.md#twelve-additional-package-inputs), **Small** made smaller archives than solid 7z level 9 on 11, while **7-Zip** extracted 11 faster. **Balanced** restored all 12 faster than 7-Zip and used 33% more total archive space. [See every result](benchmarks/compact-070/RESULTS.md#locked-dependency-archives).
 
-[Adaptive splitting](benchmarks/v6-split/README.md#individual-boundary-follow-up) and [v7 recovery](QFOLD-V7.md#overlapping-base-verification) remain separate from the app.
+[Adaptive splitting](benchmarks/v6-split/README.md#individual-boundary-follow-up) and [v7 recovery](QFOLD-V7.md#reading-nearby-references-in-target-order) remain separate from the app.
 
 ## New in 0.6.0
 

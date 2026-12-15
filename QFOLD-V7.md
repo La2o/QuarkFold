@@ -297,7 +297,7 @@ python -B benchmarks/v7-recovery/run.py previous/v7_research.exe target/release/
 
 [Reader](crates/engine/examples/v7_research/stream.rs) · [Reproduction script](benchmarks/v7-recovery/run.py) · [Measured rows](benchmarks/v7-recovery/stream.csv)
 
-The lab now plans which base spans each revision 3 patch needs. It validates record lengths, reference arithmetic, output bounds, the patch CRC and end of stream before decoding. Each record has a unique destination range in the staged output. Sorting by the last base byte needed lets a single forward v6 decode serve overlapping, repeated and backward requests. A rolling buffer keeps up to 512 KiB of history after compaction. Including batching space, its live length stays below 2 MiB. Up to three v6 workers run during recovery.
+The `c7d680d` lab reader plans which base spans each revision 3 patch needs. It validates record lengths, reference arithmetic, output bounds, the patch CRC and end of stream before decoding. Each record has a unique destination range in the staged output. Sorting by the last base byte needed lets a single forward v6 decode serve overlapping, repeated and backward requests. A rolling buffer keeps up to 512 KiB of history after compaction. Including batching space, its live length stays below 2 MiB. Up to three v6 workers run during recovery.
 
 This saves the raw base file but changes when validation occurs. The staged output can receive data before the base digest has been verified. The reader checks all requested ranges against the indexed base length before writing, checks the v6 trailer and SHA-256 of the entire original, and checks the final length and digest of the reconstructed file before publication. When writes arrive out of order, it reads the remaining unhashed suffix of the staged output sequentially. Failures discard the private scratch directory and leave the requested destination untouched.
 
@@ -339,7 +339,7 @@ The [next lab reader](https://github.com/La2o/QuarkFold/commit/ba98bc7) verifies
 
 - **Compared with the [bounded cache](benchmarks/v7-recovery/pool-vs-cache.csv)**, all ten real patches recovered faster. The median of the ten per-pair time changes was −17.7%. The corresponding peak memory change was −16.1%. Nine used less memory.
 - **Compared with the [single-threaded checksum](benchmarks/v7-recovery/pooled.csv)** on the same schedule, time fell another 6.8% at the median and peak memory grew 4.1%. These are separate comparisons with different baselines. Each used 234 timed restores and 39 warmups, all verified byte for byte.
-- **Standalone v6 still restored every target faster** in the direct cache comparison. The 96 MiB permutation still took 12.4% longer than the cache, although it avoided writing 96 MiB of base data. Both methods still stage the output. The v7 reader remains separate from the app.
+- **Standalone v6 still restored every target faster** in the direct cache comparison. In this earlier run the 96 MiB permutation took 12.4% longer than the cache, although it avoided writing 96 MiB of base data. The [next comparison](#reading-nearby-references-in-target-order) revisits this case. Both methods still stage the output. The v7 reader remains separate from the app.
 
 The table shows the direct cache comparison. ✅ marks the lowest median for time and for patch-reader peak memory. The quick-xml control used full v6 throughout and is excluded from the patch summaries. The last two synthetic cases are also excluded.
 
@@ -360,3 +360,50 @@ The table shows the direct cache comparison. ✅ marks the lowest median for tim
 | synthetic seek-update.bin | 165.11 | 185.62 | ✅ 44.83 | 53.14 | ✅ 44.33 |
 
 To repeat, run the preceding command with the `ba98bc7` example as the second executable. Use `e8d463a` first for the direct comparison or `c7d680d` first to isolate the worker. All three comparisons used identical input hashes and archive sizes.
+
+### Reading nearby references in target order
+
+[Implementation](crates/engine/examples/v7_research/stream.rs) · [Measured rows](benchmarks/v7-recovery/scatter.csv) · [Runner](benchmarks/v7-recovery/run.py)
+
+The reader first computes how much base history it would need to produce every output chunk in file order. For each required range, it measures the distance back to the start of that range from the highest base offset needed so far. If the maximum fits in 2 MiB, the reader can write and hash the whole result in one forward pass. This avoids rereading the staged output for slightly displaced chunks. Including incoming bytes and space between compactions, the rolling window holds less than 3.5 MiB of live data.
+
+For more distant references, the reader keeps its original schedule by base offset. A separate writer combines adjacent output chunks using two reusable 1 MiB buffers. It finishes before the final output verification pass. This path still rereads any suffix it could not hash in order. Both paths keep the same limits on records, encoded payloads and staged output. Tests exercise the exact history threshold and one byte beyond it, write errors, a bad final digest and cleanup.
+
+The table compares the bounded cache (`e8d463a`), the two-buffer base checksum (`ba98bc7`), the new reader and standalone v6. The two-buffer reader created all test archives. On one Windows x64 PC, each method ran eight timed rounds after one warmup. The four methods occupied each position twice. Medians include process startup and disk I/O. ✅ marks the fastest time and the lowest peak working set among the three patch readers. The last column counts bytes the new reader reread from the staged output. The quick-xml control uses full v6 throughout.
+
+| Input | Cache ms | Two buffers ms | New ms | Full v6 ms | Cache MiB | Two buffers MiB | New MiB | Reread bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| crate libc-0.2.191.tar | 16.95 | 14.00 | 13.71 | ✅ 9.64 | 13.06 | 11.24 | ✅ 10.85 | 0 |
+| crate quick-xml-0.42.0.tar | 8.16 | 8.16 | 8.25 | ✅ 8.14 | ✅ 7.11 | 7.13 | 7.12 | — |
+| crate brotli-9.1.5.tar | 15.45 | 12.49 | 12.49 | ✅ 9.34 | 12.46 | ✅ 10.81 | 10.84 | 0 |
+| crate windows-sys-0.61.2.tar | 43.61 | 38.03 | 32.48 | ✅ 14.00 | 39.29 | ✅ 17.33 | 19.33 | 10,956,439 |
+| crate lzma-rust2-0.26.1.tar | 9.33 | 8.60 | 8.58 | ✅ 8.16 | ✅ 7.57 | 8.14 | 8.19 | 0 |
+| windows quarkfold.exe | 23.00 | 19.07 | 19.02 | ✅ 10.95 | 16.32 | ✅ 14.18 | 14.76 | 0 |
+| windows quarkfold-desktop.exe | 36.72 | 29.80 | 29.96 | ✅ 13.37 | 28.32 | ✅ 18.58 | 18.58 | 0 |
+| ubuntu quarkfold | 22.73 | 18.40 | 18.46 | ✅ 10.79 | 16.75 | ✅ 13.41 | 13.64 | 0 |
+| ubuntu quarkfold-desktop | 49.14 | 39.36 | 38.89 | ✅ 15.36 | 40.49 | ✅ 23.04 | 23.51 | 0 |
+| macos quarkfold | 19.77 | 16.24 | 16.22 | ✅ 10.20 | 14.76 | ✅ 13.21 | 13.22 | 0 |
+| macos quarkfold-desktop | 32.72 | 26.94 | 26.44 | ✅ 12.19 | 27.44 | ✅ 17.55 | 19.02 | 0 |
+| synthetic large-update.bin | 68.96 | 52.47 | 47.14 | ✅ 24.00 | 39.14 | ✅ 31.09 | 33.10 | 33,552,694 |
+| synthetic seek-update.bin | 169.66 | 179.66 | 130.57 | ✅ 43.22 | 53.12 | ✅ 44.35 | 46.35 | 92,247,429 |
+
+**The 96 MiB permutation now recovers faster than both earlier patch readers.** The median fell from 179.66 ms with the two-buffer reader to 130.57 ms, a 27.3% reduction. The cache took 169.66 ms. The two write buffers cost about 2 MiB more peak memory than the previous schedule. The new reader still avoided a raw base file. The 36 MiB move took 47.14 ms, down from 52.47 ms with the two-buffer reader. Both synthetic cases still needed substantial output rereads.
+
+Among the ten real patches, nine avoided output rereads entirely. The windows-sys patch still read 10,956,439 output bytes but recovered 14.6% sooner than with the two-buffer reader. Across all ten, the median per-pair time changed by only −0.24% and peak memory by +1.15% relative to the two-buffer reader. Small differences may be noise. Against the original cache, all ten recovered faster with a median time reduction of 19.0%. Median peak memory fell by 17.8% using the same per-pair calculation. Full v6 remained the quickest restore on every input. Both synthetic cases and quick-xml are excluded from these patch summaries.
+
+All 416 timed restores and 52 warmups matched the expected file bytes, and no scratch files remained. Build the three example versions separately with the earlier release command. Supply the old cache binary with `--cache-reader` and the pooled binary first, followed by the new binary. The CSV labels these readers `cache`, `old` and `new`. The `full` rows are standalone v6 restores using the new executable. Only the new patch path reports the output reread count.
+
+```sh
+python -B benchmarks/v7-recovery/run.py --stream --cache-reader cache/v7_research.exe pooled/v7_research.exe target/release/examples/v7_research.exe path/to/crate-cache artifacts/release-a25b05b artifacts/release-dcb5ca4 > local-scatter.csv
+```
+
+### Repeat with the integrated build
+
+The [repeat](benchmarks/v7-recovery/scatter-repeat.csv) used the [integrated release-mode build](https://github.com/La2o/QuarkFold/commit/d0b59be16d3f1c0d400c8f968931d3433084450f) and the same four-way command. All 416 timed restores and 52 warmups passed. All source hashes and archive lengths matched the first series.
+
+| Input | Cache ms | Two buffers ms | New ms | Full v6 ms | Two buffers MiB | New MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 36 MiB move | 68.52 | 52.06 | 47.16 | ✅ 23.90 | ✅ 31.29 | 33.48 |
+| 96 MiB permutation | 169.26 | 180.48 | 130.10 | ✅ 43.47 | ✅ 44.34 | 46.35 |
+
+The permutation took 27.9% less time than the two-buffer reader, again costing about 2 MiB more peak memory. Among the ten real patches the median time reduction was 0.35% and peak memory increased 0.32% relative to that reader. Nine again avoided output rereads. Full v6 was fastest on every patch target in both series. See the [cross-platform check](benchmarks/selection-070/README.md#cross-platform-check) for the same permutation on Windows and Ubuntu.
