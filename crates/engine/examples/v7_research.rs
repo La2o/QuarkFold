@@ -7,6 +7,8 @@ mod filters;
 mod patch;
 #[path = "v7_research/retain.rs"]
 mod retain;
+#[path = "v7_research/stream.rs"]
+mod stream;
 #[cfg(test)]
 #[path = "v7_research/tests.rs"]
 mod tests;
@@ -312,6 +314,17 @@ impl Reader {
         self.get(&mut bytes)?;
         Ok(bytes)
     }
+    fn finish(mut self) -> Result<Hash> {
+        let digest = self.field()?;
+        let mut check = [0; 4];
+        self.stream.read_exact(&mut check)?;
+        ensure!(
+            check == self.checksum.finalize().to_le_bytes(),
+            "Archive checksum mismatch"
+        );
+        ensure!(self.stream.read(&mut [0])? == 0, "Trailing bytes");
+        Ok(digest)
+    }
     fn number(&mut self) -> Result<usize> {
         Ok(u32::from_le_bytes(self.field()?) as usize)
     }
@@ -444,16 +457,9 @@ fn unpack_with(file: File, out: &mut File, mut base: Option<Base<impl Read + See
         pos += len as u64;
     }
     ensure!(
-        input.field::<32>()? == Hash::from(hash.finalize()),
+        input.finish()? == Hash::from(hash.finalize()),
         "Output digest mismatch"
     );
-    let mut check = [0; 4];
-    input.stream.read_exact(&mut check)?;
-    ensure!(
-        check == input.checksum.finalize().to_le_bytes(),
-        "Archive checksum mismatch"
-    );
-    ensure!(input.stream.read(&mut [0])? == 0, "Trailing bytes");
     Ok(())
 }
 

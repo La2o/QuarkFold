@@ -8,6 +8,7 @@ import v6_report
 import roadmap_report
 from pathlib import Path
 import shutil
+import struct
 import tempfile
 import unittest
 from xml.etree import ElementTree
@@ -16,10 +17,32 @@ import settings_report
 import development_report
 import archive_chart
 import archive_report
+import v6_compact
 from archive_trials import identity, verify
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_compact_samples_and_frame_counts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            samples = root / "sample"
+            samples.mkdir()
+            source = root / "source"
+            chunks = [bytes([n]) * v6_compact.WIDTH for n in range(v6_compact.COUNT)]
+            source.write_bytes(b"".join(chunks))
+            output = v6_compact.sample(source, samples)
+            self.assertEqual([file.read_bytes() for file in sorted(output.iterdir())], chunks)
+            source.write_bytes(b"short")
+            with self.assertRaises(ValueError):
+                v6_compact.sample(source, root)
+            header = b"QFAR\r\n\x1a\x06"
+            frame = struct.pack("<III", 2, 1, 0) + b"x"
+            source.write_bytes(header + b"\x8a" + frame + b"\x09" + frame + b"\xff")
+            self.assertEqual(v6_compact.layout(source)[2:], (2, 1))
+            source.write_bytes(header + b"\x8a" + frame)
+            with self.assertRaises(ValueError):
+                v6_compact.layout(source)
+
     def test_roadmap_tables(self):
         folder = Path(__file__).resolve().parents[1] / "benchmarks/v6-roadmap"
         self.assertEqual("\n".join(roadmap_report.report(folder)).strip(),

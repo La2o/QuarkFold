@@ -93,6 +93,19 @@ jobs:
           python -B scripts/v6_restore_compare.py $old target/release/quarkfold.exe office silesia --seven $seven --memory 64 0 256 --runs 3 > hosted.csv
           if ($LASTEXITCODE) { exit 1 }
           Get-Content hosted.csv
+      - name: Compare Small restores on compact collections immediately and on existing archives
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/heads/dev/')
+        shell: pwsh
+        run: |
+          $old = Join-Path $env:RUNNER_TEMP 'qfold-060.exe'
+          python -B scripts/v6_compact.py $old target/release/quarkfold.exe silesia --runs 4 > compact.csv
+          if ($LASTEXITCODE) { exit 1 }
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/heads/dev/')
+        with:
+          name: hosted-compact
+          path: compact.csv
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Windows' && startsWith(github.ref, 'refs/heads/dev/')
         with:

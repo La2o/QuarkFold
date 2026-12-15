@@ -161,12 +161,19 @@ pub(super) fn recover(src: &Path, dst: &Path, base: Option<&Path>) -> Result<()>
             src.extension().is_some_and(|e| e == "q7lab"),
             "Expected a delta"
         );
-        let patch = File::open(src)?;
-        let raw = load(base, dir.path(), CACHE)?;
-        let spill = if raw.data.is_rolled() { raw.size } else { 0 };
+        let mut patch = File::open(src)?;
         let mut out = NamedTempFile::new_in(dir.path())?;
-        unpack_with(patch, out.as_file_mut(), Some(raw))?;
-        println!("base_scratch_bytes={spill}");
+        let (mode, spill) = if let Some(plan) = stream::Plan::read(&patch)? {
+            plan.restore(base, out.as_file_mut(), single())?;
+            ("stream", 0)
+        } else {
+            patch.rewind()?;
+            let raw = load(base, dir.path(), CACHE)?;
+            let spill = if raw.data.is_rolled() { raw.size } else { 0 };
+            unpack_with(patch, out.as_file_mut(), Some(raw))?;
+            ("spool", spill)
+        };
+        println!("base_scratch_bytes={spill} reader={mode}");
         out.into_temp_path()
     } else {
         ensure!(

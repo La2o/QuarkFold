@@ -1,4 +1,4 @@
-"""Run identical 0.6.0 retention archives through the old and new lab readers."""
+"""Run identical retention archives through the old and new lab readers."""
 import argparse
 import csv
 import hashlib
@@ -29,9 +29,22 @@ def source_pairs(root, args):
     cut = -(4 << 20)
     new.write_bytes(data[cut:] + b"added" + data[:cut])
     yield "synthetic", new, base
+    if args.stream:
+        # A permutation of 24 unique blocks. Include insertions to move
+        # target offsets and force non-monotonic base references.
+        base, new = root / "seek-base.bin", root / "seek-update.bin"
+        block = 4 << 20
+        data = hashlib.shake_256(b"v7-seek-probe").digest(24 * block)
+        base.write_bytes(data)
+        with new.open("wb") as dst:
+            for i in range(24):
+                start = ((11 * i + 7) % 24) * block
+                dst.write(data[start:start + block])
+                dst.write(b"extra")
+        yield "synthetic", new, base
 
 
-def measure(old, new, platform, current, base, root, writer):
+def measure(old, new, platform, current, base, root, writer, stream):
     def retain(src, name, *args):
         subprocess.run([old, "retain", src, root / name, *args], check=True,
                        stdout=subprocess.DEVNULL, cwd=root)
@@ -76,12 +89,17 @@ def measure(old, new, platform, current, base, root, writer):
                 scratch = 0
                 if refs:
                     scratch = base_size
-                    if method == "new":
+                    if method == "new" or stream:
                         match = re.search(rb"base_scratch_bytes=(\d+)", report)
                         if not match:
                             raise ValueError(report)
                         scratch = int(match[1])
-                        if scratch != (base_size if base_size > (32 << 20) else 0):
+                        expected_scratch = base_size if base_size > (32 << 20) else 0
+                        if stream and method == "new" and b"reader=stream" not in report:
+                            raise ValueError(f"Did not schedule {current.name}")
+                        if b"reader=stream" in report:
+                            expected_scratch = 0
+                        if scratch != expected_scratch:
                             raise ValueError("Unexpected spill")
                 if i:
                     writer.writerow([*meta, method, i, j + 1, round(elapsed, 4), peak, scratch, "yes"])
@@ -92,6 +110,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     for key in ("old", "new", "cache", "before", "after"):
         p.add_argument(key, type=Path)
+    p.add_argument("--stream", action="store_true",
+                   help="Compare the bounded cache to scheduled recovery. Add the 96 MiB seek case.")
     args = p.parse_args()
     old, new = args.old.resolve(strict=True), args.new.resolve(strict=True)
     if old.samefile(new):
@@ -104,7 +124,7 @@ def main():
         root = Path(folder)
         for platform, current, base in source_pairs(root, args):
             with tempfile.TemporaryDirectory(dir=root) as pair:
-                measure(old, new, platform, current, base, Path(pair), writer)
+                measure(old, new, platform, current, base, Path(pair), writer, args.stream)
 
 
 if __name__ == "__main__":

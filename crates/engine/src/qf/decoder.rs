@@ -291,6 +291,32 @@ impl Limits {
     }
 }
 
+// Simulate the longest-payload-first queue on three workers. If the
+// first task still determines the finish time, keep the remaining cores
+// available for other codecs instead of allocating extra 16 MiB models.
+// This is a scheduling estimate only. Limits::compact_models sets the
+// hard concurrency bound regardless of the estimate.
+fn compact_workers(limit: usize, jobs: &[(u64, Block)]) -> usize {
+    let workers = limit.min(jobs.len());
+    if workers <= 3 {
+        return workers;
+    }
+    // Packed bytes approximate range-decoding work. Charge a smaller
+    // amount per output byte and a fixed setup cost (roughly the work
+    // of decoding 6 KiB) so a long tail of tiny models is not free.
+    let cost = |b: &Block| b.payload.len() + b.len / 16 + (6 << 10);
+    let longest = cost(&jobs[jobs.len() - 1].1);
+    let mut loads = [0usize; 3];
+    for (_, block) in jobs.iter().rev() {
+        let lane = loads.iter_mut().min().unwrap();
+        *lane += cost(block);
+        if *lane > longest {
+            return workers;
+        }
+    }
+    3
+}
+
 struct Pending {
     kind: u8,
     ready: Option<io::Result<Block>>,
@@ -473,7 +499,7 @@ impl<R: Read> Decoder<R> {
         // Larger PPMd payloads generally take longer to range-decode.
         // The original frame ID always determines output order.
         jobs.sort_unstable_by_key(|(_, b)| b.payload.len());
-        let workers = workers.min(jobs.len());
+        let workers = compact_workers(workers, &jobs);
         let jobs = Arc::new(Mutex::new(jobs));
         for _ in 0..workers {
             let jobs = jobs.clone();
@@ -720,6 +746,29 @@ fn compact_batches_respect_worker_and_buffer_limits() {
         2
     );
     assert_eq!(Limits::new(8, 256, LARGE).compact_models(&set), 0);
+}
+
+#[cfg(test)]
+#[test]
+fn compact_workers_only_reduce_when_the_tail_fits() -> io::Result<()> {
+    let mut jobs = Vec::new();
+    for (id, kib) in [8, 16, 32, 48, 128].into_iter().enumerate() {
+        let mut block = Block::new()?;
+        block.payload.resize(kib << 10, 0);
+        block.len = 2 * block.payload.len();
+        jobs.push((id as u64, block));
+    }
+    assert_eq!(compact_workers(8, &jobs), 3);
+    assert_eq!(compact_workers(2, &jobs), 2);
+    assert_eq!(compact_workers(8, &[]), 0);
+    // Equal-cost jobs would need a second round on three workers.
+    for (_, block) in &mut jobs {
+        block.payload.truncate(8192);
+        block.len = 16384;
+    }
+    assert_eq!(compact_workers(8, &jobs), 5);
+    assert_eq!(compact_workers(4, &jobs), 4);
+    Ok(())
 }
 
 #[cfg(test)]
