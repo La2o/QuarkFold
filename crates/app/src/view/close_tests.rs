@@ -112,14 +112,12 @@ fn confirmed_exit_wakes_paused_writer_and_discards_pending_jobs() -> anyhow::Res
 }
 
 #[test]
-fn close_during_foreground_edit_preserves_original_and_cleans_stage() -> anyhow::Result<()> {
+fn close_during_paused_edit_wakes_worker_and_preserves_original() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let ctx = Context::default();
     let mut app = App::with_args(&ctx, std::iter::empty());
     let src = dir.path().join("sample");
-    // A full Small frame leaves time to observe the rebuild after unpacking.
-    let bytes = b"Repeatable sample payload for the archive editor. ".repeat(50_000);
-    fs::write(&src, &bytes)?;
+    fs::write(&src, b"editor input")?;
     let archive = dir.path().join("original.qfold");
     create(&archive, &[src], &Job::default())?;
     let original = fs::read(&archive)?;
@@ -132,23 +130,18 @@ fn close_during_foreground_edit_preserves_original_and_cleans_stage() -> anyhow:
             ..Edits::default()
         },
     );
-    let mut job = app.job_for(&task);
-    job.options.preset = Preset::Small;
+    // Gate the worker before it starts. A progress phase can start and
+    // finish in one scheduler slice on a busy runner. The engine test
+    // cancels at the exact post-write boundary separately.
+    let job = app.job_for(&task);
+    job.pause();
     let worker = Running::start(&ctx, task, job);
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        if worker.job.progress().unwrap().phase == "Archiving" {
-            worker.job.pause();
-            break;
-        }
-        assert!(matches!(worker.rx.try_recv(), Err(TryRecvError::Empty)));
-        assert!(Instant::now() < deadline);
-        std::thread::yield_now();
-    }
+    let active = worker.job.clone();
     app.running = Some(worker);
     close_request(&mut app, &ctx);
     click(&mut app, &ctx, "Cancel jobs and exit");
     await_close(&mut app, &ctx);
+    assert!(active.cancelled.load(Relaxed) && !active.is_paused());
     assert_eq!(fs::read(&archive)?, original);
     assert!(!output.exists());
     assert_eq!(fs::read_dir(dir.path())?.count(), 2);

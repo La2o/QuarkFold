@@ -331,6 +331,8 @@ fn qfold_budget_only_reduces_workers() {
 
 #[derive(Default)]
 pub struct Job {
+    #[cfg(test)]
+    cancel_after_staging: bool,
     password: Option<age::secrecy::SecretString>,
     progress: Option<std::sync::Mutex<Progress>>,
     pub options: Options,
