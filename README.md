@@ -1,65 +1,87 @@
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
+    <img src="assets/banner-light.svg" width="100%" alt="QuarkFold">
+  </picture>
+</h1>
+
 <p align="center">
-  <img src="assets/quarkfold.png" width="100" height="100" alt="">
+  <strong>A desktop archiver and CLI for Windows, macOS and Linux, built in Rust.</strong><br>
+  QuarkFold and the <a href="QFOLD.md"><code>.qfold</code> format</a> were created by <strong><a href="https://github.com/La2o">La2o</a></strong>.
+  <a href="AUTHORS.md">Credits</a> · <a href="CITATION.cff">Cite this project</a>
 </p>
-<h1 align="center">QuarkFold</h1>
+
 <p align="center">
-  QuarkFold and the <a href="QFOLD.md"><code>.qfold</code> archive format</a> were created by <strong><a href="https://github.com/La2o">La2o</a></strong>.<br>
-  <sub><a href="AUTHORS.md">Project history and credits</a> · <a href="CITATION.cff">How to cite QuarkFold</a></sub>
-</p>
-<p align="center">
-  <strong>Compare archives on your own files. Save the smallest or share a ZIP.</strong><br>
-  A desktop archiver and command-line tool for Windows, macOS and Linux, built in Rust.
-</p>
-<p align="center">
+  <a href="https://github.com/La2o/QuarkFold/releases/latest"><img src="https://img.shields.io/github/v/release/La2o/QuarkFold?style=flat&amp;labelColor=172744&amp;color=2069eb&amp;label=release&amp;displayAssetName=false" alt="Latest release"></a>
   <a href="https://github.com/La2o/QuarkFold/actions/workflows/ci.yml"><img src="https://github.com/La2o/QuarkFold/actions/workflows/ci.yml/badge.svg?branch=main" alt="Desktop and CLI build status"></a>
-  <a href="https://github.com/La2o/QuarkFold/releases/latest"><img src="https://img.shields.io/github/v/release/La2o/QuarkFold?color=2367cf&amp;label=release" alt="Latest release"></a>
-  <a href="#downloads"><img src="https://img.shields.io/github/downloads/La2o/QuarkFold/total?color=087e77&amp;label=downloads" alt="Release downloads"></a>
+  <a href="https://github.com/La2o/QuarkFold/releases"><img src="https://img.shields.io/github/downloads/La2o/QuarkFold/total?style=flat&amp;labelColor=172744&amp;color=007f78&amp;label=all%20downloads&amp;displayAssetName=false" alt="All release asset downloads"></a>
+  <a href="https://github.com/La2o/QuarkFold/releases/latest"><img src="https://img.shields.io/github/downloads/La2o/QuarkFold/latest/total?style=flat&amp;labelColor=172744&amp;color=6446ce&amp;label=latest%20release%20downloads&amp;displayAssetName=false" alt="Latest release asset downloads"></a>
 </p>
+
 <p align="center">
-  <a href="https://quarkfold.la2o.chatgpt.site/?via=github#downloads"><strong>Download</strong></a> &nbsp;·&nbsp;
-  <a href="#downloads">Direct links</a> &nbsp;·&nbsp;
+  <a href="#downloads"><strong>Download</strong></a> &nbsp;·&nbsp;
   <a href="#try-it">Quick start</a> &nbsp;·&nbsp;
-  <a href="#password-protection">Passwords</a> &nbsp;·&nbsp;
   <a href="#formats">Formats</a> &nbsp;·&nbsp;
-  <a href="zarr/README.md">Zarr</a> &nbsp;·&nbsp;
+  <a href="#command-line">CLI</a> &nbsp;·&nbsp;
   <a href="#archive-benchmarks">Benchmarks</a> &nbsp;·&nbsp;
-  <a href="QFOLD-PROOF.md">Proof</a> &nbsp;·&nbsp;
-  <a href="#licensing">Licensing</a> &nbsp;&middot;&nbsp;
   <a href="CONTRIBUTING.md">Contribute</a> &nbsp;·&nbsp;
-  <a href="https://github.com/La2o/QuarkFold/discussions">Discuss</a> &nbsp;·&nbsp;
-  <a href="#development">Build</a>
-</p>
-<p align="center">
-  <a href="#archive-benchmarks"><strong>Compare size, creation time and extraction time on five public datasets</strong></a><br>
-  <a href="benchmarks/3b886d9/RESULTS.md">Development results on Windows, Linux and macOS</a> &nbsp;·&nbsp; <a href="benchmarks/hybrid/README.md">QFold v5 and v6 trials</a><br>
-  <sub>QuarkFold 0.3.0 · Windows x64 · <a href="benchmarks/v0.3.0/README.md">All settings and raw data</a></sub>
+  <a href="https://github.com/La2o/QuarkFold/discussions">Discuss</a>
 </p>
 
 ## Downloads
 
-| Platform | [Latest release](https://github.com/La2o/QuarkFold/releases/latest) | Getting started |
-|---|---|---|
-| **Windows** · x64 | [Installer](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64.zip) | Install for your account or unpack the ZIP and run `quarkfold-desktop.exe`. |
-| **macOS** · Apple silicon | [Download for arm64](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-macOS-arm64.tar.gz) | Extract and run `./quarkfold-desktop`. This build ships as an executable. |
-| **Linux** · x64 | [Download for x64](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Linux-x64.tar.gz) | Extract and run `./quarkfold-desktop`. |
+| Platform | Get the latest build | All releases | Launch |
+| --- | --- | --- | --- |
+| Windows · x64 | [**Installer**](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64-Setup.exe) | ![Windows · x64 installer downloads](https://img.shields.io/github/downloads/La2o/QuarkFold/QuarkFold-Windows-x64-Setup.exe?style=flat&labelColor=172744&color=246add&label=downloads&displayAssetName=false) | Install for your account with Explorer menu actions. |
+| Windows · x64 | [Portable ZIP](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64.zip) | ![Windows · x64 portable downloads](https://img.shields.io/github/downloads/La2o/QuarkFold/QuarkFold-Windows-x64.zip?style=flat&labelColor=172744&color=246add&label=downloads&displayAssetName=false) | Unzip and run `quarkfold-desktop.exe`. |
+| macOS · Apple silicon | [macOS arm64](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-macOS-arm64.tar.gz) | ![macOS · Apple silicon downloads](https://img.shields.io/github/downloads/La2o/QuarkFold/QuarkFold-macOS-arm64.tar.gz?style=flat&labelColor=172744&color=246add&label=downloads&displayAssetName=false) | Unpack and run `./quarkfold-desktop`. |
+| Linux · x64 | [Linux x64](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Linux-x64.tar.gz) | ![Linux · x64 downloads](https://img.shields.io/github/downloads/La2o/QuarkFold/QuarkFold-Linux-x64.tar.gz?style=flat&labelColor=172744&color=246add&label=downloads&displayAssetName=false) | Unpack and run `./quarkfold-desktop`. |
 
-Every package includes the [CLI](#command-line). No external archiver is required. These early builds are unsigned. Use trusted archives and keep your original files.
+<sub>GitHub counts downloads of each file across releases. The totals above also include checksums, signatures and other assets. Repeat downloads count.</sub>
 
-[SHA-256 checksums](https://github.com/La2o/QuarkFold/releases/latest/download/SHA256SUMS.txt) · [Third-party notices](https://github.com/La2o/QuarkFold/releases/latest/download/THIRD-PARTY-NOTICES.txt) · [All releases](https://github.com/La2o/QuarkFold/releases)
+Every package includes the desktop app and the [CLI](#command-line). No external archiver is required. These early builds are unsigned. Use trusted archives and keep your original files.
+
+[Download page](https://quarkfold.la2o.chatgpt.site/?via=github#downloads) · [SHA-256 checksums](https://github.com/La2o/QuarkFold/releases/latest/download/SHA256SUMS.txt) · [Third-party notices](https://github.com/La2o/QuarkFold/releases/latest/download/THIRD-PARTY-NOTICES.txt) · [All releases](https://github.com/La2o/QuarkFold/releases)
+
+## Compare your files
+
+Select your files and choose **Benchmark**. QuarkFold creates and tests up to ten formats, then marks the smallest archive and the fastest times. Save the smallest result or a ZIP straight from the comparison. You can see exactly how much extra space ZIP needs before you choose.
+
+| [Compare formats](#compare-once-save-your-choice) | [Pick a file to restore](#indexed-qfold-v5) | [Resume a large backup](#new-in-060) |
+| --- | --- | --- |
+| Try **Small** for archive size or **Balanced** for a quicker turnaround. | Open an indexed QFold archive and select the entries you need. | Keep checkpoints for an unprotected v6 job, then reuse verified work after an interruption. |
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/compare-dark.png">
+    <img src="assets/compare-light.png" width="860" alt="QuarkFold comparing ten archive formats on Canterbury. TAR + XZ made the smallest archive, Snappy was quickest to create and QFold v6 was quickest to test.">
+  </picture>
+  <br>
+  <sub>QuarkFold 0.6.0 · Canterbury corpus · Balanced preset · <a href="assets/compare-light.png">Light</a> / <a href="assets/compare-dark.png">Dark</a></sub>
+</p>
+
+In these runs, **TAR + XZ** made the smallest file, **Snappy** created an archive fastest and **QFold v6** tested fastest. The screenshots show two individual runs. For repeated trials and full extraction times, see the [benchmarks](#archive-benchmarks).
+
+<details>
+<summary><strong>Try it in a terminal</strong> · Compare, create, test and extract</summary>
+
+Use a folder called `photos` or substitute a folder of your own. The last command extracts to a new directory.
+
+```sh
+quarkfold bench photos
+quarkfold create photos.qfold photos
+quarkfold test photos.qfold
+quarkfold extract photos.qfold restored
+```
+
+[More commands](#command-line) · [Automatic format selection](#quarkfold-auto) · [Password protection](#password-protection)
+
+</details>
+
+**Explore** &nbsp; [13 writable formats](#formats) · [Zarr plugin](zarr/README.md) · [Format proof](QFOLD-PROOF.md) · [Roadmap](ROADMAP.md) · [License](#licensing) · [Build from source](#development)
 
 > [!IMPORTANT]
 > **QuarkFold 0.6.0** defaults to **QFold v6 Balanced** for new `.qfold` files and comparisons. QuarkFold 0.4.0 writes v5 and cannot open v6. To share with older readers, choose **v5** in Add or use `quarkfold create shared.qfold projects --v5`. Existing archives stay unchanged.
-
-> [!NOTE]
-> **New in 0.4.0** - Track time remaining and compression ratio, choose [Max CPU](#desktop-changes-in-040), and try [format-specific presets](#recommended-creation-settings). QFold v5 adds [adaptive and thorough matching](#qfold-v5-options).
-
-> **New in 0.3.0** - Create LZMA and Lzip TAR archives, open Microsoft Cabinet files, and browse app packages and comics. See [supported formats](#formats), the separate [Zarr plugin](zarr/README.md) and the [new license](#licensing).
->
-> **New in 0.2.2** · Select files and folders together in Windows Explorer and open one Create archive dialog. An optional [Windows 11 menu preview](#install-on-windows) is available separately.
->
-> **New in 0.2.1** · Create and Compare start with indexed QFold v5. Password protection now covers v5 filenames, contents and the index. Both sides need 0.2.1 or later for encrypted v5. The window title shows the installed version.
->
-> **New in 0.2.0** · [Indexed QFold v5](#indexed-qfold-v5), [recovery records](#recovery-records), [solid 7Z](#solid-7z), [Split / Join](#split-and-join-files), ten-format comparisons, [password protection](#password-protection), [matching sections](#find-matching-sections) and a quiet [update check](#check-for-updates).
 
 ## New in 0.6.0
 
@@ -80,6 +102,21 @@ quarkfold test updated.qfold
 On 45 individual files, Balanced made [40 smaller archives](benchmarks/v6-followup/EXTENDED.md#separate-files) than the built-in TAR+Zstandard Balanced setting and was faster to create on 15. The [two-version backup trial](QFOLD-V7.md#retaining-two-versions) saved storage on 10 of 11 updates and needed longer to restore every one.
 
 V6 remains the default. See the [development roadmap](ROADMAP.md), [writer results](benchmarks/v6-development/README.md), [restore results](benchmarks/v6-restore-060/README.md), [updated performance comparisons](benchmarks/v6-followup/README.md) and [separate v7 research](QFOLD-V7.md).
+
+<details>
+<summary>Earlier releases from 0.2 to 0.4</summary>
+
+> **New in 0.4.0** · Track time remaining and compression ratio, choose [Max CPU](#desktop-changes-in-040), and try [format-specific presets](#recommended-creation-settings). QFold v5 adds [adaptive and thorough matching](#qfold-v5-options).
+
+> **New in 0.3.0** · Create LZMA and Lzip TAR archives, open Microsoft Cabinet files, and browse app packages and comics. See [supported formats](#formats), the separate [Zarr plugin](zarr/README.md) and the [new license](#licensing).
+>
+> **New in 0.2.2** · Select files and folders together in Windows Explorer and open one Create archive dialog. An optional [Windows 11 menu preview](#install-on-windows) is available separately.
+>
+> **New in 0.2.1** · Create and Compare start with indexed QFold v5. Password protection now covers v5 filenames, contents and the index. Both sides need 0.2.1 or later for encrypted v5. The window title shows the installed version.
+>
+> **New in 0.2.0** · [Indexed QFold v5](#indexed-qfold-v5), [recovery records](#recovery-records), [solid 7Z](#solid-7z), [Split / Join](#split-and-join-files), ten-format comparisons, [password protection](#password-protection), [matching sections](#find-matching-sections) and a quiet [update check](#check-for-updates).
+
+</details>
 
 ## Try it
 
@@ -340,6 +377,11 @@ quarkfold extract revisions.qfold restored-revisions
 ```
 
 ## Archive benchmarks
+
+> [!NOTE]
+> **On the 0.7.0 development branch** QFold Small made smaller archives than solid 7z level 9 on five local collections. It extracted Silesia faster on the local PC, while 7-Zip won the other four and the hosted Silesia test. [Read the full comparison](https://github.com/La2o/QuarkFold/blob/b24469c621f09e008570f77f14a949c774850092/benchmarks/full-070/README.md) · [See all timings and memory use](https://github.com/La2o/QuarkFold/blob/b24469c621f09e008570f77f14a949c774850092/benchmarks/full-070/RESULTS.md)
+
+[Published release trials](#published-030) · [Windows, Linux and macOS](benchmarks/3b886d9/RESULTS.md) · [V5 and v6 comparisons](benchmarks/hybrid/README.md)
 
 ### V6 roadmap and held-out tests
 
