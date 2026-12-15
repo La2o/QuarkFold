@@ -5,6 +5,8 @@ mod codec;
 mod filters;
 #[path = "v7_research/patch.rs"]
 mod patch;
+#[path = "v7_research/retain.rs"]
+mod retain;
 #[cfg(test)]
 #[path = "v7_research/tests.rs"]
 mod tests;
@@ -461,15 +463,18 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().collect();
     ensure!(
         (4..=5).contains(&args.len()),
-        "Usage: v7_research <pack|train|control|baseline|unpack> INPUT OUTPUT [RAW_BASE]"
+        "Usage: v7_research <pack|train|control|baseline|unpack> INPUT OUTPUT [RAW_BASE]\n       v7_research retain INPUT OUTPUT_STEM [BASE.qfold]\n       v7_research recover INPUT OUTPUT [BASE.qfold]"
     );
     let op = args[1].to_str().context("Bad operation")?;
-    let stats = run(
-        op,
-        Path::new(&args[2]),
-        Path::new(&args[3]),
-        args.get(4).map(Path::new),
-    )?;
+    let src = Path::new(&args[2]);
+    let dst = Path::new(&args[3]);
+    let base = args.get(4).map(Path::new);
+    match op {
+        "retain" => return retain::retain(src, dst, base),
+        "recover" => return retain::recover(src, dst, base),
+        _ => (),
+    }
+    let stats = run(op, src, dst, base)?;
     if op != "unpack" {
         println!(
             "history_bytes={} longest_distance={} base_bytes={} delta_bytes={} dictionary_bytes={} index_entries={}",

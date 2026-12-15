@@ -284,3 +284,88 @@ fn grouped_literals_preserve_history_and_legacy_incremental_streams() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn retention_keeps_only_a_smaller_patch_and_requires_matching_v6() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let src = root.join("input");
+    let bytes = random(MAX * 2);
+    fs::write(&src, &bytes)?;
+    retain::retain(&src, &root.join("first"), None)?;
+    let first = root.join("first.qfold");
+    let mut updated = bytes.clone();
+    updated[900] ^= 31;
+    fs::write(&src, &updated)?;
+    let stem = root.join("second.v2");
+    retain::retain(&src, &stem, Some(&first))?;
+    let patch = root.join("second.v2.q7lab");
+    assert!(patch.is_file() && !root.join("second.v2.qfold").exists());
+    let saved = fs::read(&patch)?;
+    assert!(saved.len() < bytes.len() / 2);
+    assert!(retain::retain(&src, &stem, None).is_err());
+    assert_eq!(fs::read(&patch)?, saved);
+    retain::retain(&src, &root.join("other"), None)?;
+    let output = root.join("out");
+    let count = fs::read_dir(root)?.count();
+    assert!(retain::recover(&patch, &output, None).is_err());
+    for other in ["other.qfold", "missing.qfold"] {
+        assert!(retain::recover(&patch, &output, Some(&root.join(other))).is_err());
+    }
+    fs::write(&patch, &saved[..saved.len() - 1])?;
+    assert!(retain::recover(&patch, &output, Some(&first)).is_err());
+    assert!(!output.exists());
+    assert_eq!(count, fs::read_dir(root)?.count());
+    fs::write(&patch, saved)?;
+    retain::recover(&patch, &output, Some(&first))?;
+    assert!(fs::read(&output)? == updated);
+    assert!(retain::recover(&first, &output, None).is_err());
+    assert!(fs::read(output)? == updated);
+    Ok(())
+}
+
+#[test]
+fn retention_prefers_a_standalone_copy_for_an_unrelated_base() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let src = root.join("input");
+    fs::write(&src, random(MAX))?;
+    retain::retain(&src, &root.join("first"), None)?;
+    let bytes = (0..20000)
+        .map(|i| format!("time={:010},sensor={:08}\n", i + 1_000_000, i * 37))
+        .collect::<String>()
+        .into_bytes();
+    fs::write(&src, &bytes)?;
+    let first = root.join("first.qfold");
+    retain::retain(&src, &root.join("second"), Some(&first))?;
+    let full = root.join("second.qfold");
+    assert!(full.is_file() && !root.join("second.q7lab").exists());
+    let dst = root.join("out");
+    assert!(retain::recover(&full, &dst, Some(&first)).is_err());
+    fs::remove_file(first)?;
+    retain::recover(&full, &dst, None)?;
+    assert_eq!(fs::read(dst)?, bytes);
+    Ok(())
+}
+
+#[test]
+fn retention_rejects_multi_file_and_corrupt_bases() -> Result<()> {
+    use quarkfold_engine::{Job, create};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let src = root.join("input");
+    let extra = root.join("extra");
+    let base = root.join("base.qfold");
+    fs::write(&src, b"input")?;
+    fs::write(&extra, b"extra")?;
+    create(&base, &[src.clone(), extra], &Job::default())?;
+    let before = fs::read_dir(root)?.count();
+    for corrupt in [false, true] {
+        if corrupt {
+            fs::write(&base, b"QFAR\r\n\x1a\x06")?;
+        }
+        assert!(retain::retain(&src, &root.join("second"), Some(&base)).is_err());
+        assert_eq!(before, fs::read_dir(root)?.count());
+    }
+    Ok(())
+}
