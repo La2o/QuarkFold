@@ -59,6 +59,8 @@ The [hosted Windows job](https://github.com/La2o/QuarkFold/actions/runs/49610900
 
 The [compact controls](hosted.csv) covered twelve [smaller collections](../compact-070/README.md#method) with four rounds each. Against 0.6.0, existing archives at automatic memory showed a median 17.3% time reduction and 75.1% lower median peak working set across inputs. At 64 MiB the reductions were 15.8% and 69.4%. Immediate restores at automatic settings fell 17.8% in time and 74.8% in peak memory. All twelve archive hashes matched the previous [hosted corpus](../selection-070/hosted.csv). These comparisons measure all changes since 0.6.0.
 
+A [second Windows job](https://github.com/La2o/QuarkFold/actions/runs/49615637379/job/152796691851) repeated both controls after the desktop placement change. All 342 timed restores verified again. With automatic settings, [office](RESULTS.md#hosted-windows-repeat) took 62.22 ms versus 124.73 ms for 7z, and Silesia took 2.961 seconds versus 1.732 seconds. The [compact repeat](hosted-repeat.csv) showed 16.3% lower median time and 74.9% lower median peak memory than 0.6.0 for existing archives at automatic settings. All input hashes and compact archive hashes matched the first run. Full archive lengths can vary by a few bytes between machines because the input identity checks cover paths and contents while archives also carry metadata.
+
 ## Method
 
 Windows x64, Ryzen 7 9800X3D, 64 GiB, 7-Zip 26.06 x64 standalone CLI. The [prior code](https://github.com/La2o/QuarkFold/commit/cdf88531989b063e944dc57d79d1dfc7c7690ee9) and candidate were built with the release profile. The local [fixed archive runner](../../scripts/v6_restore_compare.py) made a reference v6 archive with eight threads and a 256 MiB worker target. Both readers restored those same bytes. The control used solid 7z level 9 with eight threads for creation. The one-thread extraction series changed only the thread request for reading. Actual parallelism depends on the format and the number of independent streams.
@@ -106,7 +108,7 @@ python -B "$code/samples.py" $baseline $now $seven $work artifacts/silesia > "$o
 python -B "$code/samples.py" $baseline $now $seven $work $src --packages > "$out/package-one-repeat.csv"
 ```
 
-For the hosted series, save the [Windows workflow](https://github.com/La2o/QuarkFold/actions/runs/49610900665) artifact `hosted-small` as `hosted-small.csv` and the `hosted-compact` CSV as `hosted.csv` alongside the local rows. Run `python -B benchmarks/full-070/report.py` for the checked-in tables or supply the results directory as its argument to process a repeat.
+For the hosted series, save the [Windows workflow](https://github.com/La2o/QuarkFold/actions/runs/49610900665) artifact `hosted-small` as `hosted-small.csv` and the `hosted-compact` CSV as `hosted.csv` alongside the local rows. Save the second job’s two CSVs as `hosted-small-repeat.csv` and `hosted-repeat.csv` respectively. Run `python -B benchmarks/full-070/report.py` for the checked-in tables or supply the results directory as its argument to process a repeat.
 
 | Local executable | SHA-256 |
 | --- | --- |

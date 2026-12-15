@@ -18,9 +18,9 @@ The published 0.6.0 binaries are the baseline. Keep v6 Balanced as the default. 
 | [V7](QFOLD-V7.md#combined-build-repeat) | Reusing the patch decoder and buffering up to 512 KiB of out-of-order results avoided output rereads on all ten real patches. The combined build reduced median time by 17.8% and peak memory by 11.1%. Standalone v6 remained faster on nine. |
 | Compatibility | Windows passed 192 workspace tests, both optional external 7-Zip tests, 31 lab tests and 11 Python harness tests. CLI compatibility and archive exchange with Ubuntu passed. |
 
-The [Windows placement change](https://github.com/La2o/QuarkFold/commit/d9482a9c4d44600c192218b32c79219af08f5271) remembers the last normal rectangle and maximized state. Windows passed 50 app tests and local close-and-reopen checks after moving, maximizing and minimizing. A test with out-of-range coordinates returned the window to a visible display. Physical monitor disconnection is still untested.
+The [Windows placement change](https://github.com/La2o/QuarkFold/commit/d9482a9c4d44600c192218b32c79219af08f5271) remembers the last normal rectangle and maximized state. Windows passed 50 app tests and local close-and-reopen checks after moving, maximizing and minimizing. A test with out-of-range coordinates returned the window to a visible display. The [Windows installer checks](https://github.com/La2o/QuarkFold/actions/runs/49615637379/job/152796691851) and [Apple Silicon tests](https://github.com/La2o/QuarkFold/actions/runs/49618864305) passed. Physical monitor disconnection is still untested.
 
-This pass includes 2,774 verified timed trials across 1,782 local v6 measurements, 650 v7 recovery measurements and 342 Windows runner controls. Warmups are excluded.
+This pass includes 3,116 verified timed trials across 1,782 local v6 measurements, 650 v7 recovery measurements and 684 Windows runner controls including the [second run](benchmarks/full-070/RESULTS.md#hosted-windows-repeat). Warmups are excluded.
 
 ### Selected extraction and patch recovery
 
