@@ -68,10 +68,8 @@ fn home() -> PathBuf {
 }
 
 fn hybrid_path(path: &Path) -> bool {
-    cfg!(feature = "hybrid-lab")
-        && path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("q6lab"))
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("q6lab"))
 }
 
 fn extraction_name(name: &str, format: Format) -> String {
@@ -129,8 +127,7 @@ struct App {
     pending: Vec<PathBuf>,
     extract_prompt: Option<PathBuf>,
     format: Option<Format>,
-    indexed: bool,
-    hybrid: bool,
+    qfold_mode: QfoldMode,
     thorough: bool,
     memory_mib: usize,
     deduplicate: bool,
@@ -144,7 +141,7 @@ struct App {
     available_threads: usize,
     benchmark_inputs: Vec<PathBuf>,
     extended: bool,
-    benchmark_indexed: bool,
+    benchmark_mode: QfoldMode,
     result_sort: usize,
     parts_dialog: bool,
     recovery_tab: bool,
@@ -192,8 +189,7 @@ impl App {
             pending: vec![],
             extract_prompt: None,
             format: Some(Format::Qf),
-            indexed: true,
-            hybrid: false,
+            qfold_mode: QfoldMode::V6,
             thorough: false,
             memory_mib: 0,
             deduplicate: false,
@@ -207,7 +203,7 @@ impl App {
             available_threads: quarkfold_engine::Options::max_threads(),
             benchmark_inputs: vec![],
             extended: false,
-            benchmark_indexed: true,
+            benchmark_mode: QfoldMode::V6,
             result_sort: 0,
             parts_dialog: false,
             recovery_tab: false,
@@ -263,14 +259,6 @@ impl App {
         self.recent.insert(0, path.to_owned());
         self.recent.truncate(6);
     }
-    fn output_ext(&self, format: Format) -> &'static str {
-        if cfg!(feature = "hybrid-lab") && self.hybrid && format == Format::Qf {
-            "q6lab"
-        } else {
-            format.ext()
-        }
-    }
-
     fn job_for(&self, task: &Task) -> Job {
         let mut job = Job::default();
         job.track_items();
@@ -285,21 +273,18 @@ impl App {
         job.options.extended_benchmark = self.extended && matches!(task, Task::Bench(_));
         let creating_qfold = self.format == Some(Format::Qf)
             && matches!(task, Task::Create(_, path) if Format::detect(path).ok() == Some(Format::Qf));
-        let indexed = if creating_qfold {
-            Some(self.indexed)
+        job.options.qfold_mode = if creating_qfold {
+            self.qfold_mode
         } else if matches!(task, Task::Bench(_)) {
-            Some(self.benchmark_indexed)
+            self.benchmark_mode
         } else {
-            None
+            QfoldMode::Auto
         };
-        job.options.qfold_mode = match indexed {
-            Some(true) => QfoldMode::Indexed,
-            Some(false) => QfoldMode::Legacy,
-            None => QfoldMode::Auto,
-        };
-        job.options.thorough = self.thorough && indexed == Some(true);
+        job.options.thorough =
+            self.thorough && matches!(job.options.qfold_mode, QfoldMode::V6 | QfoldMode::Indexed);
         job.options.memory_mib = self.memory_mib;
-        job.options.deduplicate = self.deduplicate && !self.indexed && creating_qfold;
+        job.options.deduplicate =
+            self.deduplicate && self.qfold_mode == QfoldMode::Legacy && creating_qfold;
         job.options.deep_deduplicate = job.options.deduplicate && self.deep_deduplicate;
         job
     }
@@ -569,11 +554,7 @@ fn main() -> eframe::Result<()> {
         "QuarkFold",
         eframe::NativeOptions {
             viewport: ViewportBuilder::default()
-                .with_title(if cfg!(feature = "hybrid-lab") {
-                    concat!("QuarkFold ", env!("CARGO_PKG_VERSION"), " · v6 hybrid")
-                } else {
-                    concat!("QuarkFold ", env!("CARGO_PKG_VERSION"))
-                })
+                .with_title(concat!("QuarkFold ", env!("CARGO_PKG_VERSION")))
                 .with_icon(app_icon())
                 .with_inner_size([1050., 660.])
                 .with_min_inner_size([830., 480.])

@@ -1,6 +1,6 @@
 //! Indexed mode can skip unlikely candidates, never byte validation.
 use anyhow::Result;
-use quarkfold_engine::{Job, create, extract, test};
+use quarkfold_engine::{Job, QfoldMode, create, extract, test};
 use std::fs;
 
 fn data(seed: u64, len: usize) -> Vec<u8> {
@@ -63,16 +63,26 @@ fn thorough_finds_shared_data_entirely_outside_the_probes() -> Result<()> {
     fs::write(&inputs[1], &edit)?;
     let mut job = Job::default();
     let mut sizes = Vec::new();
-    for thorough in [false, true] {
+    // V5 needs a thorough scan here. V6 can also find this section
+    // through the recent-frame window when sampling misses it.
+    for (mode, thorough) in [
+        (QfoldMode::Indexed, false),
+        (QfoldMode::Indexed, true),
+        (QfoldMode::Auto, false),
+        (QfoldMode::Auto, true),
+    ] {
+        job.options.qfold_mode = mode;
         job.options.thorough = thorough;
-        let path = root.join(format!("{thorough}.qfold"));
+        let path = root.join(format!("{mode:?}-{thorough}.qfold"));
         let summary = create(&path, &inputs, &job)?;
-        let restored = root.join(thorough.to_string());
+        let restored = root.join(format!("{mode:?}-{thorough}"));
         assert_eq!(extract(&path, &restored, &Job::default())?, summary);
         assert_eq!(fs::read(restored.join("base"))?, base);
         assert_eq!(fs::read(restored.join("edit"))?, edit);
         sizes.push(summary.packed);
     }
-    assert!(sizes[1] + (512 << 10) < sizes[0]);
+    for size in &sizes[1..] {
+        assert!(size + (512 << 10) < sizes[0], "{sizes:?}");
+    }
     Ok(())
 }

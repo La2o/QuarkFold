@@ -1,15 +1,15 @@
-//! QFold v5 stores file metadata once, in a bounded compressed directory.
+//! Indexed QFold stores file metadata once, in a bounded compressed directory.
 use super::*;
 use io::{Seek, SeekFrom};
 use sha2::{Digest, Sha256};
 
 pub(crate) const MAGIC: &[u8; 8] = b"QFAR\r\n\x1a\x05";
-#[cfg(feature = "hybrid-lab")]
+pub(crate) const V6: &[u8; 8] = b"QFAR\r\n\x1a\x06";
+// The indexed preview has the same frame semantics. Never emit its signature.
 pub(crate) const LAB: &[u8; 8] = b"Q6LAB\r\n\x02";
 
 pub(crate) fn signature(buf: &[u8]) -> bool {
-    #[cfg(feature = "hybrid-lab")]
-    if buf.starts_with(LAB) {
+    if buf.starts_with(LAB) || buf.starts_with(V6) {
         return true;
     }
     buf.starts_with(MAGIC)
@@ -52,7 +52,6 @@ pub(crate) struct Record {
 }
 
 pub(crate) struct Directory {
-    #[cfg(feature = "hybrid-lab")]
     pub hybrid: bool,
     pub records: Vec<Record>,
     pub frames: Vec<Frame>,
@@ -204,13 +203,8 @@ impl Directory {
             n <= MAX_FRAMES && s.len() == n * 12,
             "Invalid QFold frame count"
         );
-        let max_frame = 2 << 20;
-        #[cfg(feature = "hybrid-lab")]
-        let max_frame = if &sig == LAB {
-            qf::LARGE as u32
-        } else {
-            max_frame
-        };
+        let hybrid = &sig != MAGIC;
+        let max_frame = if hybrid { qf::LARGE as u32 } else { 2 << 20 };
         let mut frames = Vec::with_capacity(n);
         let (mut decoded, mut encoded) = (0u64, 21u64);
         for _ in 0..n {
@@ -231,8 +225,7 @@ impl Directory {
         );
         file.seek(SeekFrom::Start(0))?;
         Ok(Self {
-            #[cfg(feature = "hybrid-lab")]
-            hybrid: &sig == LAB,
+            hybrid,
             records,
             frames,
             end,

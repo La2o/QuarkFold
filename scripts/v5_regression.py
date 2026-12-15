@@ -14,9 +14,9 @@ import project_versions
 
 MODES = {
     "reference": [],
-    "adaptive": [],
-    "thorough": ["--thorough"],
-    "budget64": ["--memory-mib", "64"],
+    "adaptive": ["--v5"],
+    "thorough": ["--v5", "--thorough"],
+    "budget64": ["--v5", "--memory-mib", "64"],
     "tar.zst": [],
 }
 
@@ -45,11 +45,11 @@ def run(args, root):
                     arc = Path(folder) / ("out.tar.zst" if mode == "tar.zst" else "out.qfold")
                     dest = Path(folder) / "restored"
                     ms, mem = timed([cli, "create", arc, source.name, *opts, *MODES[mode]], source.parent)
-                    read_opts = MODES[mode] if mode == "budget64" else []
+                    read_opts = MODES[mode][1:] if mode == "budget64" else []
                     sp.run([cli, "test", arc, *opts, *read_opts], check=True, stdout=sp.DEVNULL)
                     dec, ram = timed([cli, "extract", arc, dest, *opts, *read_opts], source.parent)
                     verify(source, dest, False)
-                    # Exercise an older reader against the new default and vice versa.
+                    # Exercise an older reader against explicit v5 output and vice versa.
                     if i == 0 and mode in ("reference", "adaptive", "thorough", "budget64"):
                         reader = args.candidate if mode == "reference" else args.reference
                         other = Path(folder) / "cross"

@@ -62,11 +62,8 @@ impl PasswordPrompt {
                     Ok(Format::Seven) => {
                         ui.label("7Z encrypts file names and contents.");
                     }
-                    Ok(Format::Qf) if hybrid_path(path) => {
-                        ui.label("File names and contents are encrypted. Requires a v6 hybrid build.");
-                    }
                     Ok(Format::Qf) => {
-                        let version = if self.job.options.qfold_mode == QfoldMode::Legacy { "0.2.0" } else { "0.2.1" };
+                        let version = match self.job.options.qfold_mode { QfoldMode::Legacy => "0.2.0", QfoldMode::Indexed => "0.2.1", _ => "0.5.0" };
                         ui.label(format!("File names and contents are encrypted. Requires QuarkFold {version} or later."));
                     }
                     _ => {
@@ -189,7 +186,7 @@ mod tests {
         let mut app = app(&ctx);
         app.format = Some(Format::Qf);
         app.protect = true;
-        app.indexed = false;
+        app.qfold_mode = QfoldMode::Legacy;
         app.deduplicate = true;
         app.deep_deduplicate = true;
         app.start(&ctx, Task::Create(vec![], "backup.qfold".into()));

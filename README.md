@@ -47,6 +47,9 @@ Every package includes the [CLI](#command-line). No external archiver is require
 
 [SHA-256 checksums](https://github.com/La2o/QuarkFold/releases/latest/download/SHA256SUMS.txt) · [Third-party notices](https://github.com/La2o/QuarkFold/releases/latest/download/THIRD-PARTY-NOTICES.txt) · [All releases](https://github.com/La2o/QuarkFold/releases)
 
+> [!IMPORTANT]
+> **0.5.0 source build (unreleased)** defaults to **QFold v6 Balanced** for new `.qfold` files and comparisons. The 0.4.0 download writes v5 and cannot open v6. To share with older readers, choose **v5** in Add or use `quarkfold create shared.qfold projects --v5`. Existing archives stay unchanged.
+
 > [!NOTE]
 > **New in 0.4.0** - Track time remaining and compression ratio, choose [Max CPU](#desktop-changes-in-040), and try [format-specific presets](#recommended-creation-settings). QFold v5 adds [adaptive and thorough matching](#qfold-v5-options).
 
@@ -82,7 +85,7 @@ Choosing a format resets its preset and shows the encoder setting. Click **Reset
 
 | Format | Initial setting | Tradeoff |
 |---|---|---|
-| QFold v5 | Balanced, adaptive matching | Samples shared content before scanning. Thorough can find additional matches. |
+| QFold v6 | Balanced, adaptive matching | Reuses recent blocks and shared file sections. Choose v5 for compatibility. |
 | ZIP | Balanced, Deflate 6 | Samples files from 64 KiB and stores them if the sample does not shrink. From 64 MiB, can use level 1 or 4 if eight probes together are within 1% of level 6. Final sizes can differ by more. |
 | 7Z | Small size, solid LZMA2 6 | Files can share compression history. Choose Balanced for independent access. |
 | TAR + Zstandard | Balanced, level 3 | Can use several threads for large inputs. |
@@ -93,14 +96,14 @@ Choosing a format resets its preset and shows the encoder setting. Click **Reset
 
 ### Compare once, save your choice
 
-QuarkFold creates and tests ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and indexed QFold v5. Green checks mark the smallest result and fastest times. The two save actions use the tested copies directly, so you avoid a second compression pass.
+QuarkFold creates and tests ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and indexed QFold v6. Green checks mark the smallest result and fastest times. The two save actions use the tested copies directly, so you avoid a second compression pass.
 
 - **Save the smallest** when space matters. The blue button shows the smallest archive’s extension.
 - **Save ZIP** for wider compatibility. The button shows the extra space it costs and disappears if ZIP already wins.
 
 Keep the inputs unchanged during the run. Allow temporary space for up to two archives. Closing the results discards the temporary copies.
 
-Check **Include 7Z, XZ and Bzip2** to compare ten formats. Clear **Use indexed QFold v5** to compare v2 instead. The extra trials can take considerably longer. Set a part size in the results to see how many pieces the smallest archive and ZIP would need. Save your choice, then use **File tools → Split / Join** with the same limit.
+Check **Include 7Z, XZ and Bzip2** to compare ten formats. Select **v6**, **v5** or **v2** to choose the QFold writer. The extra trials can take considerably longer. Set a part size in the results to see how many pieces the smallest archive and ZIP would need. Save your choice, then use **File tools → Split / Join** with the same limit.
 
 <details>
 <summary>See the comparison dialog on synthetic project snapshots</summary>
@@ -186,7 +189,7 @@ Select a supported format, check **Protect with password**, choose a destination
 | `.7z` | AES-256 for contents and the archive header | No |
 | `.qfold` | [Binary age encryption](https://age-encryption.org/v1) with scrypt around the entire QFold stream | No |
 
-Encrypted QFold v5 requires **0.2.1 or later**. You can browse and extract selected files after entering the password. The app prompts again for each operation. For a recipient using 0.2.0, clear **Indexed archive (v5)** or use `--legacy` to create an encrypted v2 archive.
+Encrypted v6 requires the **0.5.0** reader. Encrypted v5 requires **0.2.1 or later**. You can browse and extract selected files after entering the password. The app prompts again for each operation. For a recipient using 0.2.0, choose **Legacy** or use `--legacy` to create an encrypted v2 archive.
 
 ```sh
 quarkfold create private.qfold documents --password
@@ -205,7 +208,7 @@ QuarkFold 0.4.0 writes 13 formats. CAB files, software packages and comic archiv
 
 | Extension | Method | Operations |
 |---|---|---|
-| .qfold | QuarkFold v2 / v3 / v4 / v5 | Create, list, test, extract |
+| .qfold | QuarkFold v2 / v3 / v4 / v5 / v6 | Create, list, test, extract |
 | .zip | Deflate or Store, chosen per file | Create, list, test, extract |
 | .7z | LZMA2, optional solid groups | Create, list, test, extract |
 | .tar.zst | Zstandard | Create, list, test, extract |
@@ -239,7 +242,7 @@ On one [8 MiB Sentinel-2B crop](zarr/SENTINEL.md) used in development, QFold Fas
 
 [Why QFold v5 can recover the original bytes](QFOLD-PROOF.md) explains the matching assumption, proves the block transforms are reversible and derives the exact archive size formula.
 
-QFold v5 is the default for new QFold archives. Keep a separate backup of important files. Choose **Add → .qfold** to use QFold. It compresses independent blocks in parallel. It can predict numbers in logs and CSV files, separate correlated binary fields before Zstandard compression or store bytes unchanged. Each block keeps the smallest representation tried.
+The 0.5.0 candidate defaults to [QFold v6 Balanced](QFOLD-V6.md). Keep a separate backup of important files. Choose **Add → .qfold** to use QFold. It compresses independent blocks in parallel. It can predict numbers in logs and CSV files, separate correlated binary fields before Zstandard compression or store bytes unchanged. Each block keeps the smallest representation tried.
 
 | Archive version | When QuarkFold uses it | Reader |
 |---|---|---|
@@ -247,15 +250,16 @@ QFold v5 is the default for new QFold archives. Keep a separate backup of import
 | v2 | Legacy mode without matching references | 0.1.0 or later |
 | v3 | At least one whole-file reference, no partial references | 0.1.0 or later |
 | v4 | At least one reference to a matching section | 0.2.0 |
-| v5 | Default for new QFold archives and **Compare formats** | 0.2.0 or later |
+| v5 | Compatibility mode (`--v5` or `--indexed`) | 0.2.0 or later |
+| v6 | Default for new QFold archives and **Compare formats** | 0.5.0 candidate |
 
 These reader versions apply to unencrypted archives. [Read the format specification and version history](QFOLD.md#format-history-and-compatibility).
 
 ### Indexed QFold v5
 
-Choose **Add → .qfold → Indexed archive (v5)**. The writer matches small duplicates as it reads them, checks larger files for shared sections and stores a compressed directory. This helps when several versions of a project share data. On unrelated files, the extra scan and index may cost more than they save.
+Choose **Add → .qfold → v5** for compatibility. The writer matches small duplicates as it reads them, checks larger files for shared sections and stores a compressed directory. This helps when several versions of a project share data. On unrelated files, the extra scan and index may cost more than they save.
 
-Open a v5 archive, select entries and click **Extract selected**. Selecting a folder includes its descendants. Press Escape outside the search field to clear the selection and use **Extract all**. Listing checks the directory. Selected extraction checks the blocks it needs. Use **Test** for a full integrity check. To write v2 for older readers, clear **Indexed archive (v5)** and leave duplicate matching off. The CLI accepts `--legacy` for create and bench.
+Open a v5 or v6 archive, select entries and click **Extract selected**. Selecting a folder includes its descendants. Press Escape outside the search field to clear the selection and use **Extract all**. Listing checks the directory. Selected extraction checks the blocks it needs. Use **Test** for a full integrity check. To write v2 for older readers, choose **Legacy** and leave duplicate matching off. The CLI accepts `--legacy` for create and bench.
 
 ```sh
 quarkfold create backup.qfold projects
@@ -263,12 +267,13 @@ quarkfold list backup.qfold
 quarkfold extract backup.qfold restored --select projects/notes.txt --select projects/photos
 quarkfold test backup.qfold
 quarkfold bench projects --extended
+quarkfold create shared.qfold projects --v5
 quarkfold create compatible.qfold projects --legacy
 ```
 
 ### QFold v5 options
 
-QuarkFold 0.4.0 keeps the indexed v5 format. **Adaptive** checks samples before scanning files for shared sections. This can miss isolated repeats. **Thorough** scans every eligible file for repeats. Both produce ordinary v5 archives. Use Thorough for edited backups when matching is more important than creation speed.
+Both v5 and v6 support these options. **Adaptive** checks samples before scanning files for shared sections. This can miss isolated repeats. **Thorough** scans every eligible file for repeats. The scan setting leaves your selected archive version unchanged. Use Thorough for edited backups when matching is more important than creation speed.
 
 ```sh
 quarkfold create backup.qfold projects --thorough --memory-mib 128
@@ -278,7 +283,7 @@ quarkfold extract backup.qfold restored --memory-mib 128
 
 **Worker memory** is a session setting in the creation dialog. The CLI accepts a QFold target of 64–65,536 MiB. It reduces worker counts and matching table sizes. Directory metadata, codec allocations and other buffers can raise total RAM above the target. Compare results can be sorted by size, creation time or test time. **Copy results** copies tab-separated measurements without paths.
 
-The separate [v6 research lab](QFOLD-V6.md) compares a single-stream codec with an [indexed hybrid](QFOLD-V6.md#indexed-hybrid). The hybrid supports password protection and extraction of selected files and folders. Its `.q6lab` archives require the dedicated CLI or desktop build. Use `.qfold` for ordinary archives. [View the comparisons](benchmarks/hybrid/README.md).
+[QFold v6](QFOLD-V6.md#indexed-hybrid) adds a rolling window for recent data and a **Small** preset that tries LZMA and PPMd. Small can take substantially longer to create and restore. The new reader also opens indexed `.q6lab` previews. [View earlier comparisons](benchmarks/hybrid/README.md).
 
 ### Recovery records
 
@@ -294,7 +299,7 @@ Recovery can reconstruct one unknown 1 MiB chunk in each aligned 64 MiB region. 
 
 ### Store duplicate files once
 
-For legacy archives, clear **Indexed archive (v5)** to access this option for identical assets. QFold checks same-size files of at least 64 KiB and uses SHA-256 to identify duplicates, even if the names differ. Each copy extracts as an independent file. Without a match, the archive stays at v2.
+For legacy archives, choose **Legacy** to access this option for identical assets. QFold checks same-size files of at least 64 KiB and uses SHA-256 to identify duplicates, even if the names differ. Each copy extracts as an independent file. Without a match, the archive stays at v2.
 
 ```sh
 quarkfold create projects.qfold project-one project-two --deduplicate
@@ -331,7 +336,7 @@ On four additional files, Small produced the smallest archives for the Python re
 | Large Corpus | ✅ 2,327,179 | 2,556,415 | 2,788,156 |
 | Silesia | ✅ 46,085,463 | 48,688,206 | 53,119,113 |
 
-**Balanced** took 14–18% less time and used 5–32% less peak memory to extract Silesia, enwik9 and two large Windows libraries than the earlier v6 build. Creation took 8.6% longer on Silesia. Smaller inputs had mixed results. The two presets target different needs. The standard release still creates v5 archives.
+**Balanced** took 14–18% less time and used 5–32% less peak memory to extract Silesia, enwik9 and two large Windows libraries than the earlier v6 build. Creation took 8.6% longer on Silesia. Smaller inputs had mixed results. The two presets target different needs. The 0.4.0 release creates v5 archives.
 
 ### Earlier QFold v6 Balanced compared with v5 and other formats
 

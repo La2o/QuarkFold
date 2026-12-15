@@ -1,19 +1,13 @@
 //! QF v2 with backward-compatible v1 decoding.
 use std::io::{self, Read};
 
-#[cfg(feature = "hybrid-lab")]
 mod branch;
 mod delta;
-#[cfg(feature = "hybrid-lab")]
 mod dense;
 mod encoder;
-#[cfg(feature = "hybrid-lab")]
 mod four;
-#[cfg(feature = "hybrid-lab")]
 mod hybrid;
-#[cfg(feature = "hybrid-lab")]
 pub(crate) const LARGE: usize = 4 << 20;
-#[cfg(feature = "hybrid-lab")]
 pub(crate) use hybrid::{diverse, use_window};
 mod rows;
 mod shuffle;
@@ -36,7 +30,11 @@ pub(super) fn has_signature(path: &std::path::Path) -> bool {
         && std::fs::File::open(path)
             .and_then(|mut f| take::<8>(&mut f))
             .is_ok_and(|magic| {
-                &magic == V1 || &magic == MAGIC || &magic == V3 || &magic == V4 || &magic == V5
+                &magic == V1
+                    || &magic == MAGIC
+                    || &magic == V3
+                    || &magic == V4
+                    || crate::indexed::signature(&magic)
             })
 }
 
@@ -54,7 +52,6 @@ fn take<const N: usize>(input: &mut impl Read) -> io::Result<[u8; N]> {
 }
 
 mod decoder;
-#[cfg(feature = "hybrid-lab")]
 pub(crate) use decoder::Selection;
 pub(super) use decoder::{Decoder, decode_frame};
 

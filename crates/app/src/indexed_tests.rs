@@ -17,11 +17,11 @@ fn indexed_is_default_and_waits_for_password_confirmation() {
     app.deduplicate = true;
     app.deep_deduplicate = true;
     let job = app.job_for(&create);
-    assert_eq!(job.options.qfold_mode, QfoldMode::Indexed);
+    assert_eq!(job.options.qfold_mode, QfoldMode::V6);
     assert!(!job.options.deduplicate && !job.options.deep_deduplicate);
     assert_eq!(
         app.job_for(&Task::Bench(vec![root])).options.qfold_mode,
-        QfoldMode::Indexed
+        QfoldMode::V6
     );
     assert_eq!(
         app.job_for(&Task::Create(vec![], "sample.zip".into()))
@@ -47,7 +47,9 @@ fn adaptive_settings_stay_in_their_scope() {
     assert!(job.options.thorough);
     assert_eq!(job.options.memory_mib, 64);
     assert!(app.job_for(&Task::Bench(vec![])).options.thorough);
-    app.indexed = false;
+    app.qfold_mode = QfoldMode::Indexed;
+    assert_eq!(app.job_for(&create).options.qfold_mode, QfoldMode::Indexed);
+    app.qfold_mode = QfoldMode::Legacy;
     assert!(!app.job_for(&create).options.thorough);
     assert!(
         !app.job_for(&Task::Create(vec![], "demo.zip".into()))
@@ -146,17 +148,14 @@ fn live_statistics_fit_the_minimum_window() -> anyhow::Result<()> {
 
 #[test]
 fn encrypted_selection_preserves_requested_paths_when_prompting() -> anyhow::Result<()> {
-    encrypted_selection("protected.qfold")
+    encrypted_selection("protected.qfold", QfoldMode::Indexed)
 }
 
-#[cfg(feature = "hybrid-lab")]
 #[test]
-fn hybrid_password_and_selection() -> anyhow::Result<()> {
+fn v6_password_and_selection() -> anyhow::Result<()> {
     let mut app = App::new(&Context::default());
-    assert_eq!(app.output_ext(Format::Qf), "qfold");
-    app.hybrid = true;
-    assert_eq!(app.output_ext(Format::Qf), "q6lab");
-    assert_eq!(app.output_ext(Format::Zip), "zip");
+    assert_eq!(app.qfold_mode, QfoldMode::V6);
+    assert_eq!(app.preset, Preset::Balanced);
     let ctx = Context::default();
     app.pending = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR"))];
     app.format = Some(Format::Qf);
@@ -174,7 +173,11 @@ fn hybrid_password_and_selection() -> anyhow::Result<()> {
     let _ = render();
     let _ = render();
     let out = render();
-    for label in [".q6lab", "Protect with password", "Choose destination…"] {
+    for label in [
+        "QuarkFold v6",
+        "Protect with password",
+        "Choose destination…",
+    ] {
         assert!(
             out.shapes.iter().any(|s| matches!(&s.shape,
                 Shape::Text(t) if t.galley.text().contains(label)
@@ -186,14 +189,14 @@ fn hybrid_password_and_selection() -> anyhow::Result<()> {
     }
     app.start(
         &ctx,
-        Task::Create(app.pending.clone(), "protected.q6lab".into()),
+        Task::Create(app.pending.clone(), "protected.qfold".into()),
     );
     assert!(app.password_prompt.is_some());
     assert!(app.running.is_none() && app.error.is_none());
-    encrypted_selection("protected.q6lab")
+    encrypted_selection("protected.qfold", QfoldMode::V6)
 }
 
-fn encrypted_selection(name: &str) -> anyhow::Result<()> {
+fn encrypted_selection(name: &str, mode: QfoldMode) -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let ctx = Context::default();
     let app = App::with_args(&ctx, std::iter::once(tmp.path().to_owned()));
@@ -202,6 +205,7 @@ fn encrypted_selection(name: &str) -> anyhow::Result<()> {
     let archive = tmp.path().join(name);
     fs::write(&input, b"selected bytes")?;
     let mut job = Job::default();
+    job.options.qfold_mode = mode;
     job.set_password("test password".into())?;
     quarkfold_engine::create(&archive, &[input], &job)?;
     let Done::Open(_, _, true) = Running::start(&ctx, Task::Open(archive.clone()), job)

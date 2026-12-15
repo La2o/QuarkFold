@@ -185,7 +185,7 @@ pub(super) fn create_mode(
     let legacy_matching = job.options.deduplicate || job.options.deep_deduplicate;
     let indexed = match mode {
         QfoldMode::Auto => format == Qf && !legacy_matching,
-        QfoldMode::Indexed => true,
+        QfoldMode::Indexed | QfoldMode::V6 => true,
         QfoldMode::Legacy => false,
     };
     ensure!(
@@ -200,16 +200,7 @@ pub(super) fn create_mode(
         !indexed || (format == Qf && !legacy_matching),
         "Indexed mode requires .qfold without legacy deduplication flags"
     );
-    #[cfg(feature = "hybrid-lab")]
-    let lab = output
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("q6lab"));
-    #[cfg(not(feature = "hybrid-lab"))]
-    let lab = false;
-    ensure!(
-        !lab || (indexed && format == Qf),
-        "Use indexed mode for the hybrid lab"
-    );
+    let v6 = indexed && mode != QfoldMode::Indexed;
     ensure!(format.writable(), ".{} is read-only", format.ext());
     ensure!(
         (1..=64).contains(&job.options.threads),
@@ -248,7 +239,7 @@ pub(super) fn create_mode(
             Qf => {
                 let write = |out: &mut dyn Write| {
                     if indexed {
-                        v5::write(out, &sources, job, lab)
+                        v5::write(out, &sources, job, v6)
                     } else {
                         write_tar(out, &sources, format, job)
                     }

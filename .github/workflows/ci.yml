@@ -39,10 +39,12 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked --release
       - run: cargo test --locked --release -p quarkfold-engine --example v6_lab
-      - name: Test indexed hybrid separately from standard builds
-        if: runner.os == 'Linux'
-        run: cargo test --locked --release --workspace --features quarkfold-desktop/hybrid-lab
       - run: cargo build --workspace --locked --release
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Check CLI archive versions and restored bytes
+        run: python -B scripts/qfold_compat.py
       - name: Build Windows installer
         if: runner.os == 'Windows'
         shell: pwsh

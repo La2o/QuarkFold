@@ -777,14 +777,13 @@ impl App {
                             } else {
                                 "Archive".to_string()
                             };
-                            let ext = self.output_ext(format);
+                            let ext = format.ext();
                             if let Some(mut out) = FileDialog::new()
                                 .set_directory(first.parent().unwrap_or(&self.folder))
                                 .set_file_name(format!("{base}.{ext}"))
                                 .save_file()
                             {
-                                if Format::for_creation(&out).ok() != Some(format)
-                                    || hybrid_path(&out) != (ext == "q6lab") {
+                                if Format::for_creation(&out).ok() != Some(format) {
                                     out.as_mut_os_string().push(format!(".{ext}"));
                                 }
                                 let files = std::mem::take(&mut self.pending);
@@ -800,7 +799,7 @@ impl App {
                         .clicked() {
                         let files = std::mem::take(&mut self.pending);
                         self.benchmark_inputs = files;
-                        self.benchmark_indexed = self.format != Some(Format::Qf) || self.indexed;
+                        self.benchmark_mode = if self.format == Some(Format::Qf) { self.qfold_mode } else { QfoldMode::V6 };
                     }
                     if ui.button("Cancel").clicked() {
                         self.pending.clear();
@@ -811,8 +810,7 @@ impl App {
                 self.pending.clear();
             }
             if self.pending.is_empty() {
-                self.indexed = true;
-                self.hybrid = false;
+                self.qfold_mode = QfoldMode::V6;
                 self.deduplicate = false;
                 self.deep_deduplicate = false;
                 self.protect = false;
@@ -839,7 +837,7 @@ impl App {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Copy results").on_hover_text("Copy numeric results for a spreadsheet, without filenames.").clicked() {
-                            ctx.copy_text(dialogs::comparison_tsv(&self.results, self.benchmark_preset, self.benchmark_indexed, self.thorough, self.memory_mib, if self.max_cpu { self.available_threads } else { self.available_threads.min(8) }));
+                            ctx.copy_text(dialogs::comparison_tsv(&self.results, self.benchmark_preset, self.benchmark_mode, self.thorough, self.memory_mib, if self.max_cpu { self.available_threads } else { self.available_threads.min(8) }));
                         }
                     });
                 });
@@ -854,7 +852,7 @@ impl App {
                     .id_salt("comparison-table")
                     .max_height((ctx.content_rect().height() - 320.).max(92.))
                     .auto_shrink([false, true])
-                    .show(ui, |ui| result_table(ui, &ordered, self.benchmark_indexed, c));
+                    .show(ui, |ui| result_table(ui, &ordered, self.benchmark_mode, c));
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
                     ui.label("Part size");
@@ -886,10 +884,10 @@ impl App {
                 if format == Format::Qf {
                     ui.colored_label(
                         c.amber,
-                        if self.benchmark_indexed {
-                            "Requires a reader that supports QFold v5."
-                        } else {
-                            "Requires a reader that supports QFold v2."
+                        match self.benchmark_mode {
+                            QfoldMode::Legacy => "Requires a reader that supports QFold v2.",
+                            QfoldMode::Indexed => "Requires a reader that supports QFold v5.",
+                            _ => "QFold v6 requires QuarkFold 0.5.0 or later.",
                         },
                     );
                 }
@@ -915,7 +913,7 @@ impl App {
                             .set_file_name(format!("Archive.{}", chosen.ext()))
                             .save_file()
                     {
-                        if Format::for_creation(&out).ok() != Some(chosen) || hybrid_path(&out) {
+                        if Format::for_creation(&out).ok() != Some(chosen) {
                             out.as_mut_os_string().push(format!(".{}", chosen.ext()));
                         }
                         self.start(ctx, Task::Save(winner, out));

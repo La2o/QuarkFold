@@ -1,7 +1,6 @@
 """Compare v6 writers on sparse synthetic inputs. Use an isolated scratch drive."""
 import argparse
 import csv
-import filecmp
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,6 +8,7 @@ import sys
 import tempfile
 
 from archive_trials import timed, verify
+from v6_archive import same_payload, suffix
 
 
 def sparse(path, n):
@@ -50,13 +50,13 @@ def main():
             reference = None
             for i in range(2):
                 for name, cli in methods[::1 if i == 0 else -1]:
-                    archive = root / f"{name}{i}.q6lab"
+                    archive = root / f"{name}{i}{suffix(cli)}"
                     create, peak = timed([cli, "create", archive, src.name, *limits], root)
                     check, memory = timed([cli, "test", archive, *limits], root)
                     if reference is None:
                         reference = archive
-                    elif not filecmp.cmp(reference, archive, shallow=False):
-                        raise ValueError("Different archive bytes")
+                    elif not same_payload(reference, archive):
+                        raise ValueError("Different archive payloads")
                     elapsed = ""
                     if restore and i == 0 and name == "current":
                         out = root / "out"

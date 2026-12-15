@@ -141,6 +141,7 @@ fn indexed_by_default_with_legacy_opt_out_and_no_password_downgrade() -> Result<
     let default = dir.path().join("default.qfold");
     create(&default, &inputs, &writer)?;
     assert!(is_indexed(&default));
+    assert_eq!(fs::read(&default)?[7], 6);
     writer.options.qfold_mode = QfoldMode::Legacy;
     create(&legacy, &inputs, &writer)?;
     assert_eq!(fs::read(&legacy)?[7], 2);
@@ -221,7 +222,7 @@ fn encrypted_v5_authenticates_index_and_requested_data() -> Result<()> {
 }
 
 #[test]
-fn compare_keeps_a_real_v5_archive_when_it_wins() -> Result<()> {
+fn compare_keeps_a_real_v6_archive_when_it_wins() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let root = dir.path().join("snapshots");
     fs::create_dir(&root)?;
@@ -235,6 +236,7 @@ fn compare_keeps_a_real_v5_archive_when_it_wins() -> Result<()> {
     let saved = dir.path().join("winner.qfold");
     let result = winner.save(&saved, &Job::default())?;
     assert!(is_indexed(&saved));
+    assert_eq!(fs::read(&saved)?[7], 6);
     assert_eq!(test(&saved, &Job::default())?, result);
     Ok(())
 }
