@@ -11,7 +11,7 @@ const ADDRESS: u8 = 11;
 const DELTA: u8 = 12;
 pub(super) const SHUFFLED: u8 = 13;
 const ORDER: u32 = 8;
-const MODEL: u32 = 16 << 20;
+pub(super) const MODEL: u32 = 16 << 20;
 
 fn dictionary(n: usize) -> u32 {
     (n as u32).clamp(4096, super::LARGE as u32)
@@ -80,6 +80,9 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>) -> io::Result<u8> {
 pub(super) fn decode(kind: u8, mut data: &[u8], n: usize, out: &mut Vec<u8>) -> io::Result<()> {
     if !(1..=super::LARGE).contains(&n) {
         return Err(invalid());
+    }
+    if out.capacity() < n {
+        *out = Vec::with_capacity(n.next_multiple_of(64 << 10));
     }
     out.resize(n, 0);
     if kind == PPMD {

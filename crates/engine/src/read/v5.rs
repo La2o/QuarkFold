@@ -24,6 +24,7 @@ impl Scan<'_> {
             BufReader::with_capacity(256 << 10, file.take(dir.end)),
             self.job.options.qfold_workers(true),
             Some(dir.frames),
+            self.job.options.memory_mib,
         )?;
         let mut originals = recipe::Originals::new();
         let stage = self.stage;

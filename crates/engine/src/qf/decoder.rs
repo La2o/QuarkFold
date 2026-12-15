@@ -76,6 +76,10 @@ impl Block {
     }
 
     fn decode(mut self) -> io::Result<Self> {
+        // Reusing an almost-large-enough slot must not double its allocation.
+        if matches!(self.kind, ZSTD | SHUFFLE | DELTA16) && self.bytes.capacity() < self.len {
+            self.bytes = Vec::with_capacity(self.len.next_multiple_of(64 << 10));
+        }
         match self.kind {
             RAW => std::mem::swap(&mut self.bytes, &mut self.payload),
             ROWS => self.bytes = rows::decode(&self.payload, self.len)?,
@@ -148,6 +152,54 @@ pub(crate) fn decode_frame(input: &mut impl Read, frame: &Frame) -> io::Result<V
     Ok(block.decode()?.bytes)
 }
 
+#[cfg(feature = "hybrid-lab")]
+struct Limits {
+    workers: usize,
+    queue: usize,
+    dense: usize,
+}
+
+#[cfg(feature = "hybrid-lab")]
+impl Limits {
+    fn ordinary(threads: usize) -> Self {
+        let workers = threads.clamp(1, 8);
+        Self {
+            workers,
+            queue: workers + 1,
+            dense: workers + 1,
+        }
+    }
+
+    fn new(threads: usize, memory_mib: usize, largest: usize) -> Self {
+        // Reserve the rolling window, then charge each slot for both buffers.
+        // Only active workers need a model, not completed, queued results.
+        let budget = if memory_mib == 0 { 128 } else { memory_mib };
+        let frame = largest.clamp(1, LARGE).next_multiple_of(64 << 10);
+        let space = budget
+            .saturating_mul(1 << 20)
+            .saturating_sub(frame * super::hybrid::WINDOW);
+        let slot = 2 * frame;
+        let workers = threads.clamp(1, 8).min((space / slot).max(1));
+        let queue = (workers + 1)
+            .min((24 << 20) / frame)
+            .min((space / slot).max(1));
+        let model = super::dense::MODEL as usize;
+        let active = workers.min((space / (model + slot)).max(1));
+        let dense = if active < workers {
+            active
+        } else {
+            (active * 2)
+                .min(space.saturating_sub(model * active) / slot)
+                .max(1)
+        };
+        Self {
+            workers,
+            queue,
+            dense,
+        }
+    }
+}
+
 pub(crate) struct Decoder<R> {
     expected: Option<std::vec::IntoIter<Frame>>,
     input: R,
@@ -155,7 +207,9 @@ pub(crate) struct Decoder<R> {
     #[cfg(feature = "hybrid-lab")]
     history: VecDeque<Vec<u8>>,
     #[cfg(feature = "hybrid-lab")]
-    dense: bool,
+    limits: Limits,
+    #[cfg(feature = "hybrid-lab")]
+    deferred_tag: Option<u8>,
     version: u8,
     pool: Option<rayon::ThreadPool>,
     pending: VecDeque<Receiver<io::Result<Block>>>,
@@ -176,13 +230,14 @@ impl<R: Read> Decoder<R> {
     }
 
     pub(crate) fn with_threads(input: R, threads: usize) -> io::Result<Self> {
-        Self::open(input, threads, None)
+        Self::open(input, threads, None, 0)
     }
 
     pub(crate) fn open(
         mut input: R,
         threads: usize,
         frames: Option<Vec<Frame>>,
+        _memory_mib: usize,
     ) -> io::Result<Self> {
         let magic = take::<8>(&mut input)?;
         let version = if frames.is_some() && &magic != V5 {
@@ -202,16 +257,19 @@ impl<R: Read> Decoder<R> {
             ));
         }
         #[cfg(feature = "hybrid-lab")]
-        let threads = if version == 6 {
-            let largest = frames
-                .as_ref()
-                .and_then(|v| v.iter().map(|f| f.raw).max())
-                .unwrap_or(1);
-            // Limit the decoded working set, including one block handed to the writer.
-            threads.min(((24 << 20) / largest.max(1)).saturating_sub(1).max(1) as usize)
+        let limits = if version == 6 {
+            let frames = frames.as_deref().unwrap_or_default();
+            let largest = frames.iter().map(|f| f.raw).max().unwrap_or(1);
+            Limits::new(
+                threads.min(frames.len().max(1)),
+                _memory_mib,
+                largest as usize,
+            )
         } else {
-            threads
+            Limits::ordinary(threads)
         };
+        #[cfg(feature = "hybrid-lab")]
+        let threads = limits.workers;
         let pool = if threads > 1 {
             Some(
                 rayon::ThreadPoolBuilder::new()
@@ -229,7 +287,9 @@ impl<R: Read> Decoder<R> {
             #[cfg(feature = "hybrid-lab")]
             history: VecDeque::new(),
             #[cfg(feature = "hybrid-lab")]
-            dense: false,
+            limits,
+            #[cfg(feature = "hybrid-lab")]
+            deferred_tag: None,
             version,
             pool,
             pending: VecDeque::new(),
@@ -282,14 +342,21 @@ impl<R: Read> Decoder<R> {
                 }
             }
         }
+        #[cfg(not(feature = "hybrid-lab"))]
         let limit = self
             .pool
             .as_ref()
             .map_or(1, |p| p.current_num_threads() + 1);
         #[cfg(feature = "hybrid-lab")]
-        let limit = if self.dense { limit.min(3) } else { limit };
+        let mut limit = self.limits.queue;
         while self.pending.len() < limit && self.footer.is_none() {
+            #[cfg(not(feature = "hybrid-lab"))]
             let [kind] = take(&mut self.input)?;
+            #[cfg(feature = "hybrid-lab")]
+            let kind = match self.deferred_tag.take() {
+                Some(tag) => tag,
+                None => take::<1>(&mut self.input)?[0],
+            };
             if kind == END {
                 if self
                     .expected
@@ -306,6 +373,17 @@ impl<R: Read> Decoder<R> {
                 self.footer = Some((size, crc));
                 break;
             }
+            #[cfg(feature = "hybrid-lab")]
+            if self.version == 6 && (kind & !super::hybrid::RETAIN) >= super::dense::LZMA {
+                // A mixed stream can switch to model-heavy frames after
+                // filling the cheap queue. Drain excess work before allocating.
+                self.limits.queue = self.limits.dense;
+                limit = self.limits.queue;
+                if self.pending.len() >= limit {
+                    self.deferred_tag = Some(kind);
+                    break;
+                }
+            }
             let mut block = match reuse.take() {
                 Some(b) => b,
                 None => Block::new()?,
@@ -316,20 +394,12 @@ impl<R: Read> Decoder<R> {
             {
                 return Err(invalid());
             }
-            #[cfg(feature = "hybrid-lab")]
-            if block.kind >= super::dense::LZMA {
-                self.dense = true;
-            }
             if let Some(pool) = &self.pool {
                 let (tx, rx) = mpsc::sync_channel(1);
                 pool.spawn_fifo(move || {
                     let _ = tx.send(block.decode());
                 });
                 self.pending.push_back(rx);
-                #[cfg(feature = "hybrid-lab")]
-                if self.dense && self.pending.len() >= 3 {
-                    break;
-                }
             } else {
                 self.current = Some(block.decode()?);
                 break;
@@ -366,6 +436,65 @@ impl<R: Read> Decoder<R> {
         }
         Ok(())
     }
+}
+
+#[cfg(all(test, feature = "hybrid-lab"))]
+#[test]
+fn queue_accounts_for_both_buffers_history_and_active_models() {
+    for threads in [1, 2, 5, 8, 16] {
+        for budget in [64, 80, 96, 128, 192, 256, 512] {
+            for size in [1, 65537, BLOCK, 3 << 20, LARGE] {
+                let plan = Limits::new(threads, budget, size);
+                let frame = size.next_multiple_of(64 << 10);
+                assert!((1..=threads.min(8)).contains(&plan.workers));
+                assert!(plan.queue > 0 && plan.dense > 0);
+                let reserved = frame * super::hybrid::WINDOW;
+                let models = plan.dense.min(plan.workers) * super::dense::MODEL as usize;
+                assert!(reserved + 2 * frame * plan.queue <= budget << 20);
+                assert!(reserved + 2 * frame * plan.dense + models <= budget << 20);
+            }
+        }
+    }
+}
+
+#[cfg(all(test, feature = "hybrid-lab"))]
+#[test]
+fn a_deferred_model_tag_survives_draining_raw_frames() -> io::Result<()> {
+    let raw = b"A long repeated phrase for a model. ".repeat(512);
+    let mut wire = crate::indexed::LAB.to_vec();
+    let mut index = Vec::new();
+    let mut packed = vec![];
+    let model = super::dense::encode(&raw, &mut packed)?;
+    assert!(model >= super::dense::LZMA);
+    for i in 0..8 {
+        let (tag, data) = if i == 5 {
+            (model, &packed)
+        } else {
+            (RAW, &raw)
+        };
+        let frame = Frame {
+            raw: raw.len() as u32,
+            packed: data.len() as u32,
+            crc: crc32fast::hash(&raw),
+        };
+        wire.push(tag);
+        for n in [frame.raw, frame.packed, frame.crc] {
+            wire.extend(n.to_le_bytes());
+        }
+        wire.extend(data);
+        index.push(frame);
+    }
+    let original = raw.repeat(8);
+    wire.push(END);
+    wire.extend((original.len() as u64).to_le_bytes());
+    wire.extend(crc32fast::hash(&original).to_le_bytes());
+    let mut reader = Decoder::open(wire.as_slice(), 8, Some(index), 64)?;
+    let mut restored = vec![0; raw.len()];
+    reader.read_exact(&mut restored)?;
+    assert_eq!(reader.deferred_tag, Some(model));
+    reader.read_to_end(&mut restored)?;
+    assert_eq!(restored, original);
+    Ok(())
 }
 
 impl<R: Read> Read for Decoder<R> {
