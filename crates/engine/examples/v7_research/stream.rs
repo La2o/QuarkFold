@@ -3,7 +3,11 @@
 //! leaves the private staging area until both files and all digests pass.
 use super::*;
 use quarkfold_engine::{Job, extract_v6_file_to};
-use std::io;
+use std::{
+    io,
+    sync::mpsc::{Receiver, SyncSender, sync_channel},
+    thread,
+};
 
 // Bound random writes as well as the schedule. Larger outputs stay on
 // sequential recovery, even for tiny patches containing many repeated spans.
@@ -114,22 +118,48 @@ impl Plan {
     pub(super) fn restore(self, path: &Path, out: &mut File, mut job: Job) -> Result<()> {
         // Leave room for the bounded patch schedule and one rolling window.
         job.options.threads = job.options.threads.min(3);
+        thread::scope(|scope| {
+            let (send, input) = sync_channel::<Vec<u8>>(2);
+            let (release, free) = sync_channel(2);
+            // Two buffers circulate between the decoder and the digest worker.
+            // Each queue can hold both, so errors cannot strand a blocked sender.
+            for _ in 0..2 {
+                release.send(Vec::with_capacity(HASH_BUFFER))?;
+            }
+            let worker = thread::Builder::new()
+                .name("qfold-base-hash".into())
+                .spawn_scoped(scope, move || {
+                    let mut digest = Sha256::new();
+                    for mut block in input {
+                        digest.update(&block);
+                        block.clear();
+                        if release.send(block).is_err() {
+                            break;
+                        }
+                    }
+                    Hash::from(digest.finalize())
+                })?;
+            self.apply(path, out, &job, DigestQueue { send, free, worker })
+        })
+    }
+
+    fn apply(self, path: &Path, out: &mut File, job: &Job, base: DigestQueue<'_>) -> Result<()> {
         let mut sink = Sink {
             needed: self.spans.last().map_or(0, |s| s.end),
             spans: self.spans.into_iter().peekable(),
-            job: &job,
+            job,
             out,
             decoder: Decoder::new(&[])?,
             window: Vec::new(),
             seen: 0,
-            base: Sha256::new(),
+            base,
             target: Sha256::new(),
             prefix: 0,
             cursor: 0,
         };
-        extract_v6_file_to(path, &mut sink, &job)?;
+        extract_v6_file_to(path, &mut sink, job)?;
         ensure!(
-            Hash::from(sink.base.finalize()) == self.base_hash,
+            sink.base.finish()? == self.base_hash,
             "Base digest mismatch"
         );
         ensure!(
@@ -157,6 +187,32 @@ impl Plan {
     }
 }
 
+const HASH_BUFFER: usize = 256 << 10;
+
+struct DigestQueue<'a> {
+    send: SyncSender<Vec<u8>>,
+    free: Receiver<Vec<u8>>,
+    worker: thread::ScopedJoinHandle<'a, Hash>,
+}
+
+impl DigestQueue<'_> {
+    fn update(&self, bytes: &[u8]) -> Result<()> {
+        for chunk in bytes.chunks(HASH_BUFFER) {
+            let mut buffer = self.free.recv()?;
+            buffer.extend_from_slice(chunk);
+            self.send.send(buffer)?;
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Hash> {
+        drop(self.send);
+        self.worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("Base checksum worker stopped"))
+    }
+}
+
 struct Sink<'a> {
     needed: u64,
     spans: std::iter::Peekable<std::vec::IntoIter<Span>>,
@@ -165,7 +221,7 @@ struct Sink<'a> {
     decoder: Decoder,
     window: Vec<u8>,
     seen: u64,
-    base: Sha256,
+    base: DigestQueue<'a>,
     target: Sha256,
     prefix: u64,
     cursor: u64,
@@ -177,7 +233,7 @@ impl Sink<'_> {
             let size = self.job.total.load(std::sync::atomic::Ordering::Relaxed);
             ensure!(self.needed <= size, "Reference beyond base");
         }
-        self.base.update(bytes);
+        self.base.update(bytes)?;
         self.seen += bytes.len() as u64;
         self.window.extend_from_slice(bytes);
         while self.spans.peek().is_some_and(|s| s.end <= self.seen) {
@@ -280,6 +336,35 @@ mod tests {
         for pos in offsets {
             out.read_exact(&mut piece)?;
             assert!(piece == base[pos..pos + MAX]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn checksum_worker_finishes_on_empty_and_aborted_base() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        for len in [0, 3 * HASH_BUFFER + 11] {
+            let bytes = vec![37; len];
+            let raw = dir.join(format!("input-{len}"));
+            fs::write(&raw, &bytes)?;
+            let arc = raw.with_extension("qfold");
+            quarkfold_engine::create(&arc, &[raw], &Job::default())?;
+            // No referenced spans. Verify the whole base, including its tail.
+            let patch = raw_patch(dir, &bytes, &[])?;
+            let mut out = tempfile::tempfile_in(dir)?;
+            let plan = || Plan::read(&patch.reopen()?)?.context("Expected streaming plan");
+            plan()?.restore(&arc, &mut out, Job::default())?;
+            assert_eq!(out.metadata()?.len(), 0);
+            let mut wrong = plan()?;
+            wrong.base_hash[0] ^= 1;
+            assert!(wrong.restore(&arc, &mut out, Job::default()).is_err());
+            // A failed open must drop the queue before joining the worker.
+            assert!(
+                plan()?
+                    .restore(&dir.join("missing"), &mut out, Job::default())
+                    .is_err()
+            );
         }
         Ok(())
     }
