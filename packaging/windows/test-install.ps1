@@ -10,13 +10,34 @@ $id = '{E95527F5-874E-424F-8206-DA86763E6888}'
 $menu = "$classes\AllFilesystemObjects\shell\QuarkFold.archive"
 $server = "$classes\CLSID\$id"
 $keys = @($menu, $server)
-$owned = @($dir, $shortcut, $arp) + $keys
+$prog = 'QuarkFold.Archive'
+$caps = 'Software\QuarkFold\Capabilities'
+$apps = 'HKCU:\Software\RegisteredApplications'
+$owned = @($dir, $shortcut, $arp, "$classes\$prog", "HKCU:\$caps") + $keys
 foreach ($path in $owned) {
     if (Test-Path -LiteralPath $path) { throw "Existing installation at $path" }
 }
 function Invoke-SetupCheck([string]$File) {
     $process = Start-Process -FilePath $File -ArgumentList '/S' -WindowStyle Hidden -PassThru -Wait
     if ($process.ExitCode -ne 0) { throw "$File failed with exit code $($process.ExitCode)" }
+}
+# Check Open with independently of the optional Explorer context menu.
+$types = '.qfold','.zip','.7z','.rar','.tar','.cab','.tgz','.epub','.cbz','.gz','.xz'
+$zipDefault = (Get-Item 'Registry::HKEY_CLASSES_ROOT\.zip').GetValue('')
+function Assert-Viewer([bool]$Installed) {
+    if ((Get-Item 'Registry::HKEY_CLASSES_ROOT\.zip').GetValue('') -ne $zipDefault) { throw 'ZIP default changed' }
+    $registration = Get-ItemPropertyValue -LiteralPath $apps -Name QuarkFold -ErrorAction SilentlyContinue
+    if ($Installed) {
+        if ($registration -ne $caps) { throw 'Missing Default Apps registration' }
+        $command = (Get-Item -LiteralPath "$classes\$prog\shell\open\command").GetValue('')
+        if ($command -ne ('"{0}\quarkfold-desktop.exe" "%1"' -f $dir)) { throw 'Invalid viewer command' }
+        $advertised = Get-Item -LiteralPath "HKCU:\$caps\FileAssociations"
+    } elseif ($registration) { throw 'Stale Default Apps registration' }
+    foreach ($ext in $types) {
+        $key = Get-Item -LiteralPath "$classes\$ext\OpenWithProgids" -ErrorAction SilentlyContinue
+        if ([bool]($key -and $key.GetValueNames().Contains($prog)) -ne $Installed) { throw "Wrong Open with entry for $ext" }
+        if ($Installed -and (($advertised.GetValue($ext) -eq $prog) -ne ($ext -notin '.gz','.xz'))) { throw "Wrong capability for $ext" }
+    }
 }
 # Install the published predecessor in this empty runner profile first.
 $prior = Join-Path $env:RUNNER_TEMP 'prior-setup.exe'
@@ -54,6 +75,7 @@ if (Test-Path -LiteralPath "$dir\QuarkFoldExplorer-0.6.0.dll") { throw 'Old Expl
 foreach ($path in $owned) {
     if (-not (Test-Path -LiteralPath $path)) { throw "Missing $path" }
 }
+Assert-Viewer $true
 $entry = Get-Item -LiteralPath $menu
 if ($entry.GetValue('MultiSelectModel') -ne 'Player' -or $entry.GetValue('ExplorerCommandHandler') -ne $id) {
     throw 'Missing multi-selection Explorer handler'
@@ -74,11 +96,13 @@ if ($LASTEXITCODE) { throw 'Installed CLI did not run' }
 foreach ($enabled in 0, 1) {
     Set-ItemProperty -LiteralPath $arp -Name ExplorerMenus -Value $enabled
     Invoke-SetupCheck $installer.FullName
+    Assert-Viewer $true
     foreach ($key in $keys) {
         if ((Test-Path -LiteralPath $key) -ne [bool]$enabled) { throw "Unexpected Explorer registration for $key" }
     }
 }
 Invoke-SetupCheck "$dir\Uninstall.exe"
+Assert-Viewer $false
 foreach ($path in $owned) {
     if (Test-Path -LiteralPath $path) { throw "Uninstall left $path" }
 }

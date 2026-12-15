@@ -11,6 +11,7 @@ Var Updating
 !define APP "quarkfold-desktop.exe"
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuarkFold"
 !define SHELL "Software\Classes"
+!include "associations.nsh"
 !define LOGO "..\..\assets\quarkfold.ico"
 Name "QuarkFold"
 OutFile "..\..\artifacts\QuarkFold-${VERSION}-Windows-x64-Setup.exe"
@@ -26,7 +27,7 @@ VIAddVersionKey "LegalCopyright" "QuarkFold contributors"
 !define MUI_ICON "${LOGO}"
 !define MUI_UNICON "${LOGO}"
 !define MUI_ABORTWARNING
-!define MUI_COMPONENTSPAGE_TEXT_TOP "Install QuarkFold for your account. Choose whether to add right-click actions in File Explorer. Your default apps will stay the same."
+!define MUI_COMPONENTSPAGE_TEXT_TOP "Install QuarkFold for your account. Choose whether to add right-click actions in File Explorer. Open with will offer QuarkFold. Your default apps will stay the same."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP}"
 !define MUI_FINISHPAGE_RUN_TEXT "Open QuarkFold"
 !define MUI_FINISHPAGE_TEXT "QuarkFold is installed for your account.$\r$\n$\r$\nQuarkFold and the .qfold archive format were created by La2o."
@@ -88,6 +89,7 @@ Section "QuarkFold desktop and command line" Program
   File "..\..\CAB-NOTICES.txt"
   File "..\..\RELINK.md"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
+  !insertmacro RegisterArchiveViewer
   CreateShortcut "$SMPROGRAMS\QuarkFold.lnk" "$INSTDIR\${APP}"
   WriteRegStr HKCU "${ARP}" "DisplayName" "QuarkFold"
   WriteRegStr HKCU "${ARP}" "DisplayVersion" "${VERSION}"
@@ -200,6 +202,7 @@ Section "Uninstall"
   SetErrorLevel 1
   Abort
   removed:
+  !insertmacro UnregisterArchiveViewer
   Delete "$INSTDIR\QuarkFoldExplorer-0.5.0.dll"
   Delete "$INSTDIR\QuarkFoldExplorer-0.6.0.dll"
   !insertmacro RemoveMenu

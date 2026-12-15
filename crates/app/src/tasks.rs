@@ -13,6 +13,7 @@ use std::{
 
 pub enum Task {
     Analyze(Vec<PathBuf>),
+    Preview(Vec<PathBuf>, engine::Format),
     Open(PathBuf),
     Create(Vec<PathBuf>, PathBuf),
     Edit(PathBuf, PathBuf, engine::Edits),
@@ -29,10 +30,11 @@ pub enum Task {
 pub enum Done {
     PasswordNeeded(Task, bool),
     Analyzed(Recommendation),
+    Previewed(engine::Preview),
     Open(PathBuf, Vec<Entry>, bool),
     Created(PathBuf, Summary),
     Extracted(PathBuf, Summary),
-    Tested(Summary),
+    Tested(PathBuf, Summary),
     Parts(PathBuf, usize, bool),
     Recovery(PathBuf),
     Repaired(PathBuf, usize),
@@ -49,6 +51,7 @@ pub struct Running {
     pub estimate: crate::estimate::Estimate,
     pub activity: crate::estimate::Activity,
     pub archive: Option<PathBuf>,
+    pub creation_inputs: Vec<PathBuf>,
     roots: HashMap<String, PathBuf>,
 }
 impl Running {
@@ -82,8 +85,15 @@ impl Running {
 
     pub fn start(ctx: &egui::Context, task: Task, job: Job) -> Self {
         let creating = matches!(task, Task::Create(..));
+        let creation_inputs = match &task {
+            Task::Create(inputs, _) => inputs.clone(),
+            _ => Vec::new(),
+        };
         let roots = match &task {
-            Task::Create(inputs, _) | Task::Analyze(inputs) | Task::Bench(inputs) => inputs
+            Task::Create(inputs, _)
+            | Task::Preview(inputs, _)
+            | Task::Analyze(inputs)
+            | Task::Bench(inputs) => inputs
                 .iter()
                 .filter_map(|p| Some((p.file_name()?.to_str()?.to_owned(), p.clone())))
                 .collect(),
@@ -101,9 +111,10 @@ impl Running {
             | Task::Extract(path, _)
             | Task::ExtractSelected(path, ..)
             | Task::Save(_, path) => Some(path.clone()),
-            Task::Bench(_) | Task::Analyze(_) => None,
+            Task::Bench(_) | Task::Analyze(_) | Task::Preview(..) => None,
         };
         let label = match task {
+            Task::Preview(..) => "Estimating size and time",
             Task::Analyze(_) => "QuarkFold Auto · Analyzing files",
             Task::Open(_) => "Reading archive",
             Task::Create(..) => "Creating archive",
@@ -125,6 +136,9 @@ impl Running {
         thread::spawn(move || {
             let run = || -> anyhow::Result<Done> {
                 Ok(match &task {
+                    Task::Preview(paths, format) => {
+                        Done::Previewed(engine::preview(paths, *format, &active)?)
+                    }
                     Task::Analyze(paths) => Done::Analyzed(engine::recommend(paths, &active)?),
                     Task::Open(path) => {
                         let (rows, indexed) = engine::list_with_index(path, &active)?;
@@ -152,7 +166,7 @@ impl Running {
                         let s = engine::extract_selected(path, out, names, &active)?;
                         Done::Extracted(out.clone(), s)
                     }
-                    Task::Test(path) => Done::Tested(engine::test(path, &active)?),
+                    Task::Test(path) => Done::Tested(path.clone(), engine::test(path, &active)?),
                     Task::Split(path, folder, bytes) => {
                         let count = engine::volumes::split(path, folder, *bytes, &active)?;
                         Done::Parts(folder.clone(), count, false)
@@ -212,6 +226,7 @@ impl Running {
             estimate: Default::default(),
             activity: Default::default(),
             archive,
+            creation_inputs,
             roots,
         }
     }

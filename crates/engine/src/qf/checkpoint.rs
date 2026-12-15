@@ -37,6 +37,11 @@ impl Job {
         Ok(())
     }
 
+    /// Configured cache location, for starting a fresh attempt with new counters.
+    pub fn checkpoint_path(&self) -> Option<&Path> {
+        self.checkpoint.as_ref().map(|cache| cache.path.as_path())
+    }
+
     pub fn reused_bytes(&self) -> u64 {
         self.checkpoint
             .as_ref()

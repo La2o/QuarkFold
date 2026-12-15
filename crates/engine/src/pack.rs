@@ -4,6 +4,8 @@ use rayon::prelude::*;
 use zip::{ZipArchive, ZipWriter, write::FileOptions};
 
 mod auto;
+mod preview;
+pub use preview::{Preview, preview};
 mod dedup;
 mod edit;
 pub use edit::{Edits, edit};

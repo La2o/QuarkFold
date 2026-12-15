@@ -326,6 +326,48 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
     hide
 }
 
+pub(super) fn preview_card(ui: &mut Ui, p: quarkfold_engine::Preview, c: Palette) {
+    let range = |a: String, b: String| if a == b { a } else { format!("{a} – {b}") };
+    let savings = |n: u64| (1. - n as f64 / p.bytes as f64) * 100.;
+    let (min, max) = p.packed;
+    let change = if min == p.bytes && max == p.bytes {
+        "Same size".into()
+    } else if min >= p.bytes {
+        format!("Up to {:.1}% larger", -savings(max))
+    } else if max > p.bytes {
+        "May grow".to_owned()
+    } else {
+        format!(
+            "{} saved",
+            range(
+                format!("{:.1}%", savings(max).min(99.9)),
+                format!("{:.1}%", savings(min).min(99.9))
+            )
+        )
+    };
+    let duration = range(
+        crate::estimate::remaining(p.seconds.0),
+        crate::estimate::remaining(p.seconds.1),
+    );
+    let packed = range(size(min), size(max));
+    ui.add_space(5.);
+    Frame::new().fill(c.paper).inner_margin(8).corner_radius(7.).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.columns(3, |cols| {
+            for (col, (label, value, color)) in cols.iter_mut().zip([
+                ("Estimated size", packed, c.blue),
+                ("Space change", change, if max < p.bytes { c.green } else { c.amber }),
+                ("Estimated time", duration, c.ink),
+            ]) {
+                col.label(RichText::new(label).size(12.).color(c.muted));
+                col.add(Label::new(RichText::new(&value).size(13.).strong().color(color)).truncate()).on_hover_text(value);
+            }
+        });
+        ui.add(Label::new(RichText::new(format!("Sampled {} of {}   ·   Excludes encryption and output I/O", size(p.sampled), size(p.bytes))).color(c.muted).size(12.)).truncate())
+            .on_hover_text("Rough projections from sample reads and compression. File mix, metadata, duplicates, parallel work and drive speed can move the result outside this range. Queue wait excluded.");
+    });
+}
+
 fn time_label(duration: Duration) -> String {
     let seconds = duration.as_secs_f64();
     if seconds >= 1. {
