@@ -449,8 +449,9 @@ impl<R: Read> Decoder<R> {
                         self.history.iter().filter(|b| !b.is_empty()).count(),
                     )
                 {
-                    if self.limits.frame >= (1 << 20) && self.pending[0].ready.is_none() {
-                        // Refill as soon as any model is released. The head
+                    if self.limits.frame >= (256 << 10) && self.pending[0].ready.is_none() {
+                        // Medium frames can also block the queue for tens of
+                        // milliseconds. Refill as soon as any model is released. The head
                         // might be a slow PPMd frame with quick LZMA frames
                         // queued behind it.
                         self.deferred_tag = Some(kind);
@@ -585,6 +586,59 @@ fn finished_models_release_memory_before_ordered_output() -> io::Result<()> {
     reader.collect_one()?;
     assert!(matches!(reader.pending[0].ready, Some(Err(_))));
     assert!(matches!(reader.pending[1].ready, Some(Ok(_))));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn medium_frames_refill_before_a_slow_head_is_consumed() -> io::Result<()> {
+    // The first three jobs fit, but dispatching a fourth requires a model
+    // completion. Supply completions in a fixed order without sleep or races.
+    let kind = super::dense::PPMD;
+    let raw = vec![42; 256 << 10];
+    let mut data = Vec::new();
+    {
+        use std::io::Write;
+        let mut writer = ppmd_rust::Ppmd7Encoder::new(&mut data, 8, super::dense::MODEL)
+            .map_err(io::Error::other)?;
+        writer.write_all(&raw)?;
+        writer.finish(false)?;
+    }
+    let crc = crc32fast::hash(&raw);
+    let frame = Frame {
+        raw: raw.len() as u32,
+        packed: data.len() as u32,
+        crc,
+    };
+    let mut wire = crate::indexed::LAB.to_vec();
+    wire.push(kind);
+    for n in [frame.raw, frame.packed, crc] {
+        wire.extend(n.to_le_bytes());
+    }
+    wire.extend(data);
+    wire.push(END);
+    wire.extend((raw.len() as u64 * 4).to_le_bytes());
+    wire.extend(crc32fast::hash(&raw.repeat(4)).to_le_bytes());
+    let mut reader = Decoder::open(&wire[..], 4, Some(vec![frame; 4]), 64)?;
+    for _ in 0..3 {
+        reader.expected.as_mut().unwrap().next();
+        reader.pending.push_back(Pending { kind, ready: None });
+        reader.next_id += 1;
+    }
+    assert!(!reader.limits.admits(&reader.pending, kind, 0));
+    for id in [1, 0, 2] {
+        let mut block = Block::new()?;
+        block.kind = kind;
+        block.len = raw.len();
+        block.bytes = raw.clone();
+        block.crc = crc;
+        reader.finished.0.send((id, Ok(block))).unwrap();
+    }
+    reader.next()?;
+    assert_eq!(reader.next_id, 4);
+    let mut restored = Vec::new();
+    reader.read_to_end(&mut restored)?;
+    assert_eq!(restored, raw.repeat(4));
     Ok(())
 }
 

@@ -22,7 +22,7 @@ target/release/examples/v7_research pack current.bin changes.q7lab previous.bin
 target/release/examples/v7_research unpack changes.q7lab next.bin previous.bin
 ```
 
-For an incremental backup, **keep the exact uncompressed base**. The reader checks its SHA-256 before restoring a single byte and rejects a missing, extra or changed base. The program stages output beside the destination, then publishes it only after validation. It refuses to replace an existing file. The hashes detect accidental damage. They cannot establish who created the archive. An archive can request up to 64 GiB of output, so check available disk space.
+For incremental `pack` and `unpack`, **keep the exact uncompressed base**. To work directly with a compressed base instead, see [automatic backup choice](#automatic-backup-choice). The reader checks its SHA-256 before restoring a single byte and rejects a missing, extra or changed base. The program stages output beside the destination, then publishes it only after validation. It refuses to replace an existing file. The hashes detect accidental damage. They cannot establish who created the archive. An archive can request up to 64 GiB of output, so check available disk space.
 
 ## What it tests
 
@@ -221,4 +221,37 @@ Use the same Cargo cache and binary build folders as above. The v6 reader for th
 python -B benchmarks/v6-followup/versions.py release/quarkfold.exe target/release/examples/v7_research.exe path/to/crate-cache artifacts/release-a25b05b artifacts/release-dcb5ca4 > local-retained.csv
 ```
 
-For future backup work, try one verified base with independent updates. Keep the full version when it costs less. Test recovery from a damaged or missing base before considering app integration.
+## Automatic backup choice
+
+[Measured storage](benchmarks/v7-retention/results.csv) · [Runner](benchmarks/v7-retention/run.py) · [Implementation](crates/engine/examples/v7_research/retain.rs)
+
+Use `retain` when you intend to keep the first version. It writes a full v6 Balanced archive for the first file. For the second, it tries another v6 archive and a revision 3 patch against the extracted base. Only a strictly smaller patch wins. The comparison counts complete files including headers, checksums and the patch's base digest. Both choices keep the same first archive. Each patch depends directly on that archive, with no chains. Supply an unused output stem. The program adds the extension and reports the saved path.
+
+```sh
+target/release/examples/v7_research retain previous.bin first
+target/release/examples/v7_research retain current.bin second first.qfold
+
+# If the result was second.q7lab
+target/release/examples/v7_research recover second.q7lab restored.bin first.qfold
+
+# If the result was second.qfold
+target/release/examples/v7_research recover second.qfold restored.bin
+```
+
+The lab restores the chosen candidate and compares every byte with the source before publishing. It rejects invalid supplied bases. Patch recovery also rejects absent or mismatched bases without publishing a partial file. Keep a redundant copy of the base and track which patch belongs to it. There is no catalog. Only unencrypted v6 archives containing one root file qualify as bases. Recovery writes the bytes to a new path you supply. Creating both candidates, extracting the base and validating the result take extra time and temporary space.
+
+### Storage measured with automatic selection
+
+The development v6 engine and the lab ran on Windows against the same 11 pairs as above. Each pair ran once to check sizes and byte-for-byte recovery. The runner also checked that exactly one new archive was saved and matched the cheaper candidate. The CSV lists five source packages followed by the CLI and desktop for Windows, Ubuntu and macOS, in that order.
+
+| Pairs | Two full v6 archives | Base plus selected file | Saved | Patches | Full copies |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 5 package updates | 8,714,604 | 4,908,488 | 43.7% | 4 | 1 |
+| 6 binary updates | 54,292,012 | 31,587,740 | 41.8% | 6 | 0 |
+| Total bytes | 63,006,616 | 36,496,228 | 42.1% | 10 | 1 |
+
+All 11 recovered files matched. The full copy avoided the 3,829-byte penalty on quick-xml. These totals include one copy of each compressed base and exclude redundancy, filesystem overhead and scratch space. They apply to retaining two related versions. For a single snapshot, use standalone v6.
+
+```sh
+python -B benchmarks/v7-retention/run.py target/release/examples/v7_research.exe path/to/crate-cache artifacts/release-a25b05b artifacts/release-dcb5ca4 > local-choice.csv
+```
