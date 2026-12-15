@@ -22,7 +22,7 @@ target/release/examples/v7_research pack current.bin changes.q7lab previous.bin
 target/release/examples/v7_research unpack changes.q7lab next.bin previous.bin
 ```
 
-For incremental `pack` and `unpack`, **keep the exact uncompressed base**. To work directly with a compressed base instead, see [automatic backup choice](#automatic-backup-choice). The reader checks its SHA-256 before restoring a single byte and rejects a missing, extra or changed base. The program stages output beside the destination, then publishes it only after validation. It refuses to replace an existing file. The hashes detect accidental damage. They cannot establish who created the archive. An archive can request up to 64 GiB of output, so check available disk space.
+For incremental `pack` and `unpack`, **keep the exact uncompressed base**. The raw-base reader checks its SHA-256 before restoring a single byte and rejects a missing, extra or changed base. To work directly with a compressed base, see [automatic backup choice](#automatic-backup-choice) and the [scheduled reader's validation order](#scheduled-recovery-from-a-single-base-pass). The program stages output beside the destination, then publishes it only after validation. It refuses to replace an existing file. The hashes detect accidental damage. They cannot establish who created the archive. An archive can request up to 64 GiB of output, so check available disk space.
 
 ## What it tests
 
@@ -260,7 +260,7 @@ python -B benchmarks/v7-retention/run.py target/release/examples/v7_research.exe
 
 [Recovery rows](benchmarks/v7-recovery/results.csv) · [Runner](benchmarks/v7-recovery/run.py)
 
-The new lab reader accepts the same archives. For a patch, it decodes the original v6 file directly into a seekable buffer and computes SHA-256 during that pass. It checks the v6 trailer and the patch's base digest before using a single base reference. This avoids opening an extracted file by its archive name and rereading the whole base to hash it. At most 32 MiB of base content stays in memory. Larger bases use an automatically removed temporary file in the private scratch directory from the first write. The memory cap applies only to base contents. There is still a staged output file and the decoder needs its own working memory. Creating the pair still needs temporary space to compare the two candidates.
+The bounded-cache reader at `e8d463a` accepts the same archives. See [scheduled recovery](#scheduled-recovery-from-a-single-base-pass) for the later optimization. For a patch, it decodes the original v6 file directly into a seekable buffer and computes SHA-256 during that pass. It checks the v6 trailer and the patch's base digest before using a single base reference. This avoids opening an extracted file by its archive name and rereading the whole base to hash it. At most 32 MiB of base content stays in memory. Larger bases use an automatically removed temporary file in the private scratch directory from the first write. The memory cap applies only to base contents. There is still a staged output file and the decoder needs its own working memory. Creating the pair still needs temporary space to compare the two candidates.
 
 ### Recovery measurements
 
@@ -287,8 +287,76 @@ A single recovery of each real patch previously required writing 89,918,328 raw 
 
 The last row is a separate synthetic check. It moves the last 4 MiB of a deterministic input of 36 MiB plus 7 bytes to the start and inserts five bytes. This tests backward references when the base exceeds the cache limit. Both readers needed a raw base file. All 216 timed restores and 36 warmups matched byte for byte. The 11 real source pairs, selections and full archive sizes matched the earlier storage trial.
 
-To reproduce, build the release example at tag `v0.6.0` and at this checkout with `cargo build --locked --release -p quarkfold-engine --example v7_research`. Keep separate copies of the two executables. Use the Cargo cache and binary folders from the two-version trial.
+To reproduce, build the release example at tag `v0.6.0` and at commit `e8d463a` with `cargo build --locked --release -p quarkfold-engine --example v7_research`. Keep separate copies of the two executables. Use the Cargo cache and binary folders from the two-version trial.
 
 ```sh
 python -B benchmarks/v7-recovery/run.py previous/v7_research.exe target/release/examples/v7_research.exe path/to/crate-cache artifacts/release-a25b05b artifacts/release-dcb5ca4 > local-recovery.csv
 ```
+
+## Scheduled recovery from a single base pass
+
+[Reader](crates/engine/examples/v7_research/stream.rs) · [Reproduction script](benchmarks/v7-recovery/run.py) · [Measured rows](benchmarks/v7-recovery/stream.csv)
+
+The lab now plans which base spans each revision 3 patch needs. It validates record lengths, reference arithmetic, output bounds, the patch CRC and end of stream before decoding. Each record has a unique destination range in the staged output. Sorting by the last base byte needed lets a single forward v6 decode serve overlapping, repeated and backward requests. A rolling buffer keeps up to 512 KiB of history after compaction. Including batching space, its live length stays below 2 MiB. Up to three v6 workers run during recovery.
+
+This saves the raw base file but changes when validation occurs. The staged output can receive data before the base digest has been verified. The reader checks all requested ranges against the indexed base length before writing, checks the v6 trailer and SHA-256 of the entire original, and checks the final length and digest of the reconstructed file before publication. When writes arrive out of order, it reads the remaining unhashed suffix of the staged output sequentially. Failures discard the private scratch directory and leave the requested destination untouched.
+
+The schedule allows up to 16,384 spans, 8 MiB of stored payloads and 512 MiB of output. A larger patch, a history dependency, an embedded dictionary or an older revision goes through the seekable reader described above. No archive format change is required. The ordinary `unpack` command with a raw base still verifies that base before applying records.
+
+### Comparing scheduled recovery with the bounded cache
+
+✅ marks the fastest median in each row. All runs used one Windows x64 machine. The reference is the bounded-cache lab from commit `e8d463a`. It also created all the test archives. The candidate at `c7d680d` reads those same archives. Full v6 uses the candidate's normal standalone recovery path. This uses the same six run orders, warmup policy and measurements as the earlier trial. The 36 MiB test moves one block. A second synthetic case permutes 24 unique 4 MiB blocks of a 96 MiB base and inserts five bytes after each block.
+
+| Input | Cache ms | Scheduled ms | Time saved | Full v6 ms | Cache MiB | Scheduled MiB | Cache scratch bytes | Scheduled scratch bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| crate libc-0.2.191.tar | 17.31 | 15.42 | +10.9% | ✅ 9.69 | 13.1 | 10.7 | 0 | 0 |
+| crate quick-xml-0.42.0.tar | 8.52 | ✅ 8.26 | +3.1% | 8.29 | 7.1 | 7.1 | 0 | 0 |
+| crate brotli-9.1.5.tar | 15.37 | 13.61 | +11.5% | ✅ 9.63 | 12.5 | 10.3 | 0 | 0 |
+| crate windows-sys-0.61.2.tar | 44.63 | 41.48 | +7.1% | ✅ 13.88 | 39.3 | 16.8 | 0 | 0 |
+| crate lzma-rust2-0.26.1.tar | 9.50 | 8.98 | +5.5% | ✅ 8.36 | 7.5 | 7.6 | 0 | 0 |
+| windows quarkfold.exe | 23.71 | 20.23 | +14.7% | ✅ 11.22 | 16.3 | 13.5 | 0 | 0 |
+| windows quarkfold-desktop.exe | 37.60 | 32.64 | +13.2% | ✅ 13.43 | 28.3 | 18.0 | 0 | 0 |
+| ubuntu quarkfold | 23.17 | 19.82 | +14.5% | ✅ 10.91 | 16.7 | 12.9 | 0 | 0 |
+| ubuntu quarkfold-desktop | 49.06 | 42.23 | +13.9% | ✅ 15.58 | 40.5 | 22.5 | 0 | 0 |
+| macos quarkfold | 20.16 | 17.88 | +11.3% | ✅ 10.37 | 15.0 | 12.9 | 0 | 0 |
+| macos quarkfold-desktop | 33.10 | 29.45 | +11.0% | ✅ 12.37 | 27.4 | 17.0 | 0 | 0 |
+| synthetic large-update.bin | 69.76 | 59.08 | +15.3% | ✅ 24.68 | 39.2 | 30.9 | 37,748,743 | 0 |
+| synthetic seek-update.bin | 165.31 | 197.52 | -19.5% | ✅ 44.69 | 53.1 | 43.8 | 100,663,296 | 0 |
+
+All ten real patches took less time to recover with the schedule. The median per-pair reduction was 11.4%. Nine used less peak memory. The largest median peak working set among real patches fell from 40.5 to 22.5 MiB. The quick-xml control used a standalone v6 archive in every method, so its sub-millisecond differences should be treated as noise. Full v6 restored every patch target faster.
+
+Both large cases avoided an extra raw base file. The 36 MiB case took 15.3% less time. **The 96 MiB case took 19.5% longer**, even though peak memory fell from 53.1 to 43.8 MiB. Scattered writes and an extra sequential read of staged output can offset the saved base I/O. This is a reason to keep testing before enabling incremental restore in the app. Repeated reads of the base are gone on the scheduled path, but substantial work remains to decode and hash the base, apply patch records and hash the target. All 234 timed restores and 39 warmups reproduced the original file bytes.
+
+Build the example as above at both [e8d463a](https://github.com/La2o/QuarkFold/commit/e8d463a) and [c7d680d](https://github.com/La2o/QuarkFold/commit/c7d680d). Place each build in a separate location. Run the new script with the same Cargo cache and binary inputs as the earlier trials.
+
+```sh
+python -B benchmarks/v7-recovery/run.py --stream cache/v7_research.exe scheduled/v7_research.exe path/to/crate-cache artifacts/release-a25b05b artifacts/release-dcb5ca4 > local-stream.csv
+```
+
+### Overlapping base verification
+
+The [next lab reader](https://github.com/La2o/QuarkFold/commit/ba98bc7) verifies the base on a separate thread while reconstructing the target. It circulates two 256 KiB buffers and waits for the complete SHA-256 result before publishing. The tests include empty and unused bases, a missing archive, a bad digest after all output was staged and overlapping ranges.
+
+- **Compared with the [bounded cache](benchmarks/v7-recovery/pool-vs-cache.csv)**, all ten real patches recovered faster. The median of the ten per-pair time changes was −17.7%. The corresponding peak memory change was −16.1%. Nine used less memory.
+- **Compared with the [single-threaded checksum](benchmarks/v7-recovery/pooled.csv)** on the same schedule, time fell another 6.8% at the median and peak memory grew 4.1%. These are separate comparisons with different baselines. Each used 234 timed restores and 39 warmups, all verified byte for byte.
+- **Standalone v6 still restored every target faster** in the direct cache comparison. The 96 MiB permutation still took 12.4% longer than the cache, although it avoided writing 96 MiB of base data. Both methods still stage the output. The v7 reader remains separate from the app.
+
+The table shows the direct cache comparison. ✅ marks the lowest median for time and for patch-reader peak memory. The quick-xml control used full v6 throughout and is excluded from the patch summaries. The last two synthetic cases are also excluded.
+
+| Input | Cache ms | Two buffers ms | Full v6 ms | Cache MiB | Two buffers MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| crate libc-0.2.191.tar | 16.92 | 14.01 | ✅ 9.82 | 13.06 | ✅ 11.22 |
+| crate quick-xml-0.42.0.tar | 8.34 | 8.29 | ✅ 8.28 | ✅ 7.12 | 7.13 |
+| crate brotli-9.1.5.tar | 15.49 | 12.74 | ✅ 9.52 | 12.45 | ✅ 10.81 |
+| crate windows-sys-0.61.2.tar | 44.03 | 39.26 | ✅ 13.83 | 39.29 | ✅ 17.32 |
+| crate lzma-rust2-0.26.1.tar | 9.71 | 8.82 | ✅ 8.40 | ✅ 7.55 | 8.21 |
+| windows quarkfold.exe | 23.54 | 19.38 | ✅ 10.97 | 16.32 | ✅ 14.20 |
+| windows quarkfold-desktop.exe | 37.12 | 30.19 | ✅ 13.48 | 28.32 | ✅ 18.59 |
+| ubuntu quarkfold | 22.92 | 18.81 | ✅ 10.97 | 16.73 | ✅ 13.69 |
+| ubuntu quarkfold-desktop | 49.25 | 39.90 | ✅ 15.82 | 40.51 | ✅ 23.03 |
+| macos quarkfold | 19.85 | 16.62 | ✅ 10.30 | 14.67 | ✅ 13.19 |
+| macos quarkfold-desktop | 33.42 | 27.21 | ✅ 12.47 | 27.40 | ✅ 17.53 |
+| synthetic large-update.bin | 67.49 | 53.03 | ✅ 24.16 | 39.16 | ✅ 31.28 |
+| synthetic seek-update.bin | 165.11 | 185.62 | ✅ 44.83 | 53.14 | ✅ 44.33 |
+
+To repeat, run the preceding command with the `ba98bc7` example as the second executable. Use `e8d463a` first for the direct comparison or `c7d680d` first to isolate the worker. All three comparisons used identical input hashes and archive sizes.

@@ -77,7 +77,13 @@ def fixed(name, title, runs):
     for (src, budget), rows in group(read(name), "input", "memory_mib").items():
         metrics = ["extract_ms", "extract_peak_kib"]
         matrix = compare(rows, "method", ["reference", "candidate", "7z"], metrics, runs)
-        add(src, budget, *[x for column in zip(*cells(matrix, metrics)) for x in column])
+        values = [x for column in zip(*cells(matrix, metrics)) for x in column]
+        if name == "hosted":
+            values[-1] = "—"
+        add(src, budget, *values)
+    if name == "hosted":
+        lines.extend(["", "Hosted 7z reported about 15 MiB for both inputs. Only the launched process was "
+                      "measured. The CSV retains the raw values, but the memory comparison is omitted."])
 
 
 def repeat():

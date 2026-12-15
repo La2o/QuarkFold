@@ -6,6 +6,22 @@
 
 The published 0.6.0 binaries are the baseline. Keep v6 Balanced as the default. Measure existing archives separately from new ones, verify every restore and record size, elapsed time and peak working set. Compare v7 recovery with the previous lab on identical retained pairs.
 
+### Current results
+
+| Priority | Work | Progress |
+| --- | --- | --- |
+| 1 | Small extraction | [Measured 12 more packages](benchmarks/compact-070/README.md#twelve-additional-package-inputs). Small beat solid 7z level 9 for size on 11 but for restore time on only one. Balanced restored all 12 faster and cost 33% more total space. |
+| 2 | Memory | [Limit concurrent PPMd models by estimated work](benchmarks/compact-070/SCHEDULING.md). On this PC, automatic extraction fell from 90.50 to 58.21 MiB for Canterbury and 106.36 to 74.62 MiB for Calgary compared with 0.6.0. On four compact samples, immediate extraction peaked near 72 MiB for both readers in the [first hosted run](benchmarks/compact-070/RESULTS.md#hosted-windows). The [repeat](benchmarks/compact-070/RESULTS.md#hosted-windows-repeat) showed a median drop from 114 to 72 MiB. |
+| 3 | Two-version recovery | [Schedule patch writes and overlap verification](QFOLD-V7.md#overlapping-base-verification). Against the earlier cache, all ten real patches recovered faster. Median per-pair time fell 17.7% and peak memory fell 16.1%. Full v6 remained faster. A 96 MiB permutation regressed 12.4% against the cache. Keep v7 in the lab. |
+| 4 | Adaptive splitting | [One boundary at a time](benchmarks/v6-split/README.md#individual-boundary-follow-up) saved 0.12% across seven public inputs and slowed creation. [Repeating on the twelve packages](benchmarks/v6-split/README.md#package-boundaries) saved just 518 bytes. Keep the standard writer unchanged. |
+| 5 | Monitor changes | One display is active. The physical multi-monitor check remains open. |
+| 6 | Updates | The live service and 0.6.0 package verification checks passed. 0.6.0 is still the latest signed release. Test the live upgrade when a newer stable installer exists. |
+| 7 | Validation | 188 workspace tests, 28 lab tests and ten harness checks passed locally, along with compatibility, formatting and Clippy. Three optional engine tests passed, including solid 7z and password interoperability. The [Windows and Ubuntu exchange](benchmarks/compact-070/README.md#cross-platform-recovery) passed in both directions. [Windows, Linux and Zarr passed](https://github.com/La2o/QuarkFold/actions/runs/49578492946). [Intel macOS passed the workspace tests](https://github.com/La2o/QuarkFold/actions/runs/49579218061). The Apple silicon cross-build and native runner retry are pending. |
+
+This pass added **4,388 verified timed trials**. The [main tables](benchmarks/compact-070/RESULTS.md) cover 2,874, including 684 across [two](https://github.com/La2o/QuarkFold/actions/runs/49575068888/job/152650752093) [hosted Windows jobs](https://github.com/La2o/QuarkFold/actions/runs/49578492946/job/152663053656). The development scheduler added 360, the split studies 452 and the three v7 comparisons 702. Warmups and the initial pass below are excluded.
+
+### Initial checks
+
 | Priority | Work | Progress |
 | --- | --- | --- |
 | 1 | Small extraction | [Six rounds locally and three on hosted Windows](benchmarks/restore-070/RESULTS.md). The candidate beat solid 7z on the office sample on both machines. 7z won on full Silesia at all budgets on the hosted runner. |
@@ -77,9 +93,11 @@ Keep prototypes isolated from the archive writer and from private research. Chec
 
 - [ ] Test the first live in-app upgrade from 0.6.0 when a newer signed version is published.
 - [x] Recheck Small memory use and restore speed at three budgets on a [second Windows machine](benchmarks/restore-070/RESULTS.md#small-restores-on-hosted-windows).
-- [ ] Check memory gains on more compact PPMd collections and repeat the immediate post-create timing on another computer. Physical monitor testing is still open above.
+- [x] [Compare immediate and existing restores](benchmarks/compact-070/README.md) on twelve compact collections across two PCs. All archive hashes matched. The local memory gains depended on the host.
+- [ ] Reduce Small extraction time on single-stream package inputs. Check archive size against the current Small writer, compare with solid 7z and include selected files.
 - [x] Reduce extra restore time and base scratch writes with a bounded v7 cache. [Results](QFOLD-V7.md#recovering-two-versions-with-a-bounded-cache).
-- [ ] Investigate the remaining gap against full v6, especially repeated reads and memory cost for large bases.
+- [x] [Measure the cost of rereading large bases](QFOLD-V7.md#scheduled-recovery-from-a-single-base-pass). Eligible patches avoid a separate raw base file and still verify both digests.
+- [ ] Reduce the cost of scattered output and the final sequential read in v7. Retest the 96 MiB permutation alongside the ten real patches and standalone v6.
 
 ## 0.5.0 history
 

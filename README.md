@@ -63,7 +63,11 @@ Every package includes the [CLI](#command-line). No external archiver is require
 
 ## 0.7.0 development
 
-The downloads above are for 0.6.0. The [development roadmap](ROADMAP.md#070-development) tracks the next build. See the [new extraction comparisons](benchmarks/restore-070/README.md), [size-guarded split trial](benchmarks/v6-split/README.md) and [two-version recovery study](QFOLD-V7.md#recovering-two-versions-with-a-bounded-cache). New archives still use v6 Balanced by default. The v7 tools run separately from the app.
+The latest release is **0.6.0**. The [0.7.0 development branch](ROADMAP.md#070-development) keeps v6 Balanced as the default. Its Small reader can use fewer compression models at once. [Local and hosted Windows results](benchmarks/compact-070/README.md) show where that saves memory and where it costs time.
+
+On [12 additional packages](benchmarks/compact-070/README.md#twelve-additional-package-inputs), **Small** made smaller archives than solid 7z level 9 on 11, while **7-Zip** extracted 11 faster. **Balanced** restored all 12 faster than 7-Zip and used 33% more total archive space. [See every result](benchmarks/compact-070/RESULTS.md#locked-dependency-archives).
+
+[Adaptive splitting](benchmarks/v6-split/README.md#individual-boundary-follow-up) and [v7 recovery](QFOLD-V7.md#overlapping-base-verification) remain separate from the app.
 
 ## New in 0.6.0
 
