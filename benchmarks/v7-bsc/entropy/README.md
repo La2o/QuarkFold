@@ -21,3 +21,31 @@ The build requires fresh `source` and `native` subdirectories under `artifacts/c
 The [cross-check](check.py) links each static library into a temporary DLL, then tests generated data with 1 to 256 distinct symbols, long runs and repeated byte sequences. It exercises static, adaptive and fast QLFC with LZP disabled and requested. All 84 cases produced identical compressed bytes in both builds. Both readers restored every original byte in all 168 checks.
 
 The patch modifies code by Ilya Grebnov distributed under the Apache License 2.0. See [upstream license and notices](../BUILD.md#third-party-notices). Retain the accompanying license and attribution files with any distributed library.
+
+## Direct probability selection
+
+The optional [second patch](select.patch) selects one of the two next probabilities directly from the decoded bit mask for both rank and run mantissas. The zero and all-ones masks give the same results as the original difference-and-mask expression. The decoder still requires trusted local inputs.
+
+Use the same developer prompt and pinned sources as above. The ordinary tuned library stays in place.
+
+```powershell
+python -B benchmarks/v7-bsc/entropy/build.py --select
+python -B benchmarks/v7-bsc/entropy/check.py --select
+$native = (Resolve-Path artifacts/qlfc-next/native).Path
+cargo rustc --release --locked -p quarkfold-engine --features v7-lab --example v7_research -- --cfg qfold_bsc -L "native=$native"
+```
+
+The Windows library had SHA-256 `ce47dc6535ac5db01f4269f0ac19b52681f001a715ab1c6efcaef8492414ba95`. The second build matched all 84 archive byte comparisons and passed all 168 restore comparisons against the unmodified library. Rebuild for your CPU.
+
+## Combined inverse-sort build
+
+The `--marks` option includes direct probability selection and [reduces the maximum number of inverse BWT chain marks](marks.patch) from 4,096 to 512 in the pinned libsais code. This changes the reader's working table. The archive layout and encoder settings stay the same. See the [libsais attribution and license](../BUILD.md#third-party-notices).
+
+```powershell
+python -B benchmarks/v7-bsc/entropy/build.py --marks
+python -B benchmarks/v7-bsc/entropy/check.py --marks
+$native = (Resolve-Path artifacts/qlfc-marks/native).Path
+cargo rustc --release --locked -p quarkfold-engine --features v7-lab --example v7_research -- --cfg qfold_bsc -L "native=$native"
+```
+
+The combined Windows library had SHA-256 `d3f87f61342bf4560fcffaba3e1ae102f21aaf00d4283d78e2af05f78766e589`. It passed the same 84 archive and 168 restoration comparisons. These tests cover generated inputs only.

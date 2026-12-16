@@ -1,0 +1,8 @@
+--- a/libbsc/coder/qlfc/qlfc.cpp
++++ b/libbsc/coder/qlfc/qlfc.cpp
+@@ -2337 +2337 @@
+-                    probability = probability0 + ((probability1 - probability0) & (int)m); rank += rank - m;
++                    probability = m ? probability1 : probability0; rank += rank - m;
+@@ -2428 +2428 @@
+-                        probability = probability0 + ((probability1 - probability0) & (int)m); runSize += runSize - m;
++                        probability = m ? probability1 : probability0; runSize += runSize - m;

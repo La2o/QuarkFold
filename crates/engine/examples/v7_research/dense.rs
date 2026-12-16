@@ -85,16 +85,14 @@ fn header(input: &mut Reader) -> Result<u64> {
     Ok(left)
 }
 
-fn frame(input: &mut Reader, n: usize, max_tag: u8) -> Result<(u8, Vec<u8>, u32)> {
+fn frame_header(input: &mut Reader, n: usize, max_tag: u8) -> Result<(u8, usize, u32)> {
     let [kind] = input.field()?;
     let raw = input.number()?;
     let packed = input.number()?;
     let crc = u32::from_le_bytes(input.field()?);
     ensure!(raw == n && (1..=n).contains(&packed), "Invalid frame");
     ensure!(kind <= max_tag, "Unknown frame type");
-    let mut data = vec![0; packed];
-    input.get(&mut data)?;
-    Ok((kind, data, crc))
+    Ok((kind, packed, crc))
 }
 
 fn emit(output: &mut Candidate, raw: &[u8], kind: u8, data: &[u8]) -> Result<()> {
@@ -119,7 +117,9 @@ pub(super) fn pack(src: &Path, dir: &Path, op: &str) -> Result<NamedTempFile> {
         let mut hash = Sha256::new();
         while left > 0 {
             let n = left.min(FRAME as u64) as usize;
-            let (kind, data, crc) = frame(&mut input, n, 15)?;
+            let (kind, packed, crc) = frame_header(&mut input, n, 15)?;
+            let mut data = vec![0; packed];
+            input.get(&mut data)?;
             let raw = v7_lab::decode(kind, data.clone(), n, crc)?;
             hash.update(&raw);
             let (kind, data) = optimize(&raw, kind, data)?;
@@ -297,10 +297,12 @@ fn records(
     let mut native = bsc::Workspace::default();
     while left > 0 {
         let n = left.min(FRAME as u64) as usize;
-        let (kind, data, crc) = frame(&mut input, n, max_tag)?;
+        let (kind, packed, crc) = frame_header(&mut input, n, max_tag)?;
         #[cfg(qfold_bsc)]
         if parallel.is_none() && matches!(kind, BSC | WRAPPED) {
             serial = v7_lab::Decoder::default();
+            let mut data = native.input(packed);
+            input.get(&mut data)?;
             let trusted = env::var("QFOLD_BSC_TRUST").unwrap_or_default();
             let raw = bsc::decode_cached(&mut native, kind, data, n, crc, &trusted)?;
             write(&raw)?;
@@ -310,6 +312,8 @@ fn records(
         } else {
             native = bsc::Workspace::default();
         }
+        let mut data = vec![0; packed];
+        input.get(&mut data)?;
         if let Some((scope, workers)) = parallel {
             let cost = frame_cost(kind, n);
             let mut ready = None;

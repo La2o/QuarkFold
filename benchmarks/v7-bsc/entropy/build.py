@@ -1,5 +1,6 @@
 """Build the optional QLFC overlay in an isolated local Windows x64 lab directory."""
 from pathlib import Path
+import argparse
 import hashlib
 import shutil
 import subprocess
@@ -15,8 +16,15 @@ def run(*args):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--select", action="store_true", help="also select mantissa probabilities directly")
+    parser.add_argument("--marks", action="store_true", help="also reduce inverse BWT chain marks")
+    args = parser.parse_args()
+    select = args.select or args.marks
     upstream = ROOT / "artifacts/v7text/libbsc"
-    work = ROOT / "artifacts/compact-entropy"
+    work = ROOT / ("artifacts/qlfc-next" if select else "artifacts/compact-entropy")
+    if args.marks:
+        work = ROOT / "artifacts/qlfc-marks"
     out = work / "native"
     src = work / "source"
     build = work / "build"
@@ -31,6 +39,12 @@ def main():
         tar.extractall(src, filter="data")
     run("git", "apply", "--no-index", "--unidiff-zero",
         "--directory=" + src.relative_to(ROOT).as_posix(), HERE / "qlfc.patch")
+    if select:
+        run("git", "apply", "--no-index", "--unidiff-zero",
+            "--directory=" + src.relative_to(ROOT).as_posix(), HERE / "select.patch")
+    if args.marks:
+        run("git", "apply", "--no-index", "--unidiff-zero",
+            "--directory=" + src.relative_to(ROOT).as_posix(), HERE / "marks.patch")
     with (src / "CMakeLists.txt").open("a", encoding="utf8") as f:
         f.write('\n# QuarkFold local Ryzen benchmark only\n'
                 'set_property(SOURCE libbsc/coder/qlfc/qlfc.cpp APPEND PROPERTY COMPILE_OPTIONS "/favor:AMD64")\n')
