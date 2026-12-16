@@ -44,4 +44,4 @@ rustix = { version = "1", features = ["fs"] }
 ppmd-rust = "1.6"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(qfold_bsc)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(qfold_bsc)', 'cfg(qfold_qlfc)'] }

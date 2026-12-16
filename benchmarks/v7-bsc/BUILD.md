@@ -28,6 +28,8 @@ The script compiles the pinned CPU source list with C99, C++17 and `-O3 -fPIC -m
 
 ## Third-party notices
 
+The [bounded Rust decoder](../../crates/engine/examples/v7_research/qlfc.rs) and the [native range decoder patch](replacement/range.patch) adapt the pinned libbsc fast QLFC implementation. The [license](licenses/libbsc-LICENSE.txt) and [acknowledgments](licenses/libbsc-AUTHORS.txt) accompany these changes.
+
 - libbsc © 2009–2026 Ilya Grebnov, [Apache License 2.0](https://github.com/IlyaGrebnov/libbsc/blob/6542faafd0c235975e77e219c77f8227f770fe91/LICENSE). See the [upstream authors and acknowledgments](https://github.com/IlyaGrebnov/libbsc/blob/6542faafd0c235975e77e219c77f8227f770fe91/AUTHORS).
 - Bundled libsais © 2021–2026 Ilya Grebnov, [Apache License 2.0 with LLVM exceptions](https://github.com/IlyaGrebnov/libbsc/blob/6542faafd0c235975e77e219c77f8227f770fe91/libbsc/bwt/libsais/LICENSE).
 

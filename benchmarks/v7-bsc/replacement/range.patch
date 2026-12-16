@@ -1,0 +1,146 @@
+--- a/libbsc/coder/qlfc/qlfc.cpp
++++ b/libbsc/coder/qlfc/qlfc.cpp
+@@ -2230,0 +2231,52 @@
++// QuarkFold QLFC-3 replacement. Keep range, code and input pointer independent.
++struct FastRange {
++    const unsigned char *ptr;
++    unsigned code, range;
++
++    INLINE void init(const unsigned char *input) {
++        ptr = input + 6;
++        range = ~0u;
++        code = ((unsigned)bsc_unaligned_load<unsigned short>(input + 2) << 16)
++             | bsc_unaligned_load<unsigned short>(input + 4);
++    }
++    INLINE void refill() {
++        if (range < 65536) {
++            range <<= 16;
++            code = (code << 16) | bsc_unaligned_load<unsigned short>(ptr);
++            ptr += 2;
++        }
++    }
++    template<int P = 12> INLINE unsigned DecodeBit(unsigned probability = 2048) {
++        refill();
++        unsigned split = (range >> P) * probability;
++        unsigned bit = code >= split;
++        range = bit ? range - split : split;
++        code = bit ? code - split : code;
++        return bit;
++    }
++    INLINE unsigned DecodeWord() {
++        unsigned n = 0;
++        for (int i = 0; i < 32; ++i) n = 2 * n + DecodeBit();
++        return n;
++    }
++    template<int P> INLINE unsigned DecodeBitMask(unsigned probability) {
++        return 0u - DecodeBit<P>(probability);
++    }
++    template<int P, int Rate, int Zero, int One>
++    INLINE bool exponent(short &history) {
++        const int p = history;
++        refill();
++        unsigned split = (range >> P) * p;
++        bool raised = code >= split;
++        if (raised) {
++            range -= split;
++            code -= split;
++            history = static_cast<short>(p - ((p - One) >> Rate));
++            return true;
++        }
++        range = split;
++        history = static_cast<short>(p - ((p - Zero) >> Rate));
++        return false;
++    }
++};
++
+@@ -2238,2 +2290,2 @@
+-    RangeCoder coder;
+-    coder.InitDecoder(input);
++    FastRange coder;
++    coder.init(input);
+@@ -2305,6 +2357,2 @@
+-            int p = predictor[0];
+-            if (coder.PeakBit<13>(p))
+-            {
+-                ProbabilityCounter::UpdateBit<4>(predictor[0], 83);
+-                coder.DecodeBit1<13>(p);
+-
++            if (coder.exponent<13, 4, 8016, 83>(predictor[0]))
++            {
+@@ -2312,16 +2360,2 @@
+-                while (bitRankSize < 7)
+-                {
+-                    p = predictor[bitRankSize];
+-                    if (coder.PeakBit<13>(p))
+-                    {
+-                        ProbabilityCounter::UpdateBit<4>(predictor[bitRankSize], 122);
+-                        bitRankSize++;
+-                        coder.DecodeBit1<13>(p);
+-                    }
+-                    else
+-                    {
+-                        ProbabilityCounter::UpdateBit<4>(predictor[bitRankSize], 8114);
+-                        coder.DecodeBit0<13>(p);
+-                        break;
+-                    }
+-                }
++                while (bitRankSize < 7 && coder.exponent<13, 4, 8114, 122>(predictor[bitRankSize]))
++                    ++bitRankSize;
+@@ -2336,2 +2370,2 @@
+-                    ProbabilityCounter::UpdateBitMask<7>(m, predictor[rank], probability, 7999, 235);
+-                    probability = m ? probability1 : probability0; rank += rank - m;
++                    predictor[rank] = probability - ((probability - (m ? 235 : 7999)) >> 7);
++                    probability = m ? probability1 : probability0; rank = (rank << 1) | (m & 1);
+@@ -2341,2 +2375,2 @@
+-                    ProbabilityCounter::UpdateBitMask<7>(m, predictor[rank], probability, 7999, 235);
+-                    rank += rank - m;
++                    predictor[rank] = probability - ((probability - (m ? 235 : 7999)) >> 7);
++                    rank = (rank << 1) | (m & 1);
+@@ -2387 +2420,0 @@
+-                ProbabilityCounter::UpdateBit<4>(predictor[0], 8016); coder.DecodeBit0<13>(p);
+@@ -2394,6 +2427,2 @@
+-            int p = predictor[0];
+-            if (coder.PeakBit<11>(p))
+-            {
+-                ProbabilityCounter::UpdateBit<5>(predictor[0], 42);
+-                coder.DecodeBit1<11>(p);
+-
++            if (coder.exponent<11, 5, 2025, 42>(predictor[0]))
++            {
+@@ -2401,16 +2430,2 @@
+-                while (true)
+-                {
+-                    p = predictor[bitRunSize];
+-                    if (coder.PeakBit<11>(p))
+-                    {
+-                        ProbabilityCounter::UpdateBit<4>(predictor[bitRunSize], 142);
+-                        bitRunSize++;
+-                        coder.DecodeBit1<11>(p);
+-                    }
+-                    else
+-                    {
+-                        ProbabilityCounter::UpdateBit<4>(predictor[bitRunSize], 1962);
+-                        coder.DecodeBit0<11>(p);
+-                        break;
+-                    }
+-                }
++                while (coder.exponent<11, 4, 1962, 142>(predictor[bitRunSize]))
++                    ++bitRunSize;
+@@ -2427,2 +2442,2 @@
+-                        ProbabilityCounter::UpdateBitMask<6>(m, predictor[runSize], probability, 1951, 147);
+-                        probability = m ? probability1 : probability0; runSize += runSize - m;
++                        predictor[runSize] = probability - ((probability - (m ? 147 : 1951)) >> 6);
++                        probability = m ? probability1 : probability0; runSize = (runSize << 1) | (m & 1);
+@@ -2432,2 +2447,2 @@
+-                        ProbabilityCounter::UpdateBitMask<6>(m, predictor[runSize], probability, 1951, 147);
+-                        runSize += runSize - m;
++                        predictor[runSize] = probability - ((probability - (m ? 147 : 1951)) >> 6);
++                        runSize = (runSize << 1) | (m & 1);
+@@ -2475,2 +2490,2 @@
+-                        ProbabilityCounter::UpdateBitMask<5>(m, predictor[context], probability, 1987, 46);
+-                        runSize += runSize - m;
++                        predictor[context] = probability - ((probability - (m ? 46 : 1987)) >> 5);
++                        runSize = (runSize << 1) | (m & 1);
+@@ -2484 +2499 @@
+-                *output++ = currentChar; ProbabilityCounter::UpdateBit<5>(predictor[0], 2025); coder.DecodeBit0<11>(p);
++                *output++ = currentChar;

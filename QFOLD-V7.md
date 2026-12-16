@@ -12,6 +12,8 @@ The serial v7 Small reader streams tag 10 to a private file in chunks of up to 1
 
 ## Compact and parallel extraction
 
+The [QLFC comparison](benchmarks/v7-qlfc/README.md) replaces fast entropy decoding in two optional builds. One uses a dedicated native range decoder on Windows. The other enables a bounded Rust implementation with `--cfg qfold_qlfc` alongside `--cfg qfold_bsc`. It uses serial partition decoding unless already running in the parallel restore pool. Both builds still need trusted local fingerprints and native code. The writer and archive revision are unchanged.
+
 The [Webster and OSDB follow-up](benchmarks/v7-compact-repeat/README.md) reuses the inverse-sort table's allocation for incoming compressed bytes between serial block sorts. The reader handles soft line breaks in longer spans, with SSE2 scanning on x86-64. A separate Windows build changes how the entropy decoder selects probabilities and reduces the number of marks used during inverse sorting. All variants read unchanged revision 8 archives.
 
 The [serial extraction comparison](benchmarks/v7-compact-serial/README.md) uses fixed revision 8 archives. Adjacent block-sorted frames can share the output buffer and a temporary table of up to 4,194,305 rows. After inverse sorting, the reader can use the same storage for the input to LZP expansion. Changing codecs or finishing the file releases this workspace. Independent local fingerprints remain mandatory for native decoding. The [Windows entropy experiment](benchmarks/v7-bsc/entropy/README.md) is an optional build.
