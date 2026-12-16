@@ -2,6 +2,7 @@
 //! None of the additional record types are accepted by the stable v6 reader.
 use super::{LARGE, RAW, ZSTD, branch, decoder, dense, invalid};
 use lzma_turbo::{FinishMode, LzmaDecoder, LzmaProps, Status};
+use ppmd_turbo::{Params, SevenZDecoder, SevenZStatus};
 use std::io;
 
 #[path = "v7_predict.rs"]
@@ -94,15 +95,17 @@ fn brotli_frame(mut raw: &[u8]) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-/// Keep a single LZMA workspace across consecutive independent records.
-/// Every frame resets the range coder, probability model and dictionary position.
+/// Keep one workspace between consecutive records of the same codec.
+/// Only the allocation survives. Frames never share model state.
 #[derive(Default)]
 pub struct Decoder {
     lzma: Option<LzmaDecoder>,
+    ppm: Option<SevenZDecoder>,
 }
 
 impl Decoder {
     fn start_lzma(&mut self, data: &[u8], len: usize) -> io::Result<&mut LzmaDecoder> {
+        self.ppm = None;
         if !(1..=FRAME).contains(&len) || data.is_empty() || data.len() >= len {
             return Err(invalid());
         }
@@ -117,6 +120,58 @@ impl Decoder {
             }
         };
         Ok(self.lzma.as_mut().unwrap())
+    }
+
+    /// Stream a plain PPMd record into private staging space. Never publish
+    /// partial output, even if only the final frame or archive checksum fails.
+    pub fn stream_ppmd(
+        &mut self,
+        mut data: &[u8],
+        len: usize,
+        crc: u32,
+        mut write: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.lzma = None;
+        let cached = self.ppm.take();
+        if !(1..=FRAME).contains(&len) || data.is_empty() || data.len() >= len {
+            return Err(invalid());
+        }
+        let params = Params::new(dense::ORDER, dense::MODEL).map_err(|_| invalid())?;
+        let size = Some(len as u64);
+        let mut coder = match cached {
+            Some(mut reader) => {
+                reader.reset(params, size).map_err(|_| invalid())?;
+                reader
+            }
+            None => SevenZDecoder::new(params, size).map_err(|_| invalid())?,
+        };
+        coder.set_finish_stream(true);
+        let mut chunk = vec![0; len.min(128 << 10)];
+        let mut left = len;
+        let mut checksum = crc32fast::Hasher::new();
+        while left > 0 {
+            let n = left.min(chunk.len());
+            let out = &mut chunk[..n];
+            // Each call has all remaining input, even when output is chunked.
+            let step = coder.decode(data, true, out).map_err(|_| invalid())?;
+            data = &data[step.consumed..];
+            left -= n;
+            let complete = if left == 0 {
+                step.status == SevenZStatus::ReachedSize && data.is_empty()
+            } else {
+                step.status == SevenZStatus::OutputFull
+            };
+            if step.produced != n || !complete {
+                return Err(invalid());
+            }
+            checksum.update(out);
+            write(out)?;
+        }
+        if checksum.finalize() != crc {
+            return Err(invalid());
+        }
+        self.ppm = Some(coder);
+        Ok(())
     }
 
     /// Stream a plain LZMA record into a private staging file. On any error
@@ -160,9 +215,24 @@ impl Decoder {
     }
 
     pub fn decode(&mut self, tag: u8, data: Vec<u8>, len: usize, crc: u32) -> io::Result<Vec<u8>> {
+        let mut ppm = self.ppm.take();
         if !(1..=FRAME).contains(&len) || data.is_empty() || data.len() > len {
             return Err(invalid());
         }
+        if tag == dense::PPMD {
+            self.lzma = None;
+            if data.len() >= len {
+                return Err(invalid());
+            }
+            let mut bytes = Vec::new();
+            dense::decode(tag, &data, len, &mut bytes, &mut ppm)?;
+            if crc32fast::hash(&bytes) != crc {
+                return Err(invalid());
+            }
+            self.ppm = ppm;
+            return Ok(bytes);
+        }
+        drop(ppm);
         if tag != dense::LZMA {
             self.lzma = None;
             return decode_other(tag, data, len, crc);
@@ -388,6 +458,57 @@ mod tests {
         assert!(decode(255, vec![0], 1, 0).is_err());
         Ok(())
     }
+    #[test]
+    fn ppmd_resets_between_frames_and_rejects_partial_or_extra_input() -> io::Result<()> {
+        use ppmd_rust::Ppmd7Encoder;
+        use std::io::Write;
+        let mut reader = Decoder::default();
+        for n in [131_071, 131_072, 131_073, 278_129] {
+            let raw: Vec<_> = (0..n).map(|i| ((i * 7 + n) % 251) as u8).collect();
+            let mut writer = Ppmd7Encoder::new(Vec::new(), dense::ORDER, dense::MODEL)
+                .map_err(io::Error::other)?;
+            writer.write_all(&raw)?;
+            let data = writer.finish(false)?;
+            let crc = crc32fast::hash(&raw);
+            let mut extra = data.clone();
+            extra.push(0);
+            for (src, len, check) in [
+                (&data[..], n, crc ^ 1),
+                (&extra[..], n, crc),
+                (&data[..data.len() - 1], n, crc),
+                (&data[..], n + 1, crc),
+                (&data[..], n - 1, crc),
+                (&data[..], data.len(), crc),
+            ] {
+                assert!(reader.stream_ppmd(src, len, check, |_| Ok(())).is_err());
+                assert!(reader.ppm.is_none());
+                assert!(
+                    reader
+                        .decode(dense::PPMD, src.to_vec(), len, check)
+                        .is_err()
+                );
+                assert!(reader.ppm.is_none());
+            }
+            let err = reader.stream_ppmd(&data, n, crc, |_| Err(io::Error::other("write failed")));
+            assert_eq!(err.unwrap_err().to_string(), "write failed");
+            assert!(reader.ppm.is_none());
+            for _ in 0..2 {
+                let mut restored = Vec::new();
+                reader.stream_ppmd(&data, n, crc, |bytes| {
+                    assert!(bytes.len() <= 128 << 10);
+                    restored.write_all(bytes)
+                })?;
+                assert_eq!(restored, raw);
+                assert!(reader.ppm.is_some());
+                assert_eq!(reader.decode(dense::PPMD, data.clone(), n, crc)?, raw);
+            }
+        }
+        let raw = vec![0; 16];
+        reader.decode(RAW, raw.clone(), raw.len(), crc32fast::hash(&raw))?;
+        assert!(reader.ppm.is_none());
+        Ok(())
+    }
+
     #[test]
     fn stream_lzma_stages_chunks_with_exact_length_and_final_crc() -> io::Result<()> {
         use lzma_rust2::{LzmaOptions, LzmaWriter};

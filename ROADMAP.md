@@ -49,6 +49,7 @@
 
 ### V7 readiness
 
+- [x] Stream plain PPMd into private staging in 128 KiB chunks and reuse the model allocation between independent frames in v7 Small. [Paired Windows benchmarks](benchmarks/v7-ppmd/README.md) on seven full Silesia files measured 4.2% less serial extraction time and 1.9% less on repeat. Peak memory fell about 12% both times. All 4,086 restores matched byte for byte on fixed archives and all 54 native tests passed. Keep profile-guided builds optional. Compact still needs separate work.
 - [x] Reject impossible archive lengths before decoding. Test hand-built records for revisions 1–8, including 104 corrupt cases with recomputed outer checksums and no published output. All 49 native lab tests passed on Windows.
 - [ ] Replace or independently validate the native entropy decoder for bounded, portable use with untrusted input. Retain local-only verification until then. Complete directory indexing, selective extraction and password protection with compatibility tests.
 - [x] [Repeat Compact on another CPU](benchmarks/decode-010/README.md#how-close-is-compact-to-fast). Interleave four inverse BWT walks on large partitions. Parallel extraction time fell 2.9% on Windows and 13.4% on hosted Ubuntu. The 12 Compact hashes matched on both hosts. Peak memory was flat on Windows and fell from 101.05 to 91.13 MiB on the Xeon. All 5,004 restores in the paired and wider comparisons passed.
