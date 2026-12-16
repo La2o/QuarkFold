@@ -936,7 +936,7 @@ impl App {
             }
         } else if let Some(winner) = self.winner.clone() {
             let response = dialog(ctx, "bench", c).show(ctx, |ui| {
-                ui.set_width(636.);
+                ui.set_width(716.);
                 dialog_title(ui, Icon::Bench, "Compare formats", c);
                 let original = self.results[0].summary.bytes;
                 let format = winner.smallest();
@@ -951,7 +951,7 @@ impl App {
                 ui.add_space(5.);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Sort by").color(c.muted));
-                    for (i, title) in ["Smallest", "Fastest create", "Fastest test"].iter().enumerate() {
+                    for (i, title) in ["Smallest", "Fastest create", "Fastest test", "Most saved/s"].iter().enumerate() {
                         ui.selectable_value(&mut self.result_sort, i, *title);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -961,10 +961,11 @@ impl App {
                     });
                 });
                 let mut ordered = self.results.clone();
-                ordered.sort_by_key(|m| match self.result_sort {
-                    1 => m.packing.as_nanos(),
-                    2 => m.testing.as_nanos(),
-                    _ => u128::from(m.summary.packed),
+                ordered.sort_by(|a, b| match self.result_sort {
+                    1 => a.packing.cmp(&b.packing),
+                    2 => a.testing.cmp(&b.testing),
+                    3 => b.saved_mib_per_sec().partial_cmp(&a.saved_mib_per_sec()).unwrap_or(std::cmp::Ordering::Equal),
+                    _ => a.summary.packed.cmp(&b.summary.packed),
                 });
                 ui.add_space(5.);
                 ScrollArea::both()

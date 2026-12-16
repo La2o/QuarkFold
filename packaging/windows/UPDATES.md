@@ -8,7 +8,7 @@ The desktop checks the latest stable release on GitHub without opening a dialog.
 2. Under the existing signing profile, run the following in PowerShell 7 with the release version and final path.
 
    ```powershell
-   ./packaging/windows/sign-update.ps1 -Installer ./QuarkFold-Windows-x64-Setup.exe -Version 0.7.0
+   ./packaging/windows/sign-update.ps1 -Installer ./QuarkFold-Windows-x64-Setup.exe -Version 0.8.0
    $env:QF_TEST_INSTALLER = (Resolve-Path ./QuarkFold-Windows-x64-Setup.exe).Path
    cargo test --locked --release -p quarkfold-desktop verify_local_release -- --ignored
    ```

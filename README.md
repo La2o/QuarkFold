@@ -1,12 +1,13 @@
 <h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
-    <img src="assets/banner-light.svg" width="100%" alt="QuarkFold">
-  </picture>
+  <a href="benchmarks/efficiency/RESULTS.md"><img src="benchmarks/efficiency/efficiency.svg" width="100%" alt="QuarkFold · Space saved per second across Canterbury, Calgary, Large Corpus and Silesia. Open the full benchmark tables."></a>
 </h1>
 
 <p align="center">
-  <strong>A desktop archiver and CLI for Windows, macOS and Linux, built in Rust.</strong><br>
+  <a href="benchmarks/efficiency/RESULTS.md"><strong>All 15 results</strong></a> · <a href="benchmarks/efficiency/README.md">How we measured</a> · <a href="benchmarks/efficiency/trials.csv">Raw data</a>
+</p>
+
+<p align="center">
+  <strong>A Rust archiver for Windows, macOS and Linux, now in preview on Android.</strong><br>
   QuarkFold and the <a href="QFOLD.md"><code>.qfold</code> format</a> were created by <strong><a href="https://github.com/La2o">La2o</a></strong>.
   <a href="AUTHORS.md">Credits</a> · <a href="CITATION.cff">Cite this project</a>
 </p>
@@ -37,10 +38,12 @@
 | Windows · x64 | [Portable ZIP](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64.zip) | ![Windows · x64 portable downloads](https://img.shields.io/github/downloads/La2o/QuarkFold/QuarkFold-Windows-x64.zip?style=flat&labelColor=172744&color=246add&label=downloads&displayAssetName=false) | Unzip and run `quarkfold-desktop.exe`. |
 | macOS · Apple silicon | [macOS arm64](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-macOS-arm64.tar.gz) | ![macOS · Apple silicon downloads](https://img.shields.io/github/downloads/La2o/QuarkFold/QuarkFold-macOS-arm64.tar.gz?style=flat&labelColor=172744&color=246add&label=downloads&displayAssetName=false) | Unpack and run `./quarkfold-desktop`. |
 | Linux · x64 | [Linux x64](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Linux-x64.tar.gz) | ![Linux · x64 downloads](https://img.shields.io/github/downloads/La2o/QuarkFold/QuarkFold-Linux-x64.tar.gz?style=flat&labelColor=172744&color=246add&label=downloads&displayAssetName=false) | Unpack and run `./quarkfold-desktop`. |
+| Linux · x64 | [**AppImage**](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-x86_64.AppImage) | ![AppImage downloads](https://img.shields.io/github/downloads/La2o/QuarkFold/QuarkFold-x86_64.AppImage?style=flat&labelColor=172744&color=246add&label=downloads&displayAssetName=false) | [Make executable and run](packaging/linux/README.md). Ubuntu 24.04 baseline. |
+| Android · preview | [**APK**](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Android-preview.apk) | ![APK downloads](https://img.shields.io/github/downloads/La2o/QuarkFold/QuarkFold-Android-preview.apk?style=flat&labelColor=172744&color=246add&label=downloads&displayAssetName=false) | [Android 8+](android/README.md), ARM64 and x86-64. Separate preview build. |
 
 <sub>GitHub counts downloads of each file across releases. The totals above also include checksums, signatures and other assets. Repeat downloads count.</sub>
 
-Every package includes the desktop app and the [CLI](#command-line). No external archiver is required. Windows in-app updates use a QuarkFold signature. The installer has no Authenticode signature. Use trusted archives and keep your original files.
+Every desktop package includes the desktop app and the [CLI](#command-line). No external archiver is required. Windows in-app updates use a QuarkFold signature. The installer has no Authenticode signature. Use trusted archives and keep your original files.
 
 [Download page](https://quarkfold.la2o.chatgpt.site/?via=github#downloads) · [SHA-256 checksums](https://github.com/La2o/QuarkFold/releases/latest/download/SHA256SUMS.txt) · [Third-party notices](https://github.com/La2o/QuarkFold/releases/latest/download/THIRD-PARTY-NOTICES.txt) · [All releases](https://github.com/La2o/QuarkFold/releases)
 
@@ -82,7 +85,14 @@ quarkfold extract photos.qfold restored
 **Explore** &nbsp; [13 writable formats](#formats) · [Zarr plugin](zarr/README.md) · [Format proof](QFOLD-PROOF.md) · [Roadmap](ROADMAP.md) · [License](#licensing) · [Build from source](#development)
 
 > [!IMPORTANT]
-> **QuarkFold 0.7.0** defaults to **QFold v6 Balanced** for new `.qfold` files and comparisons. QuarkFold 0.4.0 writes v5 and cannot open v6. To share with older readers, choose **v5** in Add or use `quarkfold create shared.qfold projects --v5`. Existing archives stay unchanged.
+> **QuarkFold 0.8.0** defaults to **QFold v6 Balanced** for new `.qfold` files and comparisons. QuarkFold 0.4.0 writes v5 and cannot open v6. To share with older readers, choose **v5** in Add or use `quarkfold create shared.qfold projects --v5`. Existing archives stay unchanged.
+
+## What’s new in 0.8.0
+
+- **Space saved per second.** Sort the desktop benchmark by **Most saved/s**, copy the figures into a spreadsheet, or run `quarkfold bench`. Reducing 100 MiB to 40 MiB in two seconds saves 30 MiB/s. A negative value means the archive grew.
+- **Android preview.** [Choose files through the system picker](android/README.md), create QFold v6, ZIP or 7z archives and browse, test or extract them. Allow room for temporary copies.
+- **Linux AppImage.** [Run the desktop app or add `--cli`](packaging/linux/README.md) from one file. The Linux tarball is still available.
+- **Compatibility.** The archive format is unchanged. See the [roadmap](ROADMAP.md#080-release) for remaining work.
 
 ## What’s new in 0.7.0
 
@@ -212,7 +222,7 @@ The parts are contiguous slices of an existing file. Encrypted archives stay enc
 
 Setup adds a Start menu shortcut and optional File Explorer actions. Your default apps stay unchanged. Right-click one or more files and folders and choose **QuarkFold → Create archive**. For **Extract archive**, select one supported archive. On Windows 11, use **Show more options** or Shift + right-click. For selections too long for a Windows command line, select the items inside QuarkFold and use **Add**.
 
-After installing 0.7.0, right-click an archive and choose **Open with → Choose another app → QuarkFold** to browse it. Choose **Always** if you want double-click to use QuarkFold for that extension. Windows matches the final suffix, so `.tar.gz` shares its menu with `.gz`. Standalone compressed streams are unsupported.
+After installing 0.8.0, right-click an archive and choose **Open with → Choose another app → QuarkFold** to browse it. Choose **Always** if you want double-click to use QuarkFold for that extension. Windows matches the final suffix, so `.tar.gz` shares its menu with `.gz`. Standalone compressed streams are unsupported.
 
 **Optional Windows 11 x64 preview** · The [Explorer MSIX](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Explorer-x64.msix) adds the same actions to the modern menu, sometimes under **App extensions**. It includes its own desktop executable and must be updated or removed separately. This unsigned package is for testing. Verify the download against the release checksums and only install it if you trust the source. From an administrator PowerShell window in the download directory, run `Add-AppxPackage -Path .\QuarkFold-Explorer-x64.msix -AllowUnsigned`. To remove the preview, run `Get-AppxPackage -Name La2o.QuarkFold.ExplorerPreview | Remove-AppxPackage`.
 
@@ -286,7 +296,7 @@ quarkfold extract private.7z restored-private --password
 
 ## Formats
 
-QuarkFold 0.7.0 writes 13 formats. CAB files, software packages and comic archives can be opened, tested and extracted.
+QuarkFold 0.8.0 writes 13 formats. CAB files, software packages and comic archives can be opened, tested and extracted.
 
 | Extension | Method | Operations |
 |---|---|---|
@@ -324,7 +334,7 @@ On one [8 MiB Sentinel-2B crop](zarr/SENTINEL.md) used in development, QFold Fas
 
 [Why QFold v5 can recover the original bytes](QFOLD-PROOF.md) explains the matching assumption, proves the block transforms are reversible and derives the exact archive size formula.
 
-QuarkFold 0.7.0 defaults to [QFold v6 Balanced](QFOLD-V6.md). Keep a separate backup of important files. Choose **Add → .qfold** to use QFold. It compresses independent blocks in parallel. It can predict numbers in logs and CSV files, separate correlated binary fields before Zstandard compression or store bytes unchanged. Each block keeps the smallest representation tried.
+QuarkFold 0.8.0 defaults to [QFold v6 Balanced](QFOLD-V6.md). Keep a separate backup of important files. Choose **Add → .qfold** to use QFold. It compresses independent blocks in parallel. It can predict numbers in logs and CSV files, separate correlated binary fields before Zstandard compression or store bytes unchanged. Each block keeps the smallest representation tried.
 
 | Archive version | When QuarkFold uses it | Reader |
 |---|---|---|
@@ -398,6 +408,8 @@ quarkfold extract revisions.qfold restored-revisions
 ```
 
 ## Archive benchmarks
+
+[Space saved per second](benchmarks/efficiency/RESULTS.md) compares 13 QuarkFold writers, 7-Zip and RAR on four public datasets. On this Windows PC, QFold v6 Balanced led the combined rate at **995.25 MiB saved/s**, followed by TAR + Zstd at **821.93**. The built-in 7z writer made the smallest combined archives, 53,144,285 bytes versus QFold’s 67,525,979. These runs used the 0.7.0 CLI. The two synthetic controls are reported separately. See the [test method](benchmarks/efficiency/README.md) for the formula and timing ranges.
 
 [Browse results by workload](benchmarks/README.md) · [Reproduce the comparisons](BENCHMARKS.md#reproduce)
 

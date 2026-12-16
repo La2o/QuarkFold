@@ -1,6 +1,24 @@
 # QuarkFold roadmap
 
-**QuarkFold 0.7.0** keeps indexed v6 Balanced as the default in the desktop app and CLI. Select v5 to share with 0.4.0 users. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+**QuarkFold 0.8.0** keeps indexed v6 Balanced as the default in the desktop app and CLI. Select v5 to share with 0.4.0 users. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+
+## 0.8.0 release
+
+- [x] Add a signed space savings rate to the desktop comparison, spreadsheet export and CLI. Give the highest positive rate a green check. Keep archive size and elapsed times visible.
+- [x] Compare all 13 built-in writers with 7-Zip and RAR on four public corpora. [Report and raw measurements](benchmarks/efficiency/README.md) separate synthetic snapshots and noise.
+- [x] Package the Linux CLI and desktop app as a single [x86-64 AppImage](packaging/linux/README.md). Check the glibc requirement and exercise both mounted and extracted launch paths on Ubuntu 24.04.
+- [x] Provide an [Android preview](android/README.md) for arm64 and x86-64. Create, list, test and extract archives using the system document picker. Check a QFold round trip on an Android 15 x86-64 emulator and exchange files with desktop builds.
+- [ ] Test on a physical arm64 phone and a second Linux distribution. Check large archives and storage limits on both.
+- [ ] Verify cancellation, low storage and recovery from Android process interruption before promoting the preview.
+
+### Decoder profile
+
+[Eight samples](benchmarks/ppmd-080/README.md) covered XML and seven source archives. All 168 decodes matched. More than 99% of current model time went into decoding and final validation. Reusing a 16 MiB model helped in a steady-state test but holds that memory between jobs. The production decoder is unchanged. The second-machine comparison stays open.
+
+### More workloads to try
+
+- [ ] Compare the same [SQLite C source](https://www.sqlite.org/download.html) before and after ZIP compression. Record the source version and SHA-256.
+- [ ] Include one fixed month of [NYC taxi data in Parquet](https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page) and a many-small-files directory. Publish the manifest, size, space saved per second, full extraction time and peak memory. Report these separately from the established four-corpus result.
 
 ## 0.7.0 release
 

@@ -80,6 +80,7 @@ Section "QuarkFold desktop and command line" Program
   ; retain its handle until logout, so retry on uninstall as well.
   Delete "$INSTDIR\QuarkFoldExplorer-0.5.0.dll"
   Delete "$INSTDIR\QuarkFoldExplorer-0.6.0.dll"
+  Delete "$INSTDIR\QuarkFoldExplorer-0.7.0.dll"
   File "..\..\target\release\${APP}"
   File "..\..\target\release\quarkfold.exe"
   File "..\..\LICENSE.md"
@@ -205,6 +206,7 @@ Section "Uninstall"
   !insertmacro UnregisterArchiveViewer
   Delete "$INSTDIR\QuarkFoldExplorer-0.5.0.dll"
   Delete "$INSTDIR\QuarkFoldExplorer-0.6.0.dll"
+  Delete "$INSTDIR\QuarkFoldExplorer-0.7.0.dll"
   !insertmacro RemoveMenu
   Delete "$SMPROGRAMS\QuarkFold.lnk"
   Delete "$INSTDIR\Uninstall.exe"
