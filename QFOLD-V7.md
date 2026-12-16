@@ -12,6 +12,8 @@ The serial v7 Small reader streams tag 10 to a private file in chunks of up to 1
 
 ## Compact and parallel extraction
 
+The [paired-stream comparison](benchmarks/v7-interleave/README.md) measures interleaving two fast QLFC streams on one CPU thread. It includes a two-model sequential control. Both builds require an optional Windows patch and remain outside the release reader.
+
 The [QLFC comparison](benchmarks/v7-qlfc/README.md) replaces fast entropy decoding in two optional builds. One uses a dedicated native range decoder on Windows. The other enables a bounded Rust implementation with `--cfg qfold_qlfc` alongside `--cfg qfold_bsc`. It uses serial partition decoding unless already running in the parallel restore pool. Both builds still need trusted local fingerprints and native code. The writer and archive revision are unchanged.
 
 The [Webster and OSDB follow-up](benchmarks/v7-compact-repeat/README.md) reuses the inverse-sort table's allocation for incoming compressed bytes between serial block sorts. The reader handles soft line breaks in longer spans, with SSE2 scanning on x86-64. A separate Windows build changes how the entropy decoder selects probabilities and reduces the number of marks used during inverse sorting. All variants read unchanged revision 8 archives.

@@ -17,4 +17,8 @@ cargo rustc --release --locked -p quarkfold-engine --features v7-lab --example v
 
 Choose a fresh artifact directory for a repeat build. The script targets the local CPU, uses MSVC AMD64 tuning and disables OpenMP and CUDA. It runs [the same cross-check](../entropy/check.py) against the pinned reference. All 84 generated samples produced identical compressed bytes and all 168 restores matched the originals. These checks establish compatibility on the tested samples only.
 
+## Optional two-stream builds
+
+The [pair patch](pair.patch) shares the rank and run decoder between the single and paired paths. Use `--lanes paired` to alternate two streams on the calling thread, or `--lanes control` to initialize both and then decode each to completion. Both modes run additional generated tests with adjacent compressed and stored partitions. The default command still builds the original single-model decoder. See [measurements and reproduction steps](../../v7-interleave/README.md).
+
 The patch modifies libbsc by Ilya Grebnov under Apache 2.0. Retain the [third-party notices and licenses](../BUILD.md#third-party-notices) with any distributed library.
