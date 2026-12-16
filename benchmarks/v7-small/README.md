@@ -1,6 +1,6 @@
 # Can v7 restore faster at v6 Small's size?
 
-[Time, payload and memory tables](RESULTS.md) · [Creation](pack.csv) · [First sweep](read.csv) · [Repeat](repeat.csv) · [Patch recovery](../v7-ordered-next/RESULTS.md)
+[Full-file follow-up](SILESIA.md) · [Time, payload and memory tables](RESULTS.md) · [Creation](pack.csv) · [First sweep](read.csv) · [Repeat](repeat.csv) · [Patch recovery](../v7-ordered-next/RESULTS.md)
 
 **Seven of 23 frames switched to a faster codec within the Small size limit.** The v7 Small payloads used 17,492,433 bytes, 46,797 fewer than v6 Small. Mozilla switched to Zstandard. Six other inputs switched to Brotli, including XML, which took 10.6 ms to restore on repeat versus 63.4 ms with v6 Small. Twelve retained PPMd, the main remaining bottleneck. On repeat the sum of the per-file medians fell from 1.617 s to 1.542 s. Several unchanged streams were slower in the lab reader.
 

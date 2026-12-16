@@ -87,6 +87,8 @@ quarkfold extract photos.qfold restored
 > [!IMPORTANT]
 > **QuarkFold 0.9.0** · New QFold archives, edited copies and comparisons automatically use the latest stable format, **v6**. Earlier archives remain readable. Opening a file leaves it unchanged. Recipients need QuarkFold 0.5.0 or later for v6. Use ZIP for older software. The [v7 lab](QFOLD-V7.md) stays separate from the app.
 
+[V7 research on full Silesia files](benchmarks/v7-small/SILESIA.md) · The fast lab mode restored all 12 files faster than 7-Zip but used 40.7% more space than v6 Small. The size-limited mode was slightly smaller than v6 Small and led 7-Zip on restore time for four files. Both lab modes store only file contents.
+
 ## What’s new in 0.9.0
 
 - **One stable writer** for new QFold archives. [Old files and retired CLI flags](#indexed-qfold) explain the transition.
