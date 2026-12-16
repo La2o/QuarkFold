@@ -4,6 +4,13 @@ use super::*;
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
+#[cfg(qfold_qlfc)]
+#[path = "qlfc.rs"]
+mod qlfc;
+#[cfg(all(test, qfold_qlfc))]
+#[path = "qlfc_tests.rs"]
+mod qlfc_tests;
+
 const HEADER: usize = 28;
 const FEATURES: i32 = 1; // Fast mode, no internal parallelism.
 
@@ -34,6 +41,7 @@ unsafe extern "C" {
     fn bsc_coder_decompress(src: *const u8, dst: *mut u8, coder: i32, features: i32) -> i32;
     fn bsc_qlfc_static_decode_block(src: *const u8, dst: *mut u8) -> i32;
     fn bsc_qlfc_adaptive_decode_block(src: *const u8, dst: *mut u8) -> i32;
+    #[cfg(not(qfold_qlfc))]
     fn bsc_qlfc_fast_decode_block(src: *const u8, dst: *mut u8) -> i32;
     fn libsais_unbwt_aux(
         src: *const u8,
@@ -269,29 +277,44 @@ fn walk_chains<const LANES: usize>(
 // validate the full partition before dispatching any native work.
 fn decode_blocks(coder: i32, stream: &[u8], output: &mut [u8]) -> Result<i32> {
     use rayon::prelude::*;
+    let (size, jobs) = partition(stream, output)?;
+    let decode = |(block, target): Job<'_>| -> Result<()> {
+        if block.len() == target.len() {
+            target.copy_from_slice(block);
+            return Ok(());
+        }
+        let written = decode_stream(coder, block, target)?;
+        ensure!(
+            written == target.len() as i32,
+            "Entropy block length mismatch"
+        );
+        Ok(())
+    };
+    if rayon::current_thread_index().is_some() {
+        jobs.into_par_iter().try_for_each(decode)?;
+    } else {
+        jobs.into_iter().try_for_each(decode)?;
+    }
+    Ok(size as i32)
+}
+
+fn decode_stream(coder: i32, block: &[u8], target: &mut [u8]) -> Result<i32> {
     let decode = match coder {
         1 => bsc_qlfc_static_decode_block,
         2 => bsc_qlfc_adaptive_decode_block,
+        #[cfg(not(qfold_qlfc))]
         3 => bsc_qlfc_fast_decode_block,
+        #[cfg(qfold_qlfc)]
+        3 => {
+            return qlfc::decode(block, target)
+                .map(|n| n as i32)
+                .context("Invalid fast QLFC stream");
+        }
         _ => bail!("Unsupported entropy coder"),
     };
-    let (size, jobs) = partition(stream, output)?;
-    jobs.into_par_iter()
-        .try_for_each(|(block, target)| -> Result<()> {
-            if block.len() == target.len() {
-                target.copy_from_slice(block);
-            } else {
-                // SAFETY: The complete frame has a trusted local encoder fingerprint.
-                // Each independent QLFC stream has a disjoint, correctly sized target.
-                let written = unsafe { decode(block.as_ptr(), target.as_mut_ptr()) };
-                ensure!(
-                    written == target.len() as i32,
-                    "Entropy block length mismatch"
-                );
-            }
-            Ok(())
-        })?;
-    Ok(size as i32)
+    // SAFETY: The complete frame has a trusted local encoder fingerprint.
+    // Each independent QLFC stream has a disjoint, correctly sized target.
+    Ok(unsafe { decode(block.as_ptr(), target.as_mut_ptr()) })
 }
 
 type Job<'a> = (&'a [u8], &'a mut [u8]);
@@ -533,8 +556,14 @@ fn decode_block(
     out.try_reserve_exact(capacity.saturating_sub(out.len()))?;
     out.resize(raw as usize, 0);
     let coder = ((mode >> 5) & 7) as i32;
-    let size = if payload[0] > 1 && rayon::current_thread_index().is_some() {
-        decode_blocks(coder, &data[HEADER..table_end - table.len()], &mut out)?
+    // The inverse-sort index table is not part of the range-coded stream.
+    let stream = &data[HEADER..table_end - table.len()];
+    let size = if cfg!(qfold_qlfc) && coder == 3 && stream.first() == Some(&1) {
+        decode_stream(coder, &stream[1..], &mut out)?
+    } else if (cfg!(qfold_qlfc) && coder == 3)
+        || (payload[0] > 1 && rayon::current_thread_index().is_some())
+    {
+        decode_blocks(coder, stream, &mut out)?
     } else {
         // SAFETY: The locally fingerprinted block is encoder output. This native
         // API requires valid entropy data and a disjoint raw-sized output buffer.
