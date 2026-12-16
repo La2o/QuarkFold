@@ -503,6 +503,20 @@ pub struct Measurement {
     pub testing: Duration,
 }
 impl Measurement {
+    fn throughput(&self, elapsed: Duration) -> Option<f64> {
+        (!elapsed.is_zero()).then(|| self.summary.bytes as f64 / 1_048_576. / elapsed.as_secs_f64())
+    }
+
+    /// Original MiB processed per second of archive creation.
+    pub fn create_mib_per_sec(&self) -> Option<f64> {
+        self.throughput(self.packing)
+    }
+
+    /// Original MiB verified per second of archive testing.
+    pub fn test_mib_per_sec(&self) -> Option<f64> {
+        self.throughput(self.testing)
+    }
+
     /// Net space saved per second of creation, including archive overhead.
     /// Expansion is negative. An unmeasurable duration has no rate.
     pub fn saved_mib_per_sec(&self) -> Option<f64> {
@@ -526,11 +540,16 @@ fn savings_rate_includes_overhead_and_expansion() {
         packing: Duration::from_millis(500),
         testing: Duration::from_secs(10),
     };
+    assert_eq!(row.create_mib_per_sec(), Some(8.));
+    assert_eq!(row.test_mib_per_sec(), Some(0.4));
     assert_eq!(row.saved_mib_per_sec(), Some(6.));
     row.summary.packed = 5 << 20;
     assert_eq!(row.saved_mib_per_sec(), Some(-2.));
     row.packing = Duration::ZERO;
     assert_eq!(row.saved_mib_per_sec(), None);
+    assert_eq!(row.create_mib_per_sec(), None);
+    row.testing = Duration::ZERO;
+    assert_eq!(row.test_mib_per_sec(), None);
 }
 
 pub fn benchmark(paths: &[PathBuf], job: &Job, mut report: impl FnMut(Measurement)) -> Result<()> {
