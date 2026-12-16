@@ -33,6 +33,12 @@ The 0.9.0 preview added the following controls. The signed preview upgraded dire
 - The app stages input and output in its private cache. Leave room for the archive and its uncompressed contents, plus the exported copy if it uses the same device storage. The 0.8.0 release can also leave temporary cache files after interruption.
 - The engine requests two threads and a 64 MiB working memory target. Total app memory can exceed that target.
 
+## 0.10.0 development check
+
+The [0.10.0 development build](https://github.com/La2o/QuarkFold/commit/3e78ec7ee59be66078b4272c04995e0b9c794126) passed the storage, cancellation and retry tests. The locally signed APK contained native libraries for ARM64 and x86-64. A fresh Android 15 x86-64 emulator opened the app and created a QFold v6 archive through the document picker. The matching Windows CLI extracted it. The app then opened and extracted a separate v6 Small archive created on Windows. Both restored files matched the original 102,500 bytes exactly.
+
+This check used a development key and local storage. A signed upgrade, physical ARM64 device and cloud providers need separate checks.
+
 ## Build on Linux x86-64 or WSL
 
 Install a stable Rust toolchain with Rust 2024 edition support, Python 3, JDK 17, Android SDK Platform 35, SDK Build Tools 35.0.0 and NDK r28c. Set `ANDROID_HOME` to the SDK directory and `ANDROID_NDK_HOME` to the NDK directory containing `toolchains/`. Run these commands from the repository root.

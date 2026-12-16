@@ -22,3 +22,41 @@ Place the [uncompressed Silesia files](../../BENCHMARKS.md#public-data) under `a
 cargo build --release --locked -p quarkfold
 python -B benchmarks/v7-parallel/solid.py --source artifacts/silesia --work artifacts/silesia-010 --cli target/release/quarkfold.exe --seven artifacts/x64/7za.exe --csv artifacts/silesia-010.csv
 ```
+
+## Hosted compatibility and performance
+
+The [regression workflow](https://github.com/La2o/QuarkFold/actions/runs/49730583504) compared QuarkFold 0.3.0 v5 with [0.10.0 development](https://github.com/La2o/QuarkFold/commit/3e78ec7ee59be66078b4272c04995e0b9c794126) v6. Both used Balanced and requested three threads. Compare each pair on the same host. These runs use a different preset and thread count from the one-thread Small test above.
+
+Each cell shows **v5 → v6**. Silesia is the public corpus. The other five workloads are synthetic. The [runner](../../scripts/v5_regression.py) rotates five configurations over five passes, with no separate warmup. The tables show median archive size and throughput based on median time including startup and disk I/O. Raw CSVs also include v6 Thorough, a 64 MiB memory target and TAR + Zstandard. No peak memory figures were collected on these hosts.
+
+### Ubuntu
+
+[All 150 verified restores](ubuntu.csv) · The current reader also restored a v5 archive for each input.
+
+| Workload | Archive bytes | Create MiB/s | Extract MiB/s |
+| --- | ---: | ---: | ---: |
+| silesia | 63,591,094 → 62,961,381 | 256.10 → 431.57 | 1,516.87 → 1,657.41 |
+| versions | 11,249,053 → 10,734,354 | 566.46 → 854.01 | 1,436.77 → 1,168.07 |
+| shifted | 1,213,262 → 1,148,462 | 560.69 → 534.84 | 1,015.32 → 1,111.35 |
+| duplicate_zips | 3,147,036 → 3,147,036 | 536.81 → 507.77 | 1,330.20 → 1,397.05 |
+| noise | 8,388,896 → 8,388,896 | 524.60 → 524.71 | 798.50 → 869.72 |
+| telemetry | 734,149 → 715,300 | 202.36 → 371.15 | 440.09 → 434.84 |
+
+### Intel macOS
+
+[All 150 verified restores](intel.csv) · The current reader also restored a v5 archive for each input.
+
+| Workload | Archive bytes | Create MiB/s | Extract MiB/s |
+| --- | ---: | ---: | ---: |
+| silesia | 63,591,098 → 62,961,385 | 98.70 → 338.06 | 839.66 → 766.12 |
+| versions | 11,249,053 → 10,734,354 | 162.77 → 680.78 | 714.12 → 620.61 |
+| shifted | 1,213,262 → 1,148,462 | 165.11 → 175.18 | 362.07 → 416.46 |
+| duplicate_zips | 3,147,036 → 3,147,036 | 134.85 → 132.12 | 481.82 → 440.54 |
+| noise | 8,388,896 → 8,388,896 | 339.69 → 343.71 | 341.46 → 399.77 |
+| telemetry | 734,149 → 715,300 | 164.28 → 226.01 | 230.32 → 229.94 |
+
+### Where v6 still trails v5
+
+The synthetic project snapshots shrank on both hosts. Median extraction rose from 25.84 to 31.79 ms on Ubuntu and from 52.00 to 59.83 ms on Intel macOS. Silesia extraction fell from 133.25 to 121.95 ms on Ubuntu and rose from 240.72 to 263.82 ms on Intel macOS. Both hosts produced smaller Silesia archives with v6 and completed creation faster.
+
+The two CLI versions differ in more than the archive format. These figures cover the complete programs. Short trials on shared runners can vary. Repeat on dedicated hardware before changing defaults.
