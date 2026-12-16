@@ -6,6 +6,8 @@ jobs:
   compare:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
+    env:
+      QFOLD_GNU_TIME: "1"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,6 +47,16 @@ jobs:
       - name: Build two independent sets of readers
         run: |
           mkdir results
+          if [[ ! -x /usr/bin/time ]]; then sudo apt-get update && sudo apt-get install -y time; fi
+          python - <<'PY'
+          import sys
+          sys.path.insert(0, "scripts")
+          from archive_trials import timed
+          launcher = bytearray(64 << 20)
+          _, peak = timed(["/bin/true"], ".")
+          if not 0 < peak < 16 * 1024:
+              raise ValueError("Failed to isolate child peak RSS")
+          PY
           seven=$(command -v 7zz || command -v 7z)
           { grep -m1 'model name' /proc/cpuinfo; nproc; rustc -V; python -V; "$seven" | sed -n '1,3p'; } > results/machine.txt
           bash benchmarks/v7-bsc/build-bsc.sh
