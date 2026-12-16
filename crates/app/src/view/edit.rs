@@ -200,7 +200,7 @@ impl App {
                         .add_filter("Archive", &[ext])
                         .save_file();
                 }
-                cancel = ui.button("Cancel").clicked();
+                cancel = ui.button(tr(ui.ctx(), "Cancel")).clicked();
             });
         });
         if cancel || response.should_close() {

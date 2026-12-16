@@ -17,6 +17,7 @@
   <a href="https://github.com/La2o/QuarkFold/releases/latest"><img src="https://img.shields.io/github/v/release/La2o/QuarkFold?style=flat&amp;labelColor=172744&amp;color=2069eb&amp;label=release&amp;displayAssetName=false" alt="Latest release"></a>
   <a href="https://github.com/La2o/QuarkFold/actions/workflows/ci.yml"><img src="https://github.com/La2o/QuarkFold/actions/workflows/ci.yml/badge.svg?branch=main" alt="Desktop and CLI build status"></a>
   <a href="https://app.codecov.io/gh/La2o/QuarkFold"><img src="https://codecov.io/gh/La2o/QuarkFold/branch/main/graph/badge.svg" alt="Rust engine test coverage"></a>
+  <a href="crates/app/locales/README.md"><img src="https://img.shields.io/badge/desktop%20languages-5%20preview-4768bf?style=flat&amp;labelColor=172744" alt="5 desktop languages in preview"></a>
   <a href="https://github.com/La2o/QuarkFold/releases"><img src="https://img.shields.io/github/downloads/La2o/QuarkFold/total?style=flat&amp;labelColor=172744&amp;color=007f78&amp;label=all%20downloads&amp;displayAssetName=false" alt="All release asset downloads"></a>
   <a href="https://github.com/La2o/QuarkFold/releases/latest"><img src="https://img.shields.io/github/downloads/La2o/QuarkFold/latest/total?style=flat&amp;labelColor=172744&amp;color=6446ce&amp;label=latest%20release%20downloads&amp;displayAssetName=false" alt="Latest release asset downloads"></a>
 </p>

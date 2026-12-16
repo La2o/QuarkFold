@@ -15,19 +15,19 @@ pub struct Palette {
     pub disabled: Color32,
 }
 
-pub const ACCENT: Color32 = Color32::from_rgb(31, 96, 204);
+pub const ACCENT: Color32 = Color32::from_rgb(32, 97, 217);
 
 impl Palette {
     pub fn new(dark: bool) -> Self {
         let rgb = Color32::from_rgb;
         if dark {
             Self {
-                surface: rgb(26, 32, 43),
-                paper: rgb(19, 24, 34),
+                surface: rgb(24, 32, 46),
+                paper: rgb(16, 23, 36),
                 ink: rgb(234, 239, 247),
                 muted: rgb(169, 184, 206),
-                line: rgb(52, 64, 82),
-                pale: rgb(36, 62, 98),
+                line: rgb(46, 59, 79),
+                pale: rgb(35, 60, 99),
                 blue: rgb(133, 185, 255),
                 green: rgb(75, 210, 166),
                 violet: rgb(188, 161, 255),
@@ -37,10 +37,10 @@ impl Palette {
         } else {
             Self {
                 surface: Color32::WHITE,
-                paper: rgb(247, 249, 252),
+                paper: rgb(242, 246, 252),
                 ink: rgb(28, 42, 64),
                 muted: rgb(85, 101, 125),
-                line: rgb(220, 226, 235),
+                line: rgb(218, 226, 238),
                 pale: rgb(232, 241, 255),
                 blue: ACCENT,
                 green: rgb(10, 116, 81),
@@ -89,7 +89,7 @@ pub fn apply(ctx: &Context, dark: bool) {
     ctx.request_repaint();
 }
 
-fn preference() -> Option<PathBuf> {
+pub(super) fn preference() -> Option<PathBuf> {
     #[cfg(windows)]
     let root = PathBuf::from(std::env::var_os("APPDATA")?);
     #[cfg(target_os = "macos")]

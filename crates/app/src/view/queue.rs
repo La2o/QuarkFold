@@ -290,22 +290,24 @@ impl Queue {
                             format!("{}%", (fraction * 100.) as u32)
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Details").clicked() {
+                            if ui.button(tr(ui.ctx(), "Details")).clicked() {
                                 self.page = Page::Details;
                             }
                             pause_button(ui, r);
                         });
                     } else if self.hold && waiting != 0 {
-                        ui.colored_label(c.amber, "Queue paused");
-                        if self.page == Page::Hidden && ui.button("Resume queue").clicked() {
+                        ui.colored_label(c.amber, tr(ui.ctx(), "Queue paused"));
+                        if self.page == Page::Hidden
+                            && ui.button(tr(ui.ctx(), "Resume queue")).clicked()
+                        {
                             self.hold = false;
                             ctx.request_repaint();
                         }
                     } else if self.prompting || waiting != 0 {
-                        ui.colored_label(c.amber, "Waiting to start");
+                        ui.colored_label(c.amber, tr(ui.ctx(), "Waiting to start"));
                     } else if let Some(last) = self.history.front() {
                         let (label, color) = last.outcome.label(c);
-                        ui.colored_label(color, label);
+                        ui.colored_label(color, tr(ui.ctx(), label));
                         ui.add(
                             Label::new(format!("{}   ·   {}", filename(&last.path), last.detail))
                                 .truncate(),
@@ -399,10 +401,13 @@ fn dashboard(ui: &mut Ui, r: &mut Running, c: Palette) -> bool {
             ui.add_space(4.);
             ui.horizontal(|ui| {
                 pause_button(ui, r);
-                if ui.add_enabled(!cancelling, Button::new("Cancel")).clicked() {
+                if ui
+                    .add_enabled(!cancelling, Button::new(tr(ui.ctx(), "Cancel")))
+                    .clicked()
+                {
                     r.job.cancel();
                 }
-                details = ui.button("Details").clicked();
+                details = ui.button(tr(ui.ctx(), "Details")).clicked();
                 let info = if total == 0 {
                     size(done)
                 } else {
@@ -423,7 +428,10 @@ fn dashboard(ui: &mut Ui, r: &mut Running, c: Palette) -> bool {
 pub(super) fn pause_button(ui: &mut Ui, r: &mut Running) {
     let title = if r.job.is_paused() { "Resume" } else { "Pause" };
     if ui
-        .add_enabled(!r.job.cancelled.load(Relaxed), Button::new(title))
+        .add_enabled(
+            !r.job.cancelled.load(Relaxed),
+            Button::new(tr(ui.ctx(), title)),
+        )
         .on_hover_text("Pause at the next processing boundary. Keep the app open to resume.")
         .clicked()
     {
@@ -464,7 +472,7 @@ impl App {
                 dialog(ctx, "closing", c).show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Stopping work and cleaning up…");
+                        ui.label(tr(ui.ctx(), "Stopping work and cleaning up…"));
                     });
                 });
                 ctx.request_repaint_after(Duration::from_millis(50));
@@ -512,12 +520,12 @@ impl App {
         let response = dialog(ctx, "close-background-jobs", c).show(ctx, |ui| {
             ui.set_width(404.);
             dialog_title(ui, Icon::Box, "Close QuarkFold?", c);
-            ui.label("Closing the app cancels work in progress and discards the waiting list. Completed archives stay on disk.");
+            ui.label(tr(ui.ctx(),"Closing the app cancels work in progress and discards the waiting list. Completed archives stay on disk."));
             action_row(ui, |ui| {
                 if primary(ui, "Keep open") {
                     self.queue.close = Close::Open;
                 }
-                if ui.button("Cancel jobs and exit").clicked() {
+                if ui.button(tr(ui.ctx(),"Cancel jobs and exit")).clicked() {
                     self.cancel_all();
                     ctx.request_repaint();
                 }
@@ -580,7 +588,7 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if !q.waiting.is_empty() {
                         let label = if q.hold { "Resume queue" } else { "Hold next jobs" };
-                        if ui.button(label).on_hover_text("Let the current archive finish and hold subsequent jobs.").clicked() {
+                        if ui.button(tr(ui.ctx(),label)).on_hover_text("Let the current archive finish and hold subsequent jobs.").clicked() {
                             q.hold = !q.hold;
                             ctx.request_repaint();
                         }
@@ -594,9 +602,9 @@ impl App {
                     q.page = Page::Details;
                 }
             } else if q.hold {
-                ui.colored_label(c.amber, "Queue paused. Resume to start the next archive.");
+                ui.colored_label(c.amber, tr(ui.ctx(),"Queue paused. Resume to start the next archive."));
             } else {
-                ui.colored_label(c.muted, "Use Add to start another archive. History lasts until you close QuarkFold.");
+                ui.colored_label(c.muted, tr(ui.ctx(),"Use Add to start another archive. History lasts until you close QuarkFold."));
             }
             let mut remove = None;
             ScrollArea::vertical()
@@ -610,11 +618,11 @@ impl App {
                     for (i, item) in q.waiting.iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.colored_label(c.muted, format!("{}.", i + 1));
-                            if ui.small_button("Remove").clicked() {
+                            if ui.small_button(tr(ui.ctx(),"Remove")).clicked() {
                                 remove = Some(i);
                             }
                             if item.protected {
-                                ui.colored_label(c.amber, "Password");
+                                ui.colored_label(c.amber, tr(ui.ctx(),"Password"));
                             }
                             ui.add(Label::new(filename(&item.path)).truncate())
                                 .on_hover_text(item.path.display().to_string());
@@ -626,13 +634,13 @@ impl App {
                     for (i, record) in q.history.iter().enumerate() {
                         ui.horizontal(|ui| {
                             let (label, color) = record.outcome.label(c);
-                            ui.colored_label(color, label);
+                            ui.colored_label(color,tr(ui.ctx(),label));
                             if matches!(record.outcome, Outcome::Created)
-                                && ui.small_button("Show file").clicked()
+                                && ui.small_button(tr(ui.ctx(),"Show file")).clicked()
                             {
                                 reveal = Some(record.path.clone());
                             }
-                            if record.retry.is_some() && ui.small_button("Retry")
+                            if record.retry.is_some() && ui.small_button(tr(ui.ctx(),"Retry"))
                                 .on_hover_text("Queue a new attempt with the same settings and current source files. Protected jobs ask for a password again.")
                                 .clicked() {
                                 retry = Some(i);
@@ -656,7 +664,7 @@ impl App {
                 }
                 if !q.history.is_empty()
                     && ui
-                        .button("Clear history")
+                        .button(tr(ui.ctx(),"Clear history"))
                         .on_hover_text("Leave completed files on disk")
                         .clicked()
                 {
