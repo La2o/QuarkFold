@@ -59,7 +59,7 @@ impl App {
             ui.set_width(458.);
             dialog_title(ui, Icon::Bench, "Compare formats", c);
             selection(ui, &self.benchmark_inputs, c);
-            dialogs::preset_selector(ui, &mut self.benchmark_preset, c);
+            dialogs::preset_selector(ui, &mut self.benchmark_preset, c,false);
             ui.add_space(10.);
             ui.label(tr(ui.ctx(),"ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and QFold v6"));
             ui.checkbox(&mut self.thorough, tr(ui.ctx(),"Thorough QFold matching"))

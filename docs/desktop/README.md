@@ -2,7 +2,7 @@
 
 [Download QuarkFold](../../README.md#downloads) · [Windows integration](../../packaging/windows/README.md) · [Format guide](../../README.md#formats) · [Command line](../../README.md#command-line)
 
-## Navigate the development build
+## Navigate QuarkFold
 
 - Use the globe beside the theme button to switch between English, Arabic, Spanish, French and German. The selection is saved on this device. [Translation coverage and contributions](../../crates/app/locales/README.md)
 - Click an ancestor folder in the path to go there. Click the final name or the copy icon to copy the full path.
@@ -16,6 +16,25 @@
 4. Open the finished archive and click **Test**. A successful test shows the archive name, entry count, bytes checked and elapsed time. Press **Enter** or click **OK** to dismiss it.
 
 For important data, extract a copy to a new folder and check it against the originals before removing anything. A successful archive test checks the data and integrity information available inside the archive. It cannot tell you whether you included every file you intended to back up.
+
+## Choose a compression level
+
+**Coming after 0.10.0.** If you click **Add** with nothing selected, check the files and folders you want and click **Open**. Double-click a folder to see its contents. Use **Browse** to switch locations. Changing folders clears the selection.
+
+Choose a preset or drag **Level** to a whole number. Lower levels usually finish sooner. Higher levels may save space and use much more memory. For example, choose **.tar.xz** and drag to **9** for the highest regular XZ preset. This does not enable XZ Extreme.
+
+| Format | Available levels |
+| --- | --- |
+| ZIP, gzip, bzip2 | 1–9 |
+| 7z, XZ, LZMA, Lzip | 0–9 |
+| Brotli | 0–11 |
+| Zstandard | 1–22 |
+
+**Estimate** uses the selected level. **Compare formats** uses its own presets. Click **Reset** for the format default or select any preset to return to automatic settings. Changing formats also resets the slider.
+
+A manual ZIP level turns off automatic adjustment for large files. With 7z, starting from **Small size** keeps files grouped when you move the slider. Start from **Fast** or **Balanced** for independent files. QFold chooses an encoding for each block, so it uses presets. TAR, LZ4 and Snappy have no slider.
+
+![Choose XZ level 9 in the development build](xz-level.png)
 
 ## Estimate, analyze or compare?
 
