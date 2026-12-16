@@ -1,0 +1,48 @@
+name: Coverage-guided codec checks
+on:
+  pull_request:
+    paths:
+      - 'crates/engine/src/qf/**'
+      - 'fuzz/**'
+      - '.github/workflows/coverage-fuzz.yml'
+  schedule:
+    - cron: '43 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  codecs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install the fuzz runner and prepare synthetic inputs
+        run: |
+          cargo install cargo-fuzz --version 0.13.2 --locked
+          cargo fetch --locked --manifest-path fuzz/Cargo.toml
+          python3 fuzz/seeds.py
+      - name: Exercise the row parser and reversible filters
+        env:
+          CARGO_NET_OFFLINE: 'true'
+          SECONDS_PER_TARGET: ${{ github.event_name == 'schedule' && '300' || '20' }}
+        run: |
+          set -euo pipefail
+          for target in rows filters; do
+            limit=8192
+            if [[ "$target" == filters ]]; then limit=32768; fi
+            cargo fuzz run "$target" -- -max_len="$limit" -max_total_time="$SECONDS_PER_TARGET" -timeout=5 -rss_limit_mb=1024 -print_final_stats=1
+          done
+          git diff --exit-code -- fuzz/Cargo.lock
+      - name: Preserve synthetic reproducers for triage
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: codec-reproducers
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
