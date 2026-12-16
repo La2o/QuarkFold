@@ -35,6 +35,15 @@ unsafe extern "C" {
     fn bsc_qlfc_static_decode_block(src: *const u8, dst: *mut u8) -> i32;
     fn bsc_qlfc_adaptive_decode_block(src: *const u8, dst: *mut u8) -> i32;
     fn bsc_qlfc_fast_decode_block(src: *const u8, dst: *mut u8) -> i32;
+    fn libsais_unbwt_aux(
+        src: *const u8,
+        dst: *mut u8,
+        scratch: *mut i32,
+        n: i32,
+        freq: *const i32,
+        stride: i32,
+        indexes: *const i32,
+    ) -> i32;
     fn bsc_bwt_decode(
         buf: *mut u8,
         n: i32,
@@ -336,12 +345,18 @@ fn lzp_block(mut packed: &[u8], output: &mut [u8]) -> Result<()> {
         let end = pos + n;
         output[pos..end].copy_from_slice(&packed[..n]);
         packed = &packed[n..];
+        // The final literal run has no later match to consult the dictionary.
+        if packed.is_empty() {
+            pos = end;
+            break;
+        }
         // Five overlapping big-endian 4-byte contexts fit in one load.
-        // Shift and xor all five together, preserving the last occurrence
+        // Bound six loads with one window, preserving the last occurrence
         // of each 15-bit hash in input order.
-        while pos + 15 <= end {
-            for _ in 0..3 {
-                let w = u64::from_be_bytes(output[pos - 4..pos + 4].try_into()?);
+        while pos + 30 <= end {
+            let window = &output[pos - 4..pos + 30];
+            for x in 0..6 {
+                let w = u64::from_be_bytes(window[x * 5..x * 5 + 8].try_into()?);
                 let h = w ^ (w >> 3) ^ (w >> 15);
                 for j in 0..5 {
                     last[((h >> (32 - 8 * j)) as usize) & 32767] = (pos + j) as u32;
@@ -353,9 +368,6 @@ fn lzp_block(mut packed: &[u8], output: &mut [u8]) -> Result<()> {
             let w = u32::from_be_bytes(output[pos - 4..pos].try_into()?);
             last[((w ^ (w >> 3) ^ (w >> 15)) as usize) & 32767] = pos as u32;
             pos += 1;
-        }
-        if packed.is_empty() {
-            break;
         }
         packed = &packed[1..];
         let w = u32::from_be_bytes(output[pos - 4..pos].try_into()?);
@@ -417,9 +429,72 @@ fn expand_lzp(stream: &[u8], output: &mut [u8]) -> Result<()> {
     }
 }
 
+// A single serial restore owns the table, never a global or worker cache.
+// libsais overwrites its scratch array, so no row survives as decoder state.
+#[derive(Default)]
+pub(super) struct Workspace {
+    scratch: Vec<u8>,
+    pub(super) output: Vec<u8>,
+}
+
+impl Workspace {
+    fn inverse(
+        &mut self,
+        data: &mut [u8],
+        primary: i32,
+        indexes: &[i32],
+        stride: usize,
+    ) -> Result<()> {
+        let n = data.len();
+        ensure!(
+            (1..=FRAME).contains(&n)
+                && (1..=n as i32).contains(&primary)
+                && stride >= 2
+                && stride.is_power_of_two()
+                && stride <= n
+                && indexes.len() == (n - 1) / stride
+                && indexes.len() < 16,
+            "Invalid inverse partition"
+        );
+        let mut starts = [0i32; 16];
+        starts[0] = primary;
+        for (s, &index) in starts[1..].iter_mut().zip(indexes) {
+            ensure!((0..n as i32).contains(&index), "Invalid inverse index");
+            *s = index + 1;
+        }
+        // Auxiliary rows and LZP input never need to be live together.
+        // Reserve another three bytes so even an unaligned byte allocation
+        // has room for n + 1 aligned i32 slots. Avoid moving a large table
+        // when adjacent near-full frames have slightly different lengths.
+        self.scratch.clear();
+        let slots = if n > FRAME / 2 { FRAME } else { n };
+        self.scratch.try_reserve_exact(4 * (slots + 1) + 3)?;
+        let base = self.scratch.as_mut_ptr();
+        let rows = base.wrapping_add(base.align_offset(4)).cast::<i32>();
+        let ptr = data.as_mut_ptr();
+        // SAFETY: Pinned libsais permits in-place decoding and a null frequency
+        // table. It gets n+1 writable i32 slots and exactly ceil(n/stride)
+        // initialized, checked indexes, from a locally fingerprinted block.
+        let status = unsafe {
+            libsais_unbwt_aux(
+                ptr,
+                ptr,
+                rows,
+                n as i32,
+                std::ptr::null(),
+                stride as i32,
+                starts.as_ptr(),
+            )
+        };
+        ensure!(status == 0, "Inverse BWT failed");
+        Ok(())
+    }
+}
+
 // Mirrors the pinned libbsc block checks. Call only after the independent
 // encoder fingerprint, mode, header checksum, lengths and index table pass.
 fn decode_block(
+    work: &mut Workspace,
     buffer: Cow<'_, [u8]>,
     packed: usize,
     raw: i32,
@@ -441,7 +516,9 @@ fn decode_block(
         *index = i32::from_le_bytes(*bytes);
     }
     let primary = i32::from_le_bytes(data[12..16].try_into()?);
-    let mut out = Vec::with_capacity(if mode >> 8 == 0 { n } else { raw as usize });
+    let mut out = std::mem::take(&mut work.output);
+    out.clear();
+    out.try_reserve_exact(if mode >> 8 == 0 { n } else { raw as usize })?;
     out.resize(raw as usize, 0);
     let coder = ((mode >> 5) & 7) as i32;
     let size = if payload[0] > 1 && rayon::current_thread_index().is_some() {
@@ -470,6 +547,16 @@ fn decode_block(
             &indexes[..usize::from(count)],
             stride,
         )?;
+    } else if size >= 512 << 10
+        && usize::from(count) == (size as usize - 1) / stride
+        && rayon::current_thread_index().is_none()
+    {
+        work.inverse(
+            &mut out[..size as usize],
+            primary,
+            &indexes[..usize::from(count)],
+            stride,
+        )?;
     } else {
         // SAFETY: Entropy output fits out, and count cannot exceed 255.
         let status = unsafe {
@@ -487,10 +574,19 @@ fn decode_block(
     if mode >> 8 == 0 {
         ensure!(size == raw, "Raw length mismatch");
     } else {
-        let mut restored = Vec::with_capacity(n);
-        restored.resize(raw as usize, 0);
-        expand_lzp(&out[..size as usize], &mut restored)?;
-        out = restored;
+        let packed = &out[..size as usize];
+        if work.scratch.capacity() >= packed.len() {
+            // The native call has returned and retained no pointers. Copy the
+            // smaller stream into the idle table and expand into the output.
+            work.scratch.clear();
+            work.scratch.extend_from_slice(packed);
+            expand_lzp(&work.scratch, &mut out)?;
+        } else {
+            let mut restored = Vec::with_capacity(n);
+            restored.resize(raw as usize, 0);
+            expand_lzp(packed, &mut restored)?;
+            out = restored;
+        }
     }
     // SAFETY: out contains exactly raw initialized bytes.
     let check = unsafe { bsc_adler32(out.as_ptr(), raw, FEATURES) };
@@ -499,6 +595,17 @@ fn decode_block(
 }
 
 pub(super) fn decode<'a>(
+    kind: u8,
+    buffer: impl Into<Cow<'a, [u8]>>,
+    n: usize,
+    crc: u32,
+    trusted: &str,
+) -> Result<Vec<u8>> {
+    decode_cached(&mut Workspace::default(), kind, buffer, n, crc, trusted)
+}
+
+pub(super) fn decode_cached<'a>(
+    work: &mut Workspace,
     kind: u8,
     buffer: impl Into<Cow<'a, [u8]>>,
     n: usize,
@@ -550,7 +657,7 @@ pub(super) fn decode<'a>(
             && (width.is_some() || raw as usize == n),
         "Block header mismatch"
     );
-    let mut out = decode_block(buffer, packed as usize, raw, mode, n)?;
+    let mut out = decode_block(work, buffer, packed as usize, raw, mode, n)?;
     if let Some(width) = width {
         out = wrap::decode_owned(out, width, n).context("Invalid line wrapping")?;
     }
@@ -614,6 +721,26 @@ mod tests {
             pool.install(|| expand_lzp(&packed, &mut out))?;
             assert!(out == raw);
             assert!(expand_lzp(&packed[..packed.len() - 1], &mut out).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn lzp_match_across_context_windows_preserves_literal_tail() -> Result<()> {
+        for n in [29, 30, 31, 59, 60, 61] {
+            // The second "abcd" selects the context at position four.
+            let mut packed = b"abcd".to_vec();
+            packed.resize(n, b'x');
+            packed.extend_from_slice(b"abcd");
+            let mut expected = packed.clone();
+            expected.extend(packed[4..].iter().cycle().take(72));
+            expected.extend_from_slice(b"tail");
+            packed.extend_from_slice(b"\xf2\x00tail");
+            let mut out = vec![0; expected.len()];
+            lzp_block(&packed, &mut out)?;
+            assert_eq!(out, expected);
+            out.push(0);
+            assert!(lzp_block(&packed, &mut out).is_err());
         }
         Ok(())
     }
@@ -760,6 +887,47 @@ mod tests {
             let decoded = pool.install(|| decode(BSC, data, raw.len(), crc, &trusted))?;
             assert_eq!(decoded, raw);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn serial_workspace_decodes_different_sizes_and_rejects_bad_boundaries() -> Result<()> {
+        let mut work = Workspace::default();
+        let mut state = 319u32;
+        for n in [1_143_137, 795_285, 1_304_119] {
+            let mut raw: Vec<_> = (0..n)
+                .map(|_| {
+                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    b'a' + (state >> 28) as u8
+                })
+                .collect();
+            // Require an LZP match on the middle block.
+            if n == 795_285 {
+                for chunk in raw.chunks_exact_mut(8192) {
+                    chunk.copy_within(..2048, 2048);
+                }
+            }
+            let data = encode(&raw, n, &[3])?.unwrap();
+            if n == 795_285 {
+                assert_ne!(&data[9..12], &[0; 3]);
+            }
+            let trusted = fingerprint(&data);
+            let decoded = decode_cached(&mut work, BSC, data, n, crc32fast::hash(&raw), &trusted)?;
+            assert_eq!(decoded, raw);
+            assert!(work.scratch.capacity() >= 4 * (512 << 10));
+            work.output = decoded;
+        }
+        let mut block = *b"annbaa";
+        for (primary, idx, stride) in [
+            (0, [0, 1], 2),
+            (4, [0, 1], 0),
+            (4, [0, 1], 3),
+            (4, [-1, 0], 2),
+            (4, [0, 6], 2),
+        ] {
+            assert!(work.inverse(&mut block, primary, &idx, stride).is_err());
+        }
+        assert_eq!(&block, b"annbaa");
         Ok(())
     }
 

@@ -293,9 +293,23 @@ fn records(
     let mut pending = VecDeque::<Pending>::new();
     let mut used = 0;
     let mut serial = v7_lab::Decoder::default();
+    #[cfg(qfold_bsc)]
+    let mut native = bsc::Workspace::default();
     while left > 0 {
         let n = left.min(FRAME as u64) as usize;
         let (kind, data, crc) = frame(&mut input, n, max_tag)?;
+        #[cfg(qfold_bsc)]
+        if parallel.is_none() && matches!(kind, BSC | WRAPPED) {
+            serial = v7_lab::Decoder::default();
+            let trusted = env::var("QFOLD_BSC_TRUST").unwrap_or_default();
+            let raw = bsc::decode_cached(&mut native, kind, data, n, crc, &trusted)?;
+            write(&raw)?;
+            native.output = raw;
+            left -= n as u64;
+            continue;
+        } else {
+            native = bsc::Workspace::default();
+        }
         if let Some((scope, workers)) = parallel {
             let cost = frame_cost(kind, n);
             let mut ready = None;
