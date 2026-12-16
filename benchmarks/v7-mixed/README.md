@@ -37,6 +37,8 @@ Across full Silesia, parallel Compact cut its highest median peak by 7.0%. Its c
 
 Webster determined the highest parallel peak. Its time stayed near 139 ms. In serial mode, Compact went from 1,495.02 to 1,472.96 ms across Silesia, still behind 7-Zip at 1,388.19 ms. Dickens regressed from 128.99 to 135.11 ms. The 23 one-frame cases took 648.92 ms compared with 657.16 ms previously and 749.55 ms for 7-Zip. Fast won every timing against Compact in each group.
 
+See the [revision 8 comparison](../v7-entropy/README.md) for parallel reads of single frames, the JPEG record and updated Webster, Dickens and rust-embed results.
+
 ## What changed
 
 - The new [mixed-content record](../../crates/engine/examples/v7_research/mixed.rs) groups text-like and binary chunks by byte distribution. Calgary now uses BSC for the text and Brotli for the binary data. The split is independent of file names and TAR metadata. The writer tries this after all earlier alternatives have failed to replace PPMd. Both streams, two checksums, lengths and the chunk map must fit the earlier payload.

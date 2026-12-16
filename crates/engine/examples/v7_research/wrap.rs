@@ -63,63 +63,97 @@ pub(super) fn encode(raw: &[u8]) -> Option<(u8, Vec<u8>)> {
     (out.len() < raw.len()).then_some((width as u8, out))
 }
 
-pub(super) fn decode(data: &[u8], width: u8, n: usize) -> Option<Vec<u8>> {
+pub(super) fn decode_owned(mut data: Vec<u8>, width: u8, n: usize) -> Option<Vec<u8>> {
     if width < 32 || n > LIMIT || data.len() >= n || 2 * data.len() < n {
         return None;
     }
-    let mut out = Vec::with_capacity(n);
     let width = usize::from(width);
-    let mut edge = width;
-    let mut begin = 0usize;
-    // Every soft wrap expands exactly one space to two bytes. Check the
-    // expansion count before each copy to keep the output within n.
-    let mut remaining_wraps = n - data.len();
-    // Jump between control bytes, copying whole runs of literal words.
-    // Lone CR and LF terminate a word but only CRLF resets the column.
-    let splits =
-        memchr::memchr3_iter(b'\r', b'\n', EXCEPTION, data).chain(std::iter::once(data.len()));
-    for end in splits {
-        // The encoder predicts a break when the following word ends past
-        // the right edge. Only the last space at or before that column
-        // qualifies, or the first space after a single overlong word.
+    // The native decoder reserves the expanded length. Move the encoded
+    // bytes to the end once. Each soft break consumes exactly one byte
+    // of the gap between written output and unread input.
+    let gap = n - data.len();
+    data.resize(n, 0);
+    data.copy_within(..n - gap, gap);
+    let mut edge = gap + width;
+    let mut begin = gap;
+    let mut out = 0;
+    loop {
+        let end =
+            begin + memchr::memchr3(b'\r', b'\n', EXCEPTION, &data[begin..]).unwrap_or(n - begin);
+        // Only the final space on or before the edge can soft-wrap.
+        // For an overlong word, take its first following space instead.
         while end > edge {
             let middle = (edge + 1).max(begin);
-            let split = if let Some(i) = data[begin..middle].iter().rposition(|&x| x == b' ') {
+            let split = if let Some(i) = memchr::memrchr(b' ', &data[begin..middle]) {
                 begin + i
-            } else if let Some(i) = data[middle..end].iter().position(|&x| x == b' ') {
+            } else if let Some(i) = memchr::memchr(b' ', &data[middle..end]) {
                 middle + i
             } else {
                 break;
             };
-            remaining_wraps = remaining_wraps.checked_sub(1)?;
-            out.extend_from_slice(&data[begin..split]);
-            out.extend_from_slice(b"\r\n");
+            if out >= begin {
+                return None;
+            }
+            data.copy_within(begin..split, out);
+            out += split - begin;
+            data[out..out + 2].copy_from_slice(b"\r\n");
+            out += 2;
             begin = split + 1;
             edge = begin + width;
         }
-        out.extend_from_slice(&data[begin..end]);
-        if end == data.len() {
-            break;
-        }
-        begin = end + 1;
-        if data[end] == EXCEPTION {
-            if begin + word(&data[begin..]) <= edge {
+        if end == n {
+            // Once the gap has closed, the literal tail is already in place.
+            if out != begin {
                 return None;
             }
-            out.push(b' ');
-        } else {
-            if data[end] == b'\n' && end > 0 && data[end - 1] == b'\r' {
-                edge = begin + width;
-            }
-            out.push(data[end]);
+            return Some(data);
         }
+
+        let crlf = data[end..].starts_with(b"\r\n");
+        let mut after = end + 1 + usize::from(crlf);
+        if data[end] == EXCEPTION {
+            if end + 1 + word(&data[end + 1..]) <= edge {
+                return None;
+            }
+            data[end] = b' ';
+        } else if crlf {
+            // Hard paragraph breaks often form runs of CRLF pairs.
+            // A lone CR or LF terminates a word without resetting the edge.
+            while data[after..].starts_with(b"\r\n") {
+                after += 2;
+            }
+            edge = after + width;
+        }
+        data.copy_within(begin..after, out);
+        out += after - begin;
+        begin = after;
     }
-    (out.len() == n).then_some(out)
 }
 
 #[cfg(test)]
 mod wrap_tests {
     use super::*;
+
+    fn decode(data: &[u8], width: u8, n: usize) -> Option<Vec<u8>> {
+        decode_owned(data.to_vec(), width, n)
+    }
+
+    #[test]
+    fn in_place_expansion_checks_gap_and_preserves_literal_tail() {
+        let mut encoded = Vec::with_capacity(128);
+        encoded.extend_from_slice(&[b'a'; 32]);
+        encoded.extend_from_slice(b" b\r\n\r\n\r\nx");
+        let mut expected = vec![b'a'; 32];
+        expected.extend_from_slice(b"\r\nb\r\n\r\n\r\nx");
+        let ptr = encoded.as_ptr();
+        let restored = decode_owned(encoded, 32, expected.len()).unwrap();
+        assert_eq!(restored.as_ptr(), ptr);
+        assert_eq!(restored, expected);
+        let many = b"one two three four five six seven eight nine ten ".repeat(5);
+        assert!(decode(&many, 32, many.len() + 1).is_none());
+        assert!(decode(&many, 32, many.len() * 2).is_none());
+    }
+
     #[test]
     fn wraps_and_exceptions() {
         let mut text = b"abcdefghijklmnopqrstuvwxyz0123456789\r\n".repeat(40);

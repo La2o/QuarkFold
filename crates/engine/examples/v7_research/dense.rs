@@ -7,7 +7,9 @@ pub(super) const MAGIC: &[u8; 8] = b"Q7LAB\r\n\x04";
 
 const PREVIOUS: &[u8; 8] = b"Q7LAB\r\n\x05";
 const FIELDS: &[u8; 8] = b"Q7LAB\r\n\x06";
-const COMPACT: &[u8; 8] = b"Q7LAB\r\n\x07";
+const MIXED_VERSION: &[u8; 8] = b"Q7LAB\r\n\x07";
+const COMPACT: &[u8; 8] = b"Q7LAB\r\n\x08";
+const JPEG: u8 = 22;
 const MIXED: u8 = 21;
 const BSC: u8 = 17;
 const WRAPPED: u8 = 18;
@@ -20,8 +22,15 @@ mod bsc;
 #[path = "mixed.rs"]
 mod mixed;
 
+#[path = "jpeg.rs"]
+mod jpeg;
+
 pub(super) fn recognizes(magic: &[u8; 8]) -> bool {
-    magic == MAGIC || magic == PREVIOUS || magic == FIELDS || magic == COMPACT
+    magic == MAGIC
+        || magic == PREVIOUS
+        || magic == FIELDS
+        || magic == MIXED_VERSION
+        || magic == COMPACT
 }
 
 fn optimize(raw: &[u8], kind: u8, data: Vec<u8>) -> Result<(u8, Vec<u8>)> {
@@ -49,6 +58,11 @@ fn optimize(raw: &[u8], kind: u8, data: Vec<u8>) -> Result<(u8, Vec<u8>)> {
     {
         println!("trust={}", bsc::fingerprint(&packed));
         return Ok((MIXED, packed));
+    }
+    if kind == 10
+        && let Some(packed) = jpeg::encode(raw, data.len())?
+    {
+        return Ok((JPEG, packed));
     }
     if kind == 9
         && let Some(packed) = v7_lab::lanes_frame(raw, data.len())?
@@ -144,6 +158,10 @@ fn decode(
     n: usize,
     crc: u32,
 ) -> Result<Vec<u8>> {
+    if kind == JPEG {
+        *decoder = v7_lab::Decoder::default();
+        return jpeg::decode(&data, n, crc);
+    }
     if matches!(kind, BSC | WRAPPED | MIXED) {
         *decoder = v7_lab::Decoder::default();
         #[cfg(qfold_bsc)]
@@ -169,6 +187,8 @@ pub(super) fn restore(
 ) -> Result<()> {
     let left = header(&mut input)?;
     let max_tag = if magic == COMPACT {
+        JPEG
+    } else if magic == MIXED_VERSION {
         MIXED
     } else if magic == FIELDS {
         v7_lab::LANES
@@ -177,13 +197,24 @@ pub(super) fn restore(
     } else {
         15
     };
-    if !parallel || left <= FRAME as u64 {
+    // A single native block can still contain independent entropy streams.
+    // Peek without consuming bytes so frame reads and checksums stay unchanged.
+    let frames = left.div_ceil(FRAME as u64) as usize;
+    let inner_parallel = if cfg!(qfold_bsc) && parallel && left >= 256 << 10 {
+        use std::io::BufRead;
+        matches!(
+            input.stream.fill_buf()?.first().copied(),
+            Some(BSC | WRAPPED | MIXED)
+        )
+    } else {
+        false
+    };
+    if !parallel || (frames <= 1 && !inner_parallel) {
         return records(input, out, left, max_tag, None);
     }
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
-        .min(8)
-        .min(left.div_ceil(FRAME as u64) as usize);
+        .min(if inner_parallel { 8 } else { frames.min(8) });
     if workers == 1 {
         return records(input, out, left, max_tag, None);
     }
@@ -216,11 +247,12 @@ fn records(
         if let Some((scope, workers)) = parallel {
             // Plain LZMA keeps a dictionary alongside its output. Limit it
             // to seven active frames, reserving room for an ordered write.
-            // BSC separately bounds the temporary memory of its inverse sort.
+            // BSC entropy streams can use idle workers within the same pool.
+            // Keep at most three BSC frames and two inverse sorts in flight.
             let cost = match kind {
                 0 | 2 => 10,
                 9 => 11,
-                BSC | WRAPPED => 16,
+                BSC | WRAPPED => 26,
                 _ => 20,
             };
             let budget = 80;
@@ -229,9 +261,9 @@ fn records(
                 let (released, recv) = pending.pop_front().unwrap();
                 used -= released;
                 let raw = recv.recv()??;
-                // Start the next LZMA decoder before hashing and writing
+                // Start the next expensive decoder before hashing and writing
                 // the last completed frame. Earlier writes stay in order.
-                if kind == 9 && used + cost <= budget {
+                if matches!(kind, 9 | BSC | WRAPPED) && used + cost <= budget {
                     ready = Some(raw);
                 } else {
                     write(&raw)?;
@@ -312,7 +344,7 @@ mod tests {
             .collect();
         let (tag, data) = optimize(&raw, 9, raw.clone())?;
         assert_eq!(tag, v7_lab::PREDICT);
-        for magic in [MAGIC, PREVIOUS, FIELDS, COMPACT] {
+        for magic in [MAGIC, PREVIOUS, FIELDS, MIXED_VERSION, COMPACT] {
             let mut writer = Candidate::new(dir.path(), raw.len() as u64, None, &[], magic)?;
             emit(&mut writer, &raw, tag, &data)?;
             writer

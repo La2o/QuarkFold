@@ -85,6 +85,8 @@ def frames(path, size, sha, revision, trusted=()):
                     raise ValueError(f"Short BSC header in {path}")
                 codec = ("Wrap" if tag == 18 else "") + f"BSC{(data[8] >> 5) & 7}"
                 fingerprints.append(hashlib.sha256(data).hexdigest())
+            elif revision >= 8 and tag == 22:
+                codec = "JPEG"
             elif revision >= 7 and tag == 21:
                 codec = "Mixed"
                 fingerprints.append(hashlib.sha256(data).hexdigest())
@@ -138,6 +140,29 @@ def restore(a, src, method, path, trust):
         return stats
 
 
+PARALLEL_SINGLE = {"v6-fast-parallel": "v6-fast", "previous-parallel": "previous",
+                   "compact-parallel": "compact", "7z-parallel": "7z"}
+
+
+def rotate(a, src, paths, fingerprints, blocks, group, name, size, sha, methods, parallel, writer, out):
+    metadata = {}
+    for m in methods:
+        key = parallel.get(m, m)
+        records = blocks.get(key, [])
+        path = paths[key]
+        metadata[m] = [group, name, size, sha, m, path.stat().st_size, digest(path),
+                       sum(b[1] for b in records) if records else "",
+                       "+".join(b[3] for b in records) or key]
+    # After warmup every method occupies each position in this rotation once.
+    for r in range(len(methods) + 1):
+        offset = max(0, r - 1)
+        for pos, m in enumerate(methods[offset:] + methods[:offset], 1):
+            key = parallel.get(m, m)
+            stats = restore(a, src, m, paths[key], fingerprints.get(key))
+            writer.writerow([*metadata[m], r, pos, *stats, "yes"])
+            out.flush()
+
+
 def run(a, writer=None, out=None):
     for group, name, src, size, sha, paths in cases():
         print("read" if writer else "prepare", group, name, flush=True)
@@ -176,31 +201,23 @@ def run(a, writer=None, out=None):
         if not writer:
             continue
         methods = serial + tuple(parallel) if len(blocks["compact"]) > 1 else serial
-        metadata = {}
-        for m in methods:
-            key = parallel.get(m, m)
-            records = blocks.get(key, [])
-            metadata[m] = [group, name, size, sha, m, paths[key].stat().st_size, hashes[key],
-                           sum(b[1] for b in records) if records else "",
-                           "+".join(b[3] for b in records) or key]
-        # Round 0 is warmup. Afterward every method occupies every position once.
-        for r in range(len(methods) + 1):
-            offset = max(0, r - 1)
-            for pos, m in enumerate(methods[offset:] + methods[:offset], 1):
-                key = parallel.get(m, m)
-                stats = restore(a, src, m, paths[key], fingerprints.get(key))
-                writer.writerow([*metadata[m], r, pos, *stats, "yes"])
-                out.flush()
+        rotate(a, src, paths, fingerprints, blocks, group, name, size, sha,
+               methods, parallel, writer, out)
+        if a.parallel_frames and len(blocks["compact"]) == 1:
+            rotate(a, src, paths, fingerprints, blocks, group, name, size, sha,
+                   tuple(PARALLEL_SINGLE), PARALLEL_SINGLE, writer, out)
         if digest(src) != sha or any(digest(p) != hashes[key] for key, p in paths.items()):
             raise ValueError(f"Source or archive changed for {name}")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--parallel-frames", action="store_true",
+                        help="Also run a separate parallel rotation on one-frame inputs")
     parser.add_argument("--parallel-controls", action="store_true",
                         help="Include v6 Fast and 7-Zip with eight threads requested on full files")
-    parser.add_argument("--revision", type=int, choices=(5, 6, 7), default=5)
-    parser.add_argument("--previous-revision", type=int, choices=(5, 6), default=5)
+    parser.add_argument("--revision", type=int, choices=(5, 6, 7, 8), default=5)
+    parser.add_argument("--previous-revision", type=int, choices=(5, 6, 7), default=5)
     parser.add_argument("--previous-csv", type=Path, default=BASE.parent / "v7-bsc" / "creation.csv")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare-only", action="store_true")
@@ -208,6 +225,8 @@ if __name__ == "__main__":
     for key in ("lab", "cli", "seven", "work", "csv", "previous-lab", "previous-work"):
         parser.add_argument("--" + key, type=lambda s: Path(s).resolve(), required=key in ("cli", "lab", "work"))
     args = parser.parse_args()
+    if args.parallel_frames and not args.previous_lab:
+        parser.error("--parallel-frames requires a paired comparison")
     if bool(args.previous_work) != bool(args.previous_lab):
         parser.error("The paired comparison requires --previous-lab and --previous-work together")
     if args.previous_lab:

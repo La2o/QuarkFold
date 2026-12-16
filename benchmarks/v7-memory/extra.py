@@ -9,7 +9,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "v7-bsc"))
-from measure import FIELDS, METHODS, TRUST, digest, frames, restore, prepare
+from measure import FIELDS, METHODS, PARALLEL_SINGLE, TRUST, digest, frames, prepare, rotate
 
 CASES = {
     "canterbury": "a251b9d99aca023e1cdb1e335fda520370cb243b72a85e7d5e87e0749593f354",
@@ -29,7 +29,7 @@ PACKAGES = {
 }
 
 
-def compare(args, name, sha, writer):
+def compare(args, name, sha, writer, out):
     src = args.work / f"{name}.tar"
     archive = (args.crates / f"{name}.crate" if name in PACKAGES
                else args.inputs / f"{name}.tar.gz")
@@ -62,15 +62,10 @@ def compare(args, name, sha, writer):
         if new[0] != old[0] or new[2] != old[2] or new[1] > old[1]:
             raise ValueError(f"Frame exceeds previous budget for {name}")
     hashes = {k: digest(p) for k, p in paths.items()}
-    for r in range(len(methods) + 1):
-        offset = max(0, r - 1)
-        for position, key in enumerate(methods[offset:] + methods[:offset], 1):
-            path = paths[key]
-            stats = restore(args, src, key, path, trust.get(key))
-            blocks = records.get(key, [])
-            writer.writerow(["extra", name, size, sha, key, path.stat().st_size, hashes[key],
-                             sum(b[1] for b in blocks) if blocks else "",
-                             "+".join(b[3] for b in blocks) or key, r, position, *stats, "yes"])
+    rotate(args, src, paths, trust, records, "extra", name, size, sha, methods, {}, writer, out)
+    if args.parallel_frames:
+        rotate(args, src, paths, trust, records, "extra", name, size, sha,
+               tuple(PARALLEL_SINGLE), PARALLEL_SINGLE, writer, out)
     if digest(src) != sha or any(digest(p) != hashes[k] for k, p in paths.items()):
         raise ValueError("Files changed during trial")
 
@@ -79,7 +74,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("lab", "previous-lab", "cli", "seven", "work", "inputs", "csv"):
         parser.add_argument("--" + arg, type=lambda s: Path(s).resolve(), required=True)
-    parser.add_argument("--revision", type=int, choices=(6, 7), default=6)
+    parser.add_argument("--parallel-frames", action="store_true")
+    parser.add_argument("--revision", type=int, choices=(6, 7, 8), default=6)
     parser.add_argument("--crates", type=Path, help="Cargo registry cache directory with .crate files")
     args = parser.parse_args()
     os.environ.pop(TRUST, None)
@@ -89,5 +85,5 @@ if __name__ == "__main__":
         writer.writerow(FIELDS)
         for name, sha in (CASES | PACKAGES if args.crates else CASES).items():
             print(name, flush=True)
-            compare(args, name, sha, writer)
+            compare(args, name, sha, writer, f)
             f.flush()

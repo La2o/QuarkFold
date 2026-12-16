@@ -28,16 +28,20 @@ def report(group, inputs, out, include_memory=False):
     if controls:
         parallel = ["v6-fast-parallel", *parallel, "7z-parallel"]
     split = len(serial)
-    methods = serial + parallel if group == "full" else serial
-    n = len(methods)
+    if group != "full":
+        parallel = [m for m in parallel if m != "small-parallel"] if controls else []
+    methods = serial + parallel
+    rounds = {m: (len(methods) if group == "full"
+                  else len(parallel) if m in parallel else len(serial)) for m in methods}
     if len(inputs) != {"single": 23, "full": 12, "extra": 8}[group]:
         raise ValueError(group)
     results = {}
     for name, rows in inputs.items():
-        if len(rows) != n * (n + 1) or len({r["sha256"] for r in rows}) != 1:
+        if len(rows) != sum(n + 1 for n in rounds.values()) or len({r["sha256"] for r in rows}) != 1:
             raise ValueError(name)
         archives = {}
         for m in methods:
+            n = rounds[m]
             samples = [r for r in rows if r["method"] == m]
             runs = [r for r in samples if int(r["round"])]
             if (sorted(int(r["round"]) for r in samples) != list(range(n + 1))
