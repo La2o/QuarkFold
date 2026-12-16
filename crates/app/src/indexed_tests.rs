@@ -1,4 +1,5 @@
 use super::*;
+use quarkfold_engine::QfoldMode;
 
 fn run(app: &App, ctx: &Context, task: Task) -> anyhow::Result<Done> {
     let job = app.job_for(&task);
@@ -14,14 +15,12 @@ fn indexed_is_default_and_waits_for_password_confirmation() {
     let mut app = App::with_args(&ctx, std::iter::once(root.clone()));
     assert_eq!(app.format, Some(Format::Qf));
     let create = Task::Create(vec![root.clone()], "sample.qfold".into());
-    app.deduplicate = true;
-    app.deep_deduplicate = true;
     let job = app.job_for(&create);
-    assert_eq!(job.options.qfold_mode, QfoldMode::V6);
+    assert_eq!(job.options.qfold_mode, QfoldMode::Auto);
     assert!(!job.options.deduplicate && !job.options.deep_deduplicate);
     assert_eq!(
         app.job_for(&Task::Bench(vec![root])).options.qfold_mode,
-        QfoldMode::V6
+        QfoldMode::Auto
     );
     assert_eq!(
         app.job_for(&Task::Create(vec![], "sample.zip".into()))
@@ -47,9 +46,12 @@ fn adaptive_settings_stay_in_their_scope() {
     assert!(job.options.thorough);
     assert_eq!(job.options.memory_mib, 64);
     assert!(app.job_for(&Task::Bench(vec![])).options.thorough);
-    app.qfold_mode = QfoldMode::Indexed;
-    assert_eq!(app.job_for(&create).options.qfold_mode, QfoldMode::Indexed);
-    app.qfold_mode = QfoldMode::Legacy;
+    assert!(
+        app.job_for(&Task::Preview(vec![], Format::Qf))
+            .options
+            .thorough
+    );
+    app.format = None;
     assert!(!app.job_for(&create).options.thorough);
     assert!(
         !app.job_for(&Task::Create(vec![], "demo.zip".into()))
@@ -155,7 +157,6 @@ fn encrypted_selection_preserves_requested_paths_when_prompting() -> anyhow::Res
 fn v6_password_and_selection() -> anyhow::Result<()> {
     let ctx = Context::default();
     let mut app = App::with_args(&ctx, std::iter::empty());
-    assert_eq!(app.qfold_mode, QfoldMode::V6);
     assert_eq!(app.preset, Preset::Balanced);
     app.pending = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR"))];
     app.format = Some(Format::Qf);
@@ -293,5 +294,57 @@ fn recovery_repairs_a_separate_copy_of_an_arbitrary_file() -> anyhow::Result<()>
     assert!(matches!(result, Done::Repaired(path, 1) if path == output));
     assert_eq!(fs::read(output)?, original);
     assert_eq!(fs::read(source)?, damaged);
+    Ok(())
+}
+
+#[test]
+fn older_archives_read_normally_and_edits_create_a_new_v6_copy() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let ctx = Context::default();
+    let mut app = App::with_args(&ctx, std::iter::once(root.to_owned()));
+    let source = root.join("old.txt");
+    fs::write(&source, b"previous archive")?;
+    // Only the fixture generator chooses an older writer.
+    for (v, mode) in [(2, QfoldMode::Legacy), (5, QfoldMode::Indexed)] {
+        let mut fixture = Job::default();
+        fixture.options.qfold_mode = mode;
+        let archive = root.join(format!("v{v}.qfold"));
+        quarkfold_engine::create(&archive, std::slice::from_ref(&source), &fixture)?;
+        let original = fs::read(&archive)?;
+        assert_eq!(original[7], v);
+        let Done::Open(_, entries, indexed) = run(&app, &ctx, Task::Open(archive.clone()))? else {
+            panic!("Expected an archive");
+        };
+        assert_eq!(indexed, v == 5);
+        assert_eq!(entries[0].name, "old.txt");
+        assert!(matches!(
+            run(&app, &ctx, Task::Test(archive.clone()))?,
+            Done::Tested(..)
+        ));
+        let restored = root.join(format!("v{v}-restored"));
+        run(&app, &ctx, Task::Extract(archive.clone(), restored.clone()))?;
+        assert_eq!(fs::read(restored.join("old.txt"))?, b"previous archive");
+        app.format = Some(Format::Zip);
+        let changes = quarkfold_engine::Edits {
+            rename: vec![("old.txt".into(), "new.txt".into())],
+            ..Default::default()
+        };
+        let copy = root.join(format!("v{v}-edited.qfold"));
+        run(
+            &app,
+            &ctx,
+            Task::Edit(archive.clone(), copy.clone(), changes),
+        )?;
+        assert_eq!(fs::read(&archive)?, original);
+        assert_eq!(&fs::read(&copy)?[..8], b"QFAR\r\n\x1a\x06");
+        let out = root.join(format!("v{v}-selected"));
+        run(
+            &app,
+            &ctx,
+            Task::ExtractSelected(copy, out.clone(), vec!["new.txt".into()]),
+        )?;
+        assert_eq!(fs::read(out.join("new.txt"))?, b"previous archive");
+    }
     Ok(())
 }

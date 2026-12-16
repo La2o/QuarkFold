@@ -428,7 +428,15 @@ impl<'a> Scan<'a> {
                 } else {
                     1
                 };
-                let mut input = BufReader::new(protection::reader(buffered(file), self.job)?);
+                // Indexed archives seek between the header, trailer and directory
+                // before reading payloads. Avoid reading 128 KiB on each probe.
+                // Password-protected streams keep the larger ciphertext buffer.
+                let file = if self.job.has_password() {
+                    buffered(file)
+                } else {
+                    BufReader::with_capacity(8 << 10, file)
+                };
+                let mut input = BufReader::new(protection::reader(file, self.job)?);
                 let prefix = io::BufRead::fill_buf(&mut input)?;
                 if indexed::signature(prefix) {
                     self.indexed = true;

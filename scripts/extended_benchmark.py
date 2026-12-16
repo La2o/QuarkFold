@@ -113,8 +113,11 @@ def trial(cli, method, source, threads, expected, work):
 def run(args):
     if args.runs < 5 or not 1 <= args.threads <= 64:
         raise ValueError("Use at least 5 measured rounds and 1–64 threads")
+    selected = list(METHODS)
+    if b"--deduplicate" not in subprocess.check_output([args.cli.resolve(), "create", "--help"]):
+        selected = [m for m in selected if m not in CREATE_FLAGS]
     executables = {m: (args.previous if m == "previous" else args.cli).resolve()
-                   for m in METHODS}
+                   for m in selected}
     hashes = {exe: digest(exe) for exe in set(executables.values())}
     if len(set(hashes.values())) < 2:
         print("Warning: both binaries are identical. Use this run for validation only.",
@@ -133,7 +136,7 @@ def run(args):
             expected.update({f"{name}/{p}": h for p, h in fingerprint(source).items()})
             identity = hashlib.sha256(repr(sorted(expected.items())).encode()).hexdigest()
             size = sum(p.stat().st_size for p in source.rglob("*") if p.is_file())
-            methods = list(METHODS)
+            methods = selected.copy()
             for i in range(args.runs + 1):
                 for method in methods:
                     cli = executables[method]
@@ -164,16 +167,19 @@ def render(path):
         raise ValueError("No benchmark rows found")
     print("| Input | Method | Archive (bytes) | Saved | Create (ms) | Test (ms) | Extract (ms) |")
     print("|---|---|---:|---:|---:|---:|---:|")
+    selected = list(METHODS)
+    if not any(m in next(iter(groups.values())) for m in CREATE_FLAGS):
+        selected = [m for m in selected if m not in CREATE_FLAGS]
     for name, methods in groups.items():
         rows = [row for runs in methods.values() for row in runs.values()]
         inputs = {(int(r["bytes"]), r["input_sha256"], r["threads"]) for r in rows}
         rounds = set(range(1, 1 + max(int(r["run"]) for r in rows)))
-        if (len(inputs) != 1 or methods.keys() != METHODS.keys() or len(rounds) < 5
+        if (len(inputs) != 1 or methods.keys() != set(selected) or len(rounds) < 5
                 or any(runs.keys() != rounds for runs in methods.values())):
             raise ValueError(f"Inconsistent measurements for {name}")
         size = inputs.pop()[0]
         stats = {m: [median(float(row[k]) for row in methods[m].values()) for k in METRICS]
-                 for m in METHODS}
+                 for m in selected}
         best = [min(values) for values in zip(*stats.values())]
         close = [sum(v[i] - b < 1 for v in stats.values()) > 1 for i, b in enumerate(best)]
         for method, values in stats.items():

@@ -854,8 +854,8 @@ impl App {
                 ui.set_width(492.);
                 dialog_title(ui, Icon::Add, "Create archive", c);
                 selection(ui, &self.pending, c);
-                let settings = |app: &Self| (app.format, app.preset, app.qfold_mode, app.memory_mib,
-                    app.deduplicate, app.deep_deduplicate, app.thorough, app.protect, app.max_cpu);
+                let settings = |app: &Self| (app.format, app.preset, app.memory_mib,
+                    app.thorough, app.protect, app.max_cpu);
                 let before = settings(self);
                 ScrollArea::vertical()
                     .id_salt("create-options")
@@ -916,7 +916,6 @@ impl App {
                         .clicked() {
                         let files = std::mem::take(&mut self.pending);
                         self.benchmark_inputs = files;
-                        self.benchmark_mode = if self.format == Some(Format::Qf) { self.qfold_mode } else { QfoldMode::V6 };
                     }
                     if ui.button("Cancel").clicked() {
                         self.pending.clear();
@@ -928,9 +927,6 @@ impl App {
             }
             if self.pending.is_empty() {
                 self.preview = None;
-                self.qfold_mode = QfoldMode::V6;
-                self.deduplicate = false;
-                self.deep_deduplicate = false;
                 self.protect = false;
                 self.checkpoint = None;
             }
@@ -956,7 +952,7 @@ impl App {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Copy results").on_hover_text("Copy numeric results for a spreadsheet, without filenames.").clicked() {
-                            ctx.copy_text(dialogs::comparison_tsv(&self.results, self.benchmark_preset, self.benchmark_mode, self.thorough, self.memory_mib, if self.max_cpu { self.available_threads } else { self.available_threads.min(8) }));
+                            ctx.copy_text(dialogs::comparison_tsv(&self.results, self.benchmark_preset, self.thorough, self.memory_mib, if self.max_cpu { self.available_threads } else { self.available_threads.min(8) }));
                         }
                     });
                 });
@@ -972,7 +968,7 @@ impl App {
                     .id_salt("comparison-table")
                     .max_height((ctx.content_rect().height() - 320.).max(92.))
                     .auto_shrink([false, true])
-                    .show(ui, |ui| result_table(ui, &ordered, self.benchmark_mode, c));
+                    .show(ui, |ui| result_table(ui, &ordered, c));
                 ui.add_space(8.);
                 ui.horizontal(|ui| {
                     ui.label("Part size");
@@ -1002,14 +998,7 @@ impl App {
                     ui.label(format!("Save the smallest copy (.{}) or choose ZIP for sharing. No recompression needed.", format.ext()));
                 }
                 if format == Format::Qf {
-                    ui.colored_label(
-                        c.amber,
-                        match self.benchmark_mode {
-                            QfoldMode::Legacy => "Requires a reader that supports QFold v2.",
-                            QfoldMode::Indexed => "Requires a reader that supports QFold v5.",
-                            _ => "QFold v6 requires QuarkFold 0.5.0 or later.",
-                        },
-                    );
+                    ui.colored_label(c.amber, "QFold v6 requires QuarkFold 0.5.0 or later.");
                 }
                 action_row(ui, |ui| {
                     let choice = if primary(ui, &format!("Save .{}…", format.ext())) {
@@ -1059,7 +1048,6 @@ fn creation_actions_fit_the_minimum_window_in_both_themes() {
     let mut app = App::with_args(&ctx, std::iter::once(root));
     app.pending = vec![PathBuf::from("project-".repeat(32))];
     app.format = Some(Format::Qf);
-    app.deduplicate = true;
     let viewport = Rect::from_min_size(Pos2::ZERO, vec2(830., 480.));
     for dark in [false, true] {
         app.dark = dark;

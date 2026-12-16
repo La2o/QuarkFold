@@ -19,7 +19,7 @@ QF = "qfold/balanced"
 TAR = "tar.zst/balanced"
 
 
-def display(method):
+def display(method, version="v5"):
     tool, setting = method.split("/")
     if tool == "7za":
         return "7-Zip ZIP -mx5" if setting == "zip5" else f"7-Zip 7z -mx{setting}"
@@ -32,7 +32,7 @@ def display(method):
     if setting in ("dedup", "deep"):
         return f"QFold legacy {setting}"
     if tool == "qfold":
-        return f"QFold v5 {setting}"
+        return f"QFold {version} {setting}"
     return f"QF CLI {tool} {setting}"
 
 
@@ -83,7 +83,7 @@ def mid(rows, name):
     return median(float(r[name]) for r in rows)
 
 
-def render_table(name, cases):
+def render_table(name, cases, version="v5"):
     size = int(cases[QF][0]["input_bytes"])
     yield f"### {TITLES.get(name, name)}"
     yield ""
@@ -98,12 +98,13 @@ def render_table(name, cases):
         for op in ("create", "extract"):
             field = op + "_peak_kib"
             ram.append(f"{mid(rows, field)/1024:.1f}" if all(r[field] for r in rows) else "—")
-        yield (f"| {display(method)} | {packed:,.0f} | {packed*100/size:.2f}% | "
+        yield (f"| {display(method, version)} | {packed:,.0f} | {packed*100/size:.2f}% | "
                f"{ms[0]:,.2f} | {ms[1]:,.2f} | {ms[2]:,.2f} | {ram[0]} | {ram[1]} |")
     yield ""
 
 
 def report(data, label="0.3.0"):
+    version = "v5" if any("qfold/dedup" in c for c in data.values()) else "v6"
     count = sum(len(cases) for cases in data.values())
     yield f"# Archive trials · QuarkFold {label}"
     yield ""
@@ -125,17 +126,17 @@ def report(data, label="0.3.0"):
     yield "## Public corpora"
     yield ""
     for name in PUBLIC:
-        yield from render_table(name, data[name])
+        yield from render_table(name, data[name], version)
     yield "## Supplementary folders"
     yield ""
     for name in ("rust-source", "extra-checks"):
         if name in data:
-            yield from render_table(name, data[name])
+            yield from render_table(name, data[name], version)
     yield "## Individual files"
     yield ""
     yield "Both columns use the same QuarkFold CLI on Balanced. Each file was archived separately. See [individual.csv](individual.csv) for memory and integrity-test measurements."
     yield ""
-    yield "| File | QFold v5 bytes | tar.zst bytes | QFold create ms | tar.zst create ms | QFold extract ms | tar.zst extract ms |"
+    yield f"| File | QFold {version} bytes | tar.zst bytes | QFold create ms | tar.zst create ms | QFold extract ms | tar.zst extract ms |"
     yield "|---|---:|---:|---:|---:|---:|---:|"
     for name, cases in data.items():
         if "/" in name:
@@ -150,7 +151,7 @@ def report(data, label="0.3.0"):
     yield ""
     for name in data:
         if "/" not in name and name not in (*PUBLIC, "rust-source", "extra-checks"):
-            yield from render_table(name, data[name])
+            yield from render_table(name, data[name], version)
 
 
 if __name__ == "__main__":

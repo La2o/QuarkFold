@@ -1,6 +1,9 @@
 //! Isolated single-file research example. See QFOLD-V7.md.
 #[path = "v7_research/codec.rs"]
 mod codec;
+#[cfg(feature = "v7-lab")]
+#[path = "v7_research/dense.rs"]
+mod dense;
 #[path = "v7_research/filters.rs"]
 mod filters;
 #[path = "v7_research/patch.rs"]
@@ -372,6 +375,11 @@ fn unpack_with(file: File, out: &mut File, mut base: Option<Base<impl Read + See
         checksum: crc32fast::Hasher::new(),
     };
     let magic = input.field::<8>()?;
+    #[cfg(feature = "v7-lab")]
+    if &magic == dense::MAGIC {
+        ensure!(base.is_none(), "Standalone archive cannot use a base");
+        return dense::unpack(input, out);
+    }
     ensure!(
         &magic == MAGIC || &magic == INITIAL || &magic == INCREMENTAL,
         "Unknown research format"
@@ -468,6 +476,15 @@ fn run(op: &str, src: &Path, dst: &Path, base: Option<&Path>) -> Result<Stats> {
     let dir = dst.parent().context("Invalid destination")?;
     let base = base.map(File::open).transpose()?;
     let (file, stats) = match op {
+        #[cfg(feature = "v7-lab")]
+        "small" => {
+            ensure!(base.is_none(), "Standalone archive cannot use a base");
+            ensure!(
+                dst.extension().is_some_and(|s| s == "q7lab"),
+                "Use .q7lab for research files"
+            );
+            (dense::pack(src, dir)?, Stats::default())
+        }
         "pack" | "train" | "control" | "baseline" => {
             ensure!(
                 dst.extension().is_some_and(|s| s == "q7lab"),
@@ -490,7 +507,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().collect();
     ensure!(
         (4..=5).contains(&args.len()),
-        "Usage: v7_research <pack|train|control|baseline|unpack> INPUT OUTPUT [RAW_BASE]\n       v7_research retain INPUT OUTPUT_STEM [BASE.qfold]\n       v7_research recover INPUT OUTPUT [BASE.qfold]"
+        "Usage: v7_research <pack|train|control|baseline|small (v7-lab)|unpack> INPUT OUTPUT [RAW_BASE]\n       v7_research retain INPUT OUTPUT_STEM [BASE.qfold]\n       v7_research recover INPUT OUTPUT [BASE.qfold]"
     );
     let op = args[1].to_str().context("Bad operation")?;
     let src = Path::new(&args[2]);

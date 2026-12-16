@@ -6,6 +6,7 @@
 
 | Question | Results | What to compare |
 | --- | --- | --- |
+| Can v7 match v6 Small’s compression? | [Standalone file results](v7-small/README.md) · [Patch recovery](v7-ordered-next/RESULTS.md) | Compare payload and restore time separately. The lab omits file metadata. |
 | Can I extract a single stream faster? | [Small restore budget](single-restore/README.md) · [Calgary and Canterbury](compact-081/README.md) | Compare one-thread restores of newly encoded archives separately from memory improvements on existing archives. |
 | Does v7 need to reread moved data? | [Short rotations and ordered writes](v7-rotation/RESULTS.md) | Check time, peak memory and reread bytes against earlier v7 and standalone v6. |
 | How much space do I save per second? | [Four public corpora](efficiency/RESULTS.md) · [SQLite, ZIP, small files and Parquet](workloads-080/RESULTS.md) | Compare archive size and creation rate together. A negative rate means the archive grew. |

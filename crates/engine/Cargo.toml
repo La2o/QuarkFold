@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+v7-lab = []
+
 [dependencies]
 ppmd-turbo = "0.2.3"
 memchr = "2"

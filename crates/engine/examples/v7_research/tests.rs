@@ -369,3 +369,39 @@ fn retention_rejects_multi_file_and_corrupt_bases() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(feature = "v7-lab")]
+#[test]
+fn small_checks_multiple_frames_corruption_and_atomic_publication() -> Result<()> {
+    roundtrip(&[], "small")?;
+    roundtrip(&random(quarkfold_engine::v7_lab::FRAME + 47), "small")?;
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("in");
+    let arc = dir.path().join("small.q7lab");
+    let dst = dir.path().join("out");
+    fs::write(&src, b"words words words".repeat(2048))?;
+    assert!(run("small", &src, &arc, Some(&src)).is_err());
+    run("small", &src, &arc, None)?;
+    let bytes = fs::read(&arc)?;
+    assert_eq!(&bytes[..8], dense::MAGIC);
+    assert!(run("unpack", &arc, &dst, Some(&src)).is_err());
+    for at in [7, 8, 16, 17, 21, 22, 26, 30, 34, bytes.len() - 36] {
+        let mut bad = bytes.clone();
+        bad[at] ^= 1;
+        let end = bad.len() - 4;
+        let check = crc32fast::hash(&bad[..end]);
+        bad[end..].copy_from_slice(&check.to_le_bytes());
+        fs::write(&arc, bad)?;
+        assert!(run("unpack", &arc, &dst, None).is_err());
+        assert!(!dst.exists());
+    }
+    for bad in [
+        bytes[..bytes.len() - 1].to_vec(),
+        [bytes.as_slice(), &[0]].concat(),
+    ] {
+        fs::write(&arc, bad)?;
+        assert!(run("unpack", &arc, &dst, None).is_err());
+        assert!(!dst.exists());
+    }
+    Ok(())
+}

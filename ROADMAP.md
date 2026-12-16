@@ -1,6 +1,15 @@
 # QuarkFold roadmap
 
-**QuarkFold 0.8.0** keeps indexed v6 Balanced as the default in the desktop app and CLI. Select v5 to share with 0.4.0 users. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+**QuarkFold 0.8.0** keeps indexed v6 Balanced as the default in the desktop app and CLI. The 0.9.0 desktop and CLI use v6 for all new QFold archives and retain the old readers. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+
+## 0.9.0
+
+- [x] Use the current stable QFold format automatically for create, compare and edited copies. Check retired CLI switches, older archives, indexed selections and the desktop queue.
+- [x] [Compare v7 standalone Small](benchmarks/v7-small/README.md) on all 23 inputs, including the extra-space v6 control. All 1,495 restores passed. Seven payloads shrank. Twelve still used PPMd.
+- [x] [Overlap output writes and hashing](benchmarks/v7-ordered-next/RESULTS.md). Recovery improved on nine of ten patches and all three synthetic moves. All 588 restores passed.
+- [x] Test a signed preview upgrade on the Android 15 x86-64 emulator. Updating 0.8.0-preview1 to 0.9.0-preview1 preserved the signing identity and launched successfully.
+- [ ] Find a faster lossless alternative for the remaining PPMd frames without increasing their payload sizes. Measure creation time before considering promotion.
+- [ ] Add indexed directories and selective extraction to the standalone v7 lab. Keep lab records outside stable archives until the complete feature set and compatibility tests pass.
 
 ## 0.8.0 release
 
@@ -177,7 +186,7 @@ Keep prototypes isolated from the archive writer and from private research. Chec
 - [x] [Reduce the cost of scattered output in v7](QFOLD-V7.md#reading-nearby-references-in-target-order). Retest the 96 MiB permutation alongside ten real patches and standalone v6.
 - [x] [Resume output verification after gaps close](QFOLD-V7.md#hashing-completed-output-ranges) without adding another full-size scratch file. In [486 timed restores](benchmarks/v7-prefix/RESULTS.md), the 96 MiB permutation needed 88,064,207 reread bytes, down 4.53%. The grouped 64 MiB move needed 22.47% fewer. The 36 MiB case was unchanged. Standalone v6 still restored nine of ten real patch targets faster on repeat.
 - [x] [Read a short moved tail ahead](QFOLD-V7.md#reading-a-short-moved-tail-ahead). The 36 MiB move avoided all 33,552,694 staging reread bytes at the cost of reading 4,210,688 extra base payload bytes. [Ten patch targets](benchmarks/v7-rotation/RESULTS.md) recovered faster with the ordered write pipeline, with a median 13.2% time reduction and 1.09 MiB more peak memory.
-- [ ] Reduce the v7 recovery gap to standalone v6 on nine of ten real patch targets. Retest both larger synthetic moves, which took slightly longer in the final run.
+- [ ] Reduce the v7 recovery gap to standalone v6 on nine of ten real patch targets. The latest ordered pipeline improved both larger synthetic moves but v6 retained its lead.
 
 ## 0.5.0 history
 

@@ -1,10 +1,74 @@
 """Check current archives and optionally exercise the 0.4.0 and 0.5.0 readers."""
 import argparse
+import base64
 import hashlib
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+
+
+# Fixed archives from the released 0.8.0 Windows CLI. v2 and v5 contain
+# sample.txt, v3 stores identical files, and v4 stores a shared section.
+# The current CLI must be able to restore every version without writing one.
+LEGACY = {
+    2: (
+        "UUZBUg0KGgICAAgAAGYAAACxmHGUKLUv/QAI7QIAsoMNFaA5YwBEtJcWlT16646k3FLW920xZUCRkuFQ24iNU"
+        "ctW+85ERKh5zsKnin+q6P/YwgIjKciuDSCwEhHTASDxg6UUXGNCEqQATHcRBaYdBmfhGGurQMDh2AS8/wAIAA"
+        "AAAAAAsZhxlA=="
+    ),
+    3: (
+        "UUZBUg0KGgMCAAoKAMcAAADxxKk9KLUv/QBQFAMAxANmaXJzdC5iaW4AMDAwMDY0NAAwMjQ3MDMzMjQxNjAwA"
+        "DAwMTEwMTQAMHVzdGFyICAwMFF1YXJrRm9sZAoNAPP9LTkGEIANhM9SxBoukjsBOAYGYBUz2c0MV04Aw7kJIA"
+        "FMAAAIUQEA/P85EAJMAAAIYQEA/P85EAJMAAAIawEA/P85EAJMAAAIbwEA/P85EAJNAQCIZGNvcHkwMDAwMDE"
+        "wNjczAFEGAP3lfgAG1ALmGhCQvQELCMhOxK+CK/8ACgoAAAAAAPHEqT0="
+    ),
+    4: (
+        "UUZBUg0KGgQCAAAEAHAAAABlmy/RKLUv/QBA3AIAdANmaXJzdC5iaW4AMDAwMDY0NDAwMDI0NzAzMzI0MTYwM"
+        "TEwMTQAMHVzdGFyICBRdWFya0ZvbGQKDQDz/S05gnAEYAHYIBAgALRmkIAvEAeLv7gY3Fi5zE0ACU0AAAhRAQ"
+        "D8/zkQAgIAAAQAJwAAAPcLiM4otS/9AECUAABQYXJrRm9sZApRdQEA8//NCxJNAAAIawEA/P85EAICAAAEAIg"
+        "AAAC4hgkPKLUv/QBAlAAAUG9sZApRdWFya0YBAPP/zQsSVQMA9ANkY29weS5iaW4AMDAwMDY0NDAwMDQwMDA0"
+        "NQAwNzAzMzI0MTYxMDcxMABSdXN0YXIgIAMACgABAAAIAAMAAgAPANv7IwRiTsBowBIIRwAWgA0CgQiA2QwS8"
+        "AVi7BQWkGNFMIibjl8FVwIACgAAIgAAADHP01IotS/9ABDNAABwYXJrRm9sZApRdWVuZAACANfhflJB/4IE/w"
+        "AKDAAAAAAAbAzXPg=="
+    ),
+    5: (
+        "UUZBUg0KGgUCZAAAABoAAACrsje9KLUv/QAAjQAAUFF1YXJrRm9sZAoBANepIAH/ZAAAAAAAAACrsje9KLUv/"
+        "SA5ZQEAFAIBAAAAAGQAgENtOAAKAHNhbXBsZS50eHQBGgAAAKuyN70DAEvlD4wegBE1AAAAAAAAADkAAAAAAA"
+        "AAcudzNVQUKpRxbmsuGPLJGO/40DHj8SUarKbq/Cj3lStRRjVJRFgNCg=="
+    ),
+}
+
+
+def check_version(path, version):
+    with path.open("rb") as f:
+        if f.read(8) != b"QFAR\r\n\x1a" + bytes([version]):
+            raise ValueError(f"Expected QFold v{version} in {path}")
+
+
+def check_legacy(cli, previous, work):
+    shared = b"QuarkFold\n" * 65536
+    for version, encoded in LEGACY.items():
+        name = f"v{version}"
+        archive = work / (name + ".qfold")
+        archive.write_bytes(base64.b64decode(encoded, validate=True))
+        check_version(archive, version)
+        if version in (2, 5):
+            files = {"sample.txt": b"QuarkFold\n" * 10}
+        else:
+            files = {"first.bin": shared, "copy.bin": shared + (b"end" if version == 4 else b"")}
+        run(cli, work, "list", archive)
+        run(cli, work, "test", archive)
+        check_restore(cli, work, archive, name, files)
+        if previous:
+            run(previous, work, "test", archive)
+            check_restore(previous, work, archive, name + "-previous", files)
+        if version == 5:
+            check_restore(cli, work, archive, "v5-selected", files, "sample.txt")
+            run(cli, work, "edit", archive, "upgraded.qfold", "--rename", "sample.txt", "new.txt")
+            check_version(work / "upgraded.qfold", 6)
+            check_restore(cli, work, "upgraded.qfold", "upgraded", {"new.txt": files["sample.txt"]})
+        print(f"Verified v{version} fixture")
 
 
 def run(cli, work, *args, reject=False):
@@ -42,19 +106,16 @@ def main():
         (work / "sample").mkdir()
         for path, data in files.items():
             (work / path).write_bytes(data)
-        for name, flags, version in [
-            ("default", [], 6), ("small", ["--preset", "small"], 6),
-            ("v5", ["--v5"], 5), ("indexed", ["--indexed"], 5),
-            ("legacy", ["--legacy"], 2),
+        check_legacy(cli, previous, work)
+        for name, flags in [
+            ("default", []), ("small", ["--preset", "small"]), ("thorough", ["--thorough"]),
         ]:
             archive = name + ".qfold"
             run(cli, work, "create", archive, "sample", *flags)
-            if (work / archive).read_bytes()[:8] != b"QFAR\r\n\x1a" + bytes([version]):
-                raise ValueError(f"Expected QFold v{version} in {archive}")
+            check_version(work / archive, 6)
             run(cli, work, "test", archive)
             check_restore(cli, work, archive, name, files)
-            if version >= 5:
-                check_restore(cli, work, archive, name + "-selected", {member: shared}, member)
+            check_restore(cli, work, archive, name + "-selected", {member: shared}, member)
             if name == "default":
                 # Indexed previews share the v6 payload layout and use a distinct magic.
                 preview = "preview.q6lab"
@@ -62,14 +123,13 @@ def main():
                 run(cli, work, "test", preview)
                 check_restore(cli, work, preview, "preview", files)
             if previous:
-                run(previous, work, "test", archive, reject=version == 6)
-                if version < 6:
-                    check_restore(previous, work, archive, name + "-previous", files)
-            print(f"Verified {archive} (v{version})")
+                run(previous, work, "test", archive, reject=True)
+            print(f"Verified {archive} (v6)")
         # Check that optional restart state is independent of the archive.
         for name in ("first", "retry"):
             archive = name + ".qfold"
             run(cli, work, "create", archive, "sample", "--resume", "frames", "--preset", "small")
+            check_version(work / archive, 6)
             check_restore(reader, work, archive, name, files)
         if not any((work / "frames").glob("*.qfc")):
             raise ValueError("No restart frames written")
@@ -81,12 +141,15 @@ def main():
         del edited[member]
         edited["notes.txt"] = b"notes"
         edited["sample/changed.txt"] = edited.pop("sample/data.txt")
+        check_version(work / "edited.qfold", 6)
         check_restore(reader, work, "edited.qfold", "edited", edited)
         run(cli, work, "edit", "retry.qfold", "retry.qfold", "--remove", member, reject=True)
         if (work / "retry.qfold").read_bytes() != original:
             raise ValueError("Edit changed the original")
         print("Verified checkpointed and edited v6 archives")
-        run(cli, work, "create", "invalid.qfold", "sample", "--v5", "--legacy", reject=True)
+        for flag in ("--v5", "--indexed", "--legacy", "--deduplicate", "--deep-deduplicate"):
+            run(cli, work, "create", "invalid.qfold", "sample", flag, reject=True)
+            run(cli, work, "bench", "sample", flag, reject=True)
         run(cli, work, "create", "invalid.q6lab", "sample", reject=True)
         if any(work.glob("invalid.*")):
             raise ValueError("Rejected creation left an archive")

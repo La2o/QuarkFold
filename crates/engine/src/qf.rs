@@ -9,6 +9,8 @@ mod dense;
 mod encoder;
 mod four;
 mod hybrid;
+#[cfg(feature = "v7-lab")]
+pub mod v7_lab;
 pub(crate) const LARGE: usize = 4 << 20;
 pub(crate) use hybrid::{diverse, use_window};
 mod rows;

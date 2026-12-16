@@ -4,6 +4,20 @@
 
 This [Rust example](crates/engine/examples/v7_research.rs) reads one regular file and restores its bytes. Its test extension is `.q7lab`. The desktop app and production CLI do not use this format. Keep originals. The example has no encryption, file names, timestamps, directory tree, recovery records or selective extraction. Use stable, non-sensitive input copies and a separate empty output path. The format can change.
 
+## Standalone Small at a fixed payload limit
+
+The optional revision 4 writer spends more creation time to find fast encodings that fit the equivalent v6 Small frame. The [single-file measurements](benchmarks/v7-small/README.md) include all 23 cases. Seven changed codec. Twelve still needed PPMd. V7 Small beat 7-Zip on restore time for 11 of 23, compared with 22 for the v6 option that permits extra space.
+
+```sh
+cargo build --release --locked -p quarkfold-engine --example v7_research --features v7-lab
+target/release/examples/v7_research small input.bin small.q7lab
+target/release/examples/v7_research unpack small.q7lab restored.bin
+```
+
+The [writer](crates/engine/examples/v7_research/dense.rs) stores one regular file in independent 4 MiB records, with a shorter final record if needed. Revision 4 has a separate signature, no dictionary and no base. Each frame carries a one-byte method, original size, packed size and CRC32, each integer a little-endian u32. The stream ends with the SHA-256 of the restored file and a CRC32 of everything preceding that checksum. The reader checks the sizes before allocation, rejects extra bytes and publishes only after verification.
+
+The [codec](crates/engine/src/qf/v7_lab.rs) computes the ordinary Small choice on the same bytes. For dense model winners of at least 4 KiB, it prefers Zstandard 19 if the result fits. Otherwise it tries Brotli 11, normalizing relative addresses when the branch probe succeeds. Tag 14 represents Brotli and tag 15 adds the reversible address transform. If both trials are larger it keeps the original representation. This bounds the payload for matching frame boundaries. File metadata, cross-file deduplication and recovery features differ from a complete v6 archive. The stable app neither writes nor opens this lab format.
+
 ## Try it
 
 Use a repository checkout with Rust and Cargo. Replace the sample paths with two versions of a file. On Windows the executable has a `.exe` suffix.
@@ -33,7 +47,7 @@ For incremental `pack` and `unpack`, **keep the exact uncompressed base**. The r
 
 ## Current writer and incremental revision 3
 
-**Standalone archives still use revision 2.** For normal creation and target training, the writer groups adjacent unmatched chunks into literal records up to 512 KiB. It flushes each group before a reference. The index keeps the individual chunk boundaries. A history reference can therefore point into an earlier grouped record. This gives Zstandard a larger context without changing the decoder. The `baseline` command disables grouping and reproduces the previous revision 2 encoding policy.
+**The ordinary standalone pack and train commands use revision 2.** For normal creation and target training, the writer groups adjacent unmatched chunks into literal records up to 512 KiB. It flushes each group before a reference. The index keeps the individual chunk boundaries. A history reference can therefore point into an earlier grouped record. This gives Zstandard a larger context without changing the decoder. The `baseline` command disables grouping and reproduces the previous revision 2 encoding policy.
 
 **Incremental creation uses revision 3.** The [patch module](crates/engine/examples/v7_research/patch.rs) tries a local dictionary for each changed chunk. Exact whole-chunk base and history matches keep their existing representation. For the remaining chunks, the encoder follows these steps.
 
@@ -505,4 +519,32 @@ Build the prior and final examples with the same engine. Use the cache and relea
 ```sh
 python -B benchmarks/v7-recovery/run.py --stream --record-rereads --grouped previous/v7_research.exe target/release/examples/v7_research.exe path/to/crate-cache artifacts/release-a25b05b artifacts/release-dcb5ca4 > local-rotation.csv
 python -B benchmarks/v7-rotation/report.py
+```
+
+### Overlapping output writes and SHA-256
+
+[Reader](crates/engine/examples/v7_research/stream.rs) · [Tables and raw measurements](benchmarks/v7-ordered-next/RESULTS.md) · [Byte comparison](benchmarks/v7-ordered-next/check_bytes.py)
+
+The previous output worker alternated writes with hashing and rereading completed ranges. The new worker sends each contiguous output range to an independent SHA-256 thread in destination order. A decoder, writer and checksum worker share three 512 KiB buffers. The writer uses two extra 256 KiB buffers only when it has to reread staged data. That limits output buffer capacity to 1.5 MiB for ordered writes and 2 MiB for scattered writes. Small ordered outputs under 2 MiB stay synchronous. This does not change the base checksum worker, staged publication rules or patch format.
+
+Before starting, the reader scans the schedule backwards to find the earliest base byte that each remaining group of references can still need. Where a reference fits entirely within the current piece and no earlier data is needed, it reads the dictionary directly from the decoded slice. It saves a suffix when a future dictionary crosses that boundary and compacts it only after enough input has arrived to amortize the copy. Overlaps, repeated references and short rotations retain the same bounds and validation.
+
+The benchmark compares warm-cache recovery with the lab at `8711362` on Windows x64 with a Ryzen 7 9800X3D. Both builds used the same engine and release dependencies. The initial trial changed the output pipeline alone. The final run also used the dictionary change. Each pass used one warmup of each method and all six possible method orders per input. The timing includes process startup and output I/O. Peak memory is the process working set. Quick-xml falls back to a full v6 archive and is excluded from patch counts.
+
+In the final run **nine of ten real patches** recovered faster than the previous v7 reader. The median change across pairs was **6.44% less time** and **0.05 MiB more peak memory**. The macOS CLI target took 1.34% longer on this Windows PC. The largest peak increase was 1.48 MiB for the Windows desktop target. Standalone v6 still restored nine real targets and all three synthetic controls faster.
+
+| Synthetic move | Prior v7 | New v7 | Prior peak | New peak |
+| --- | ---: | ---: | ---: | ---: |
+| 36 MiB rotation | 35.98 ms | ✅ 30.25 ms | 31.09 MiB | ✅ 30.53 MiB |
+| 96 MiB permutation | 124.97 ms | ✅ 118.75 ms | 36.80 MiB | ✅ 36.34 MiB |
+| 64 MiB grouped moves | 68.97 ms | ✅ 61.94 ms | ✅ 27.94 MiB | 28.75 MiB |
+
+Both runs passed all 504 timed restores and 84 warmups, including byte and cleanup checks. A separate writer comparison regenerated the base, full update and selected archive for all 14 pairs with each build. All 42 corresponding files matched byte for byte.
+
+To reproduce, build the old and new examples with the same engine and use the release inputs from the preceding trial. The first command measures recovery, the second checks both writers, and the third validates the committed CSVs and regenerates both tables.
+
+```sh
+python -B benchmarks/v7-recovery/run.py --stream --record-rereads --grouped previous/v7_research.exe target/release/examples/v7_research.exe path/to/crate-cache artifacts/release-a25b05b artifacts/release-dcb5ca4 > local-ordered.csv
+python -B benchmarks/v7-ordered-next/check_bytes.py previous/v7_research.exe target/release/examples/v7_research.exe path/to/crate-cache artifacts/release-a25b05b artifacts/release-dcb5ca4
+python -B benchmarks/v7-ordered-next/report.py
 ```
