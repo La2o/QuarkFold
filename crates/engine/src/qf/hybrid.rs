@@ -404,7 +404,8 @@ pub(super) fn decode_rows(mut data: &[u8], len: usize) -> io::Result<Vec<u8>> {
     }
     rows::decode(&bytes, len)
 }
-pub(super) fn restore(
+#[cfg(test)]
+fn restore(
     data: &[u8],
     len: usize,
     prior: &VecDeque<Vec<u8>>,
@@ -476,24 +477,21 @@ pub(super) fn restore_with<'a>(
         left -= n;
     }
     let [kind] = take(&mut data)?;
-    let plain;
-    if kind != 0 {
+    let decoded;
+    let mut remaining = if kind != 0 {
         let dict = if kind == 1 {
             &[][..]
         } else {
             dictionary(history(kind - 1)?).ok_or_else(invalid)?
         };
-        plain = zstd::bulk::Decompressor::with_dictionary(dict)?.decompress(data, left)?;
-        if plain.len() != left {
-            return Err(invalid());
-        }
+        decoded = zstd::bulk::Decompressor::with_dictionary(dict)?.decompress(data, left)?;
+        decoded.as_slice()
     } else {
-        if data.len() != left {
-            return Err(invalid());
-        }
-        plain = data.to_vec();
+        data
+    };
+    if remaining.len() != left {
+        return Err(invalid());
     }
-    let mut remaining = plain.as_slice();
     out.clear();
     out.reserve(len);
     for (start, bytes) in copies {
@@ -620,5 +618,41 @@ mod tests {
         assert!(restore(&[255, 255], 1024, &VecDeque::new(), &mut Vec::new()).is_err());
         assert!(!use_window([8 << 20, 8 << 20].into_iter()));
         assert!(use_window([8 << 20, 9 << 20].into_iter()));
+    }
+}
+
+#[cfg(test)]
+mod parser_fuzz {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn patch_references_match_the_restored_sources() {
+        // Two 4 KiB copies, at opposite ends of the eight-frame window.
+        let mut seed = vec![2, 0];
+        for (distance, start) in [(1, 0u32), (8, 4096)] {
+            seed.push(distance);
+            seed.extend(start.to_le_bytes());
+            seed.extend(0u32.to_le_bytes());
+            seed.extend(4096u32.to_le_bytes());
+        }
+        seed.push(0);
+        let frames: [[u8; 4096]; WINDOW] = std::array::from_fn(|i| [i as u8; 4096]);
+        crate::parser_fuzz::mutate_bytes(&seed, |data| {
+            let observed = Cell::new(0u8);
+            let mut out = Vec::new();
+            let result = restore_with(data, 8192, &mut out, |back| {
+                let i = usize::from(back).checked_sub(1).ok_or_else(invalid)?;
+                let frame = frames.get(i).ok_or_else(invalid)?;
+                observed.set(observed.get() | (1 << i));
+                Ok(frame.as_slice())
+            });
+            if result.is_ok() {
+                assert_eq!(out.len(), 8192);
+                assert_eq!(dependencies(data).unwrap(), observed.get());
+            } else {
+                assert_ne!(data, seed);
+            }
+        });
     }
 }

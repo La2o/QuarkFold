@@ -974,7 +974,9 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Sort by").color(c.muted));
                     for (i, title) in ["Smallest", "Fastest create", "Fastest test", "Most saved/s"].iter().enumerate() {
-                        ui.selectable_value(&mut self.result_sort, i, *title);
+                        let label = RichText::new(*title);
+                        let label = if self.result_sort == i { label.color(Color32::WHITE) } else { label };
+                        ui.selectable_value(&mut self.result_sort, i, label);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Copy results").on_hover_text("Copy numeric results for a spreadsheet, without filenames.").clicked() {
@@ -996,7 +998,7 @@ impl App {
                     .auto_shrink([false, true])
                     .show(ui, |ui| result_table(ui, &ordered, c));
                 ui.add_space(6.);
-                ui.label(RichText::new("Test measures verification only. Hover over speeds for elapsed time.").size(13.).color(c.muted));
+                ui.label(RichText::new("Test verifies the archive without restoring files. Lower times and higher speeds are better.").size(13.).color(c.muted));
                 ui.add_space(5.);
                 ui.horizontal(|ui| {
                     ui.label("Part size");

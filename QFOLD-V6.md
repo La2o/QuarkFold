@@ -67,6 +67,8 @@ Kinds 9–13 have no rolling dependencies. Kind 9 is a headerless LZMA stream wi
 
 A patch begins with a little-endian 16-bit copy count. Each copy gives a one-byte frame distance followed by three little-endian 32-bit fields for output offset, source offset and length. Copies must be ordered, in bounds and disjoint. The remaining gaps determine the exact literal length. A one-byte mode before the literals selects raw (0), plain Zstandard (1) or a Zstandard dictionary at distance mode minus one. The decoder rejects unavailable history and inconsistent lengths.
 
+The 0.10.0 development reader can reconstruct a queued patch in parallel once all its sources have passed their checksums. The copy table and optional dictionary determine which earlier frames it needs. Output remains ordered. This scheduling change leaves the v6 layout unchanged. [Read the comparison](benchmarks/restore-010/README.md).
+
 ## Writer changes in 0.6.0 development
 
 Small tries structured encodings early. Their sizes bound the LZMA and PPMd trials. Each trial can stop once its emitted output exceeds the best allowed size, since the encoder can only append bytes. Equal sizes retain the existing codec preference. The stored frame types and reader requirements are unchanged.
