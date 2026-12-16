@@ -31,6 +31,8 @@ Across 23 one-frame inputs, parallel extraction took 522.07 ms versus 637.00 ms 
 
 Across the eight additional TARs, parallel extraction went from 349.42 to 183.31 ms. The highest median peak decreased from 19.71 to 17.78 MiB. Calgary went from 57.92 to 35.47 ms in parallel. Its archive remained 787,357 bytes. Rust-embed accounts for most of the group improvement.
 
+For the next three reader improvements, see the [same-format comparison](../v7-parallel/README.md).
+
 ## What changed
 
 - **Dickens.** A native frame can contain multiple independent entropy streams. The [reader](../../crates/engine/examples/v7_research/bsc.rs) checks the local encoder fingerprint, validates the complete partition and assigns disjoint output slices to the existing worker pool. Single-frame archives can also use this path. This preserves the compressed bytes and avoids nested thread pools.

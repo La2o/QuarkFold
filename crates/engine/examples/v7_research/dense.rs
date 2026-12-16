@@ -226,6 +226,26 @@ pub(super) fn restore(
     pool.in_place_scope_fifo(|scope| records(input, out, left, max_tag, Some((scope, workers))))
 }
 
+const BUDGET: usize = 80;
+
+fn frame_cost(kind: u8, n: usize) -> usize {
+    // Plain LZMA keeps a dictionary alongside its output. Limit it
+    // to six active frames, reserving room for an ordered write.
+    // BSC entropy streams can use idle workers within the same pool.
+    // All native inverse sorts, even those inside mixed frames, must
+    // stay within two active tables. Use queue admission rather than
+    // blocking a worker that another nested Rayon job could need.
+    match kind {
+        0 | 2 => 8,
+        9 => 12,
+        // A partial tail only needs a fraction of the normal token
+        // and output buffers. It cannot be followed by another frame.
+        v7_lab::PAIRS if n <= 1 << 20 => 8,
+        BSC | WRAPPED | MIXED => 28,
+        _ => 20,
+    }
+}
+
 fn records(
     mut input: Reader,
     out: &mut File,
@@ -245,25 +265,17 @@ fn records(
         let n = left.min(FRAME as u64) as usize;
         let (kind, data, crc) = frame(&mut input, n, max_tag)?;
         if let Some((scope, workers)) = parallel {
-            // Plain LZMA keeps a dictionary alongside its output. Limit it
-            // to seven active frames, reserving room for an ordered write.
-            // BSC entropy streams can use idle workers within the same pool.
-            // Keep at most three BSC frames and two inverse sorts in flight.
-            let cost = match kind {
-                0 | 2 => 10,
-                9 => 11,
-                BSC | WRAPPED => 26,
-                _ => 20,
-            };
-            let budget = 80;
+            let cost = frame_cost(kind, n);
             let mut ready = None;
-            while used + cost > budget || pending.len() >= workers {
+            while used + cost > BUDGET || pending.len() >= workers {
                 let (released, recv) = pending.pop_front().unwrap();
                 used -= released;
                 let raw = recv.recv()??;
-                // Start the next expensive decoder before hashing and writing
-                // the last completed frame. Earlier writes stay in order.
-                if matches!(kind, 9 | BSC | WRAPPED) && used + cost <= budget {
+                // Overlap a dictionary decode or the next native block
+                // with the final write when cycling the same workspace.
+                if (kind == 9 || (matches!(kind, BSC | WRAPPED) && released == cost))
+                    && used + cost <= BUDGET
+                {
                     ready = Some(raw);
                 } else {
                     write(&raw)?;
@@ -390,6 +402,23 @@ mod tests {
         assert!(!dst.exists());
         assert_eq!(fs::read_dir(dir.path())?.count(), 1);
         Ok(())
+    }
+
+    #[test]
+    fn native_queue_bounds_include_mixed_blocks_and_short_tails() {
+        for kind in [BSC, WRAPPED, MIXED] {
+            for len in [1 << 19, FRAME] {
+                let cost = frame_cost(kind, len);
+                assert_eq!(BUDGET / cost, 2);
+            }
+        }
+        let dictionary = frame_cost(9, FRAME);
+        assert_eq!(BUDGET / dictionary, 6);
+        // A short final token frame can start while the preceding
+        // dictionary and native blocks are still being processed.
+        let active = frame_cost(14, FRAME) + 2 * dictionary + frame_cost(BSC, FRAME);
+        assert!(active + frame_cost(v7_lab::PAIRS, 1 << 20) <= BUDGET);
+        assert!(active + frame_cost(v7_lab::PAIRS, FRAME) > BUDGET);
     }
 
     #[test]

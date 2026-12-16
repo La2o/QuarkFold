@@ -2,7 +2,7 @@
 //! fingerprinted payloads. The external entropy decoder assumes trusted input.
 use super::*;
 use std::borrow::Cow;
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::OnceLock;
 
 const HEADER: usize = 28;
 const FEATURES: i32 = 1; // Fast mode, no internal parallelism.
@@ -133,28 +133,108 @@ pub(super) fn encode(raw: &[u8], limit: usize, coders: &[i32]) -> Result<Option<
     Ok(best)
 }
 
-// The inverse BWT needs four bytes of scratch per output byte. Limit that
-// stage to two slots while allowing other workers to run the entropy decoder.
-static BWT_AVAILABLE: Mutex<u8> = Mutex::new(2);
-static BWT_READY: Condvar = Condvar::new();
-
-struct BwtSlot;
-
-impl BwtSlot {
-    fn acquire() -> Self {
-        let mut slots = BWT_READY
-            .wait_while(BWT_AVAILABLE.lock().unwrap(), |n| *n == 0)
-            .unwrap();
-        *slots -= 1;
-        Self
+// The BWT's last column omits the unique sentinel at 'primary'. A packed
+// row stores a symbol in its low byte and that occurrence's first-column
+// rank above it. Following ranks yields the original bytes backwards.
+// Auxiliary indexes give the row at each stride boundary, so independent
+// workers can reconstruct disjoint output slices from the same table.
+fn inverse_parallel(data: &mut [u8], primary: usize, indexes: &[i32], stride: usize) -> Result<()> {
+    use rayon::prelude::*;
+    let n = data.len();
+    ensure!(
+        (1..=FRAME).contains(&n)
+            && (1..=n).contains(&primary)
+            && (1..=n).contains(&stride)
+            && indexes.len() == (n - 1) / stride
+            && indexes.len() < 16,
+        "Invalid inverse partition"
+    );
+    let mut start = [0usize; 16];
+    for (s, &x) in start.iter_mut().zip(indexes) {
+        ensure!((0..n as i32).contains(&x), "Invalid inverse index");
+        *s = x as usize + 1;
     }
-}
-
-impl Drop for BwtSlot {
-    fn drop(&mut self) {
-        *BWT_AVAILABLE.lock().unwrap() += 1;
-        BWT_READY.notify_one();
+    // Split around the missing sentinel so the histogram and scatter loops
+    // need no per-byte checks. Row zero starts the final, possibly short run.
+    let mut rows = vec![0u32; n + 1];
+    let mut parts = Vec::with_capacity(9);
+    let span = n.div_ceil(8);
+    let (prefix, suffix) = rows.split_at_mut(primary);
+    for (src, dst) in [
+        (&data[..primary], prefix),
+        (&data[primary..], &mut suffix[1..]),
+    ] {
+        parts.extend(src.chunks(span).zip(dst.chunks_mut(span)));
     }
+    let mut counts: Vec<[u32; 256]> = parts
+        .par_iter()
+        .map(|(src, _)| {
+            // A single counter carries a dependency through every repeated
+            // symbol. Use independent lanes for the runs common in BWT data.
+            let mut bins = [[0u32; 256]; 4];
+            let (words, rest) = src.as_chunks::<4>();
+            for &[a, b, c, d] in words {
+                bins[0][a as usize] += 1;
+                bins[1][b as usize] += 1;
+                bins[2][c as usize] += 1;
+                bins[3][d as usize] += 1;
+            }
+            for &c in rest {
+                bins[0][c as usize] += 1;
+            }
+            std::array::from_fn(|i| bins[0][i] + bins[1][i] + bins[2][i] + bins[3][i])
+        })
+        .collect();
+    // Prefix sums in symbol and then input order give stable ranks.
+    // Even the largest frame fits in the upper 24 bits.
+    let mut first = 1u32;
+    for sym in 0..256 {
+        for c in &mut counts {
+            let n = c[sym];
+            c[sym] = first;
+            first += n;
+        }
+    }
+    parts
+        .into_par_iter()
+        .zip(counts)
+        .for_each(|((src, dst), hist)| {
+            let mut packed: [u32; 256] = std::array::from_fn(|i| (hist[i] << 8) | i as u32);
+            for (&c, row) in src.iter().zip(dst) {
+                let rank = &mut packed[c as usize];
+                *row = *rank;
+                *rank += 256;
+            }
+        });
+
+    // Interleave two independent walks per worker to overlap table lookups.
+    data.par_chunks_mut(stride * 2)
+        .enumerate()
+        .try_for_each(|(k, out)| -> Result<()> {
+            let mut a = start[k * 2];
+            let mut z = start[k * 2 + 1];
+            let (u, v) = out.split_at_mut(stride.min(out.len()));
+            let (head, tail) = u.split_at_mut(u.len() - v.len());
+            for (l, r) in tail.iter_mut().zip(v.iter_mut()).rev() {
+                let x = rows[a];
+                let y = rows[z];
+                *l = x as u8;
+                *r = y as u8;
+                a = (x >> 8) as usize;
+                z = (y >> 8) as usize;
+            }
+            for t in head.iter_mut().rev() {
+                let x = rows[a];
+                *t = x as u8;
+                a = (x >> 8) as usize;
+            }
+            let expected = if k == 0 { primary } else { start[k * 2 - 1] };
+            ensure!(
+                a == expected && (v.is_empty() || z == start[k * 2]),
+                "Inverse chain mismatch"
+            );
+            Ok(())
+        })
 }
 
 // libbsc splits its larger QLFC streams into independent sub-blocks.
@@ -251,10 +331,21 @@ fn decode_block(
         "Invalid entropy output"
     );
     // The entropy pass consumed the compressed bytes. Release an owned
-    // frame before waiting for the much larger inverse-sort workspace.
+    // frame before allocating the larger inverse-sort workspace.
     drop(buffer);
+    let stride = 1usize << ((size as usize / 8).max(1)).ilog2();
+    if size >= 512 << 10
+        && usize::from(count) == (size as usize - 1) / stride
+        && rayon::current_thread_index().is_some()
+        && rayon::current_num_threads() >= 4
     {
-        let _slot = BwtSlot::acquire();
+        inverse_parallel(
+            &mut out[..size as usize],
+            primary as usize,
+            &indexes[..usize::from(count)],
+            stride,
+        )?;
+    } else {
         // SAFETY: Entropy output fits out, and count cannot exceed 255.
         let status = unsafe {
             bsc_bwt_decode(
@@ -390,15 +481,56 @@ mod tests {
     }
 
     #[test]
+    fn inverse_partitions_match_suffix_order_and_reject_bad_indexes() -> Result<()> {
+        for text in [
+            b"banana".as_slice(),
+            b"rrrrrrr",
+            b"mississippi",
+            b"the quick brown fox jumped over the lazy dog",
+            b"\xff\0\xfe\xff\x01\x02a\0",
+        ] {
+            // Generate the last column and boundary rows independently by
+            // sorting all suffixes, including the empty sentinel suffix.
+            let mut order: Vec<_> = (0..=text.len()).collect();
+            order.sort_by_key(|&i| &text[i..]);
+            let mut rank = vec![0; order.len()];
+            let mut column = Vec::new();
+            for (row, &i) in order.iter().enumerate() {
+                rank[i] = row;
+                if i > 0 {
+                    column.push(text[i - 1]);
+                }
+            }
+            for stride in text.len().div_ceil(16)..=text.len() {
+                let indexes: Vec<_> = (stride..text.len())
+                    .step_by(stride)
+                    .map(|i| rank[i] as i32 - 1)
+                    .collect();
+                let mut decoded = column.clone();
+                inverse_parallel(&mut decoded, rank[0], &indexes, stride)?;
+                assert_eq!(decoded, text);
+            }
+        }
+        let mut column = *b"annbaa";
+        for indexes in [[-1, 0], [0, 6], [0, 0]] {
+            assert!(inverse_parallel(&mut column, 4, &indexes, 2).is_err());
+        }
+        assert!(inverse_parallel(&mut column, 0, &[], 6).is_err());
+        assert!(inverse_parallel(&mut column, 4, &[], 0).is_err());
+        assert!(inverse_parallel(&mut column, 4, &[], 2).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn parallel_entropy_restores_all_native_coders() -> Result<()> {
         let mut state = 42u32;
-        let raw: Vec<u8> = (0..524288)
+        let raw: Vec<u8> = (0..524333)
             .map(|_| {
                 state = state.wrapping_mul(1664525).wrapping_add(1013904223);
                 b'a' + (state >> 28) as u8
             })
             .collect();
-        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build()?;
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build()?;
         let crc = crc32fast::hash(&raw);
         for coder in 1..=3 {
             let data = encode(&raw, raw.len(), &[coder])?.unwrap();

@@ -217,7 +217,7 @@ if __name__ == "__main__":
     parser.add_argument("--parallel-controls", action="store_true",
                         help="Include v6 Fast and 7-Zip with eight threads requested on full files")
     parser.add_argument("--revision", type=int, choices=(5, 6, 7, 8), default=5)
-    parser.add_argument("--previous-revision", type=int, choices=(5, 6, 7), default=5)
+    parser.add_argument("--previous-revision", type=int, choices=(5, 6, 7, 8), default=5)
     parser.add_argument("--previous-csv", type=Path, default=BASE.parent / "v7-bsc" / "creation.csv")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare-only", action="store_true")
