@@ -28,6 +28,8 @@ mod qf;
 pub use indexed::is_indexed;
 #[cfg(feature = "v7-lab")]
 pub use qf::v7_lab;
+#[cfg(feature = "v7-lab")]
+pub mod v7_bundle;
 pub use read::{extract_selected, extract_v6_file_to};
 mod read;
 pub mod recovery;

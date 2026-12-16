@@ -9,6 +9,10 @@ const PREVIOUS: &[u8; 8] = b"Q7LAB\r\n\x05";
 const FIELDS: &[u8; 8] = b"Q7LAB\r\n\x06";
 const MIXED_VERSION: &[u8; 8] = b"Q7LAB\r\n\x07";
 const COMPACT: &[u8; 8] = b"Q7LAB\r\n\x08";
+const PLANNED: &[u8; 8] = b"Q7LAB\r\n\x09";
+const ANS: u8 = 23;
+#[path = "plan.rs"]
+mod plan;
 const JPEG: u8 = 22;
 const MIXED: u8 = 21;
 const BSC: u8 = 17;
@@ -31,6 +35,8 @@ pub(super) fn recognizes(magic: &[u8; 8]) -> bool {
         || magic == FIELDS
         || magic == MIXED_VERSION
         || magic == COMPACT
+        || magic == PLANNED
+        || magic == plan::SOLID
 }
 
 fn optimize(raw: &[u8], kind: u8, data: Vec<u8>) -> Result<(u8, Vec<u8>)> {
@@ -72,17 +78,14 @@ fn optimize(raw: &[u8], kind: u8, data: Vec<u8>) -> Result<(u8, Vec<u8>)> {
     Ok((kind, data))
 }
 
-fn header(input: &mut Reader) -> Result<u64> {
+fn header(input: &mut Reader, planned: bool) -> Result<(u64, bool)> {
     let left = u64::from_le_bytes(input.field()?);
     ensure!(left <= LIMIT, "Oversized archive");
-    ensure!(
-        input.field::<5>()? == [0; 5],
-        "Unexpected base or dictionary"
-    );
+    let fast_digest = plan::digest_flag(input, planned)?;
     // Exactly one 13-byte frame header and at least one payload byte per frame.
     let frames = left.div_ceil(FRAME as u64);
     input.check_body(0, 14 * frames, 13 * frames + left)?;
-    Ok(left)
+    Ok((left, fast_digest))
 }
 
 fn frame_header(input: &mut Reader, n: usize, max_tag: u8) -> Result<(u8, usize, u32)> {
@@ -105,6 +108,9 @@ fn emit(output: &mut Candidate, raw: &[u8], kind: u8, data: &[u8]) -> Result<()>
 
 pub(super) fn pack(src: &Path, dir: &Path, op: &str) -> Result<NamedTempFile> {
     let file = File::open(src)?;
+    if matches!(op, "plan" | "plan-sha") {
+        return plan::repack(file, dir, op == "plan");
+    }
     if op == "refine" {
         // Reuse a verified Small trial to avoid repeating the expensive encoder search.
         let mut input = Reader {
@@ -112,7 +118,7 @@ pub(super) fn pack(src: &Path, dir: &Path, op: &str) -> Result<NamedTempFile> {
             checksum: crc32fast::Hasher::new(),
         };
         ensure!(&input.field::<8>()? == MAGIC, "Expected v7 Small");
-        let mut left = header(&mut input)?;
+        let (mut left, _) = header(&mut input, false)?;
         let mut output = Candidate::new(dir, left, None, &[], COMPACT)?;
         let mut hash = Sha256::new();
         while left > 0 {
@@ -161,6 +167,12 @@ fn decode(
     n: usize,
     crc: u32,
 ) -> Result<Vec<u8>> {
+    if kind == ANS {
+        *decoder = v7_lab::Decoder::default();
+        let raw = ans::decode(&data, n)?;
+        ensure!(crc32fast::hash(&raw) == crc, "Bad rANS checksum");
+        return Ok(raw);
+    }
     if kind == JPEG {
         *decoder = v7_lab::Decoder::default();
         return jpeg::decode(&data, n, crc);
@@ -188,8 +200,13 @@ pub(super) fn restore(
     parallel: bool,
     magic: &[u8; 8],
 ) -> Result<()> {
-    let left = header(&mut input)?;
-    let max_tag = if magic == COMPACT {
+    if magic == plan::SOLID {
+        return plan::restore_solid(input, out);
+    }
+    let (left, fast_digest) = header(&mut input, magic == PLANNED)?;
+    let max_tag = if magic == PLANNED {
+        ANS
+    } else if magic == COMPACT {
         JPEG
     } else if magic == MIXED_VERSION {
         MIXED
@@ -213,20 +230,29 @@ pub(super) fn restore(
         false
     };
     if !parallel || (frames <= 1 && !inner_parallel) {
-        return records(input, out, left, max_tag, None);
+        return records(input, out, left, max_tag, fast_digest, None);
     }
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(if inner_parallel { 8 } else { frames.min(8) });
     if workers == 1 {
-        return records(input, out, left, max_tag, None);
+        return records(input, out, left, max_tag, fast_digest, None);
     }
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(workers)
         .build()?;
     // Drive I/O and ordered hashing on the caller so a blocked receiver
     // cannot starve the pool. Join all decoders even on malformed input.
-    pool.in_place_scope_fifo(|scope| records(input, out, left, max_tag, Some((scope, workers))))
+    pool.in_place_scope_fifo(|scope| {
+        records(
+            input,
+            out,
+            left,
+            max_tag,
+            fast_digest,
+            Some((scope, workers)),
+        )
+    })
 }
 
 const BUDGET: usize = 80;
@@ -283,9 +309,10 @@ fn records(
     out: &mut File,
     mut left: u64,
     max_tag: u8,
+    fast_digest: bool,
     parallel: Option<(&rayon::ScopeFifo<'_>, usize)>,
 ) -> Result<()> {
-    let mut hash = Sha256::new();
+    let mut hash = plan::FileHash::new(fast_digest);
     let mut write = |raw: &[u8]| {
         hash.update(raw);
         out.write_all(raw)
@@ -293,11 +320,57 @@ fn records(
     let mut pending = VecDeque::<Pending>::new();
     let mut used = 0;
     let mut serial = v7_lab::Decoder::default();
+    let mut scratch = Vec::new();
     #[cfg(qfold_bsc)]
     let mut native = bsc::Workspace::default();
     while left > 0 {
         let n = left.min(FRAME as u64) as usize;
         let (kind, packed, crc) = frame_header(&mut input, n, max_tag)?;
+        if parallel.is_none() && matches!(kind, 0 | 9 | 10) {
+            #[cfg(qfold_bsc)]
+            {
+                native = bsc::Workspace::default();
+            }
+            // Keep the high-water mark for adjacent streams. A smaller record
+            // sees only its own bytes. Never pass the unused tail to a codec.
+            let size = if kind == 0 {
+                packed.min(256 << 10)
+            } else {
+                packed
+            };
+            if scratch.len() < size {
+                drop(scratch);
+                scratch = vec![0; size];
+            }
+            let block = &mut scratch[..size];
+            // All three paths write only to the private staging file. Late
+            // checksum failures discard it before publishing the destination.
+            if kind == 0 {
+                ensure!(packed == n, "Invalid stored frame");
+                serial = v7_lab::Decoder::default();
+                let mut checksum = crc32fast::Hasher::new();
+                let mut remaining = n;
+                while remaining > 0 {
+                    let count = remaining.min(size);
+                    let bytes = &mut block[..count];
+                    input.get(bytes)?;
+                    checksum.update(bytes);
+                    write(bytes)?;
+                    remaining -= count;
+                }
+                ensure!(checksum.finalize() == crc, "Stored frame checksum mismatch");
+            } else {
+                input.get(block)?;
+                if kind == 9 {
+                    serial.stream_lzma(block, n, crc, &mut write)?;
+                } else {
+                    serial.stream_ppmd(block, n, crc, &mut write)?;
+                }
+            }
+            left -= n as u64;
+            continue;
+        }
+        scratch = Vec::new();
         #[cfg(qfold_bsc)]
         if parallel.is_none() && matches!(kind, BSC | WRAPPED) {
             serial = v7_lab::Decoder::default();
@@ -353,11 +426,6 @@ fn records(
             if let Some(raw) = ready {
                 write(&raw)?;
             }
-        } else if kind == 9 {
-            // Output remains private until the frame and file checks pass.
-            serial.stream_lzma(&data, n, crc, &mut write)?;
-        } else if kind == 10 {
-            serial.stream_ppmd(&data, n, crc, &mut write)?;
         } else {
             write(&decode(&mut serial, kind, data, n, crc)?)?;
         }
@@ -366,10 +434,7 @@ fn records(
     for frame in pending {
         write(&frame.finish()?)?;
     }
-    ensure!(
-        input.finish()? == Hash::from(hash.finalize()),
-        "Output digest mismatch"
-    );
+    ensure!(input.finish()? == hash.finish(), "Output digest mismatch");
     Ok(())
 }
 
@@ -435,6 +500,41 @@ mod tests {
                 assert_eq!(fs::read(&dest)?, raw);
                 fs::remove_file(&dest)?;
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stored_stream_trim_and_late_crc_failure() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join("raw.q7lab");
+        let dest = dir.path().join("result");
+        let mut raw = vec![27; FRAME];
+        raw.extend(vec![53; (256 << 10) + 11]);
+        let mut writer = Candidate::new(dir.path(), raw.len() as u64, None, &[], COMPACT)?;
+        emit(&mut writer, &raw[..FRAME], 0, &raw[..FRAME])?;
+        let second = writer.out.stream_position()? as usize;
+        emit(&mut writer, &raw[FRAME..], 0, &raw[FRAME..])?;
+        writer
+            .finish(&Sha256::digest(&raw).into())?
+            .persist(&archive)?;
+        run("unpack", &archive, &dest, None)?;
+        assert_eq!(fs::read(&dest)?, raw);
+        fs::remove_file(&dest)?;
+
+        // Keep the outer checksum valid when testing a short payload and
+        // a bad final frame CRC after every byte has reached staging.
+        let wire = fs::read(&archive)?;
+        for field in [second + 5, second + 9] {
+            let mut bad = wire.clone();
+            bad[field] ^= 1;
+            let end = bad.len() - 4;
+            let crc = crc32fast::hash(&bad[..end]);
+            bad[end..].copy_from_slice(&crc.to_le_bytes());
+            fs::write(&archive, bad)?;
+            assert!(run("unpack", &archive, &dest, None).is_err());
+            assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+            assert!(!dest.exists());
         }
         Ok(())
     }
