@@ -1,0 +1,51 @@
+name: CodeQL
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: '37 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pull-request:
+    # GitHub accepts CodeQL results for pull_request events with a read-only token.
+    # Even in build mode none, Rust analysis may execute repository build scripts.
+    if: github.event_name == 'pull_request'
+    name: PR scan (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy: &languages
+      fail-fast: false
+      matrix:
+        language: [rust, actions, python]
+    steps: &scan
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}
+
+  main:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    name: Main scan (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write
+    strategy: *languages
+    steps: *scan
