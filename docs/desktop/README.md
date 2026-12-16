@@ -23,6 +23,14 @@ For important data, extract a copy to a new folder and check it against the orig
 
 **Compare formats** takes longer and uses temporary disk space. It creates unencrypted copies, so it is unavailable while password protection is selected. See [how comparison works](../../README.md#compare-once-save-your-choice).
 
+In the 0.10.0 development build, compare **Create MiB/s** and **Test MiB/s** to see how quickly QuarkFold processes the original data. Testing checks the archive without writing a restored folder. **Saved MiB/s** measures the space saved for each second spent on creation. Hover over a speed for its elapsed time or use **Copy results** for a spreadsheet.
+
+## Folders with links
+
+In 0.10.0 development builds, **Stop and show path** identifies a link or junction that would interrupt creation. Select **Skip and report** to omit linked items. Review **Skipped links** and use **Copy list** to keep a record. Check that the missing paths are backed up elsewhere.
+
+With TAR or compressed TAR you can choose **Preserve** for relative symbolic links to included files. Choose it again when extracting a trusted archive. ZIP and TAR also offer skipping during extraction. See [link restrictions and permission handling](../../GUIDE.md#links-and-permissions).
+
 ## Run several jobs
 
 Start creating the first archive, click **Background**, then use **Add** again. Choose **Add to queue…** for the next archive. Click **Jobs** at the bottom of the window to open the dashboard.
