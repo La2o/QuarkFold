@@ -11,7 +11,13 @@
 - [x] Lead the comparison with creation and verification throughput, retain elapsed times on hover and in exports, and show savings per second separately. Refresh both [README](README.md#compare-once-save-your-choice) screenshots on Canterbury. Move the full reference to the [user guide](GUIDE.md) and track [agent instructions](AGENTS.md).
 - [x] Compare v6 Small with [7-Zip PPMd and LZMA2](benchmarks/reliability-010/README.md) using a single Silesia archive per method, one thread and verified full extractions.
 - [x] Run Windows workspace tests in release mode (224 passed, 8 ignored), v6 and v7 examples (44 passed), formatting and Clippy including the Android and Zarr crates. Separately run both optional 7-Zip interoperability tests for passwords and solid archives against 26.06. Both passed.
-- [ ] Confirm hosted Windows, macOS, Linux and Zarr checks, plus the first hosted mutation run. Check installer upgrade, updater signature and Android preview before shipping.
+- [x] Check all 13 writable formats between Windows 11 and Ubuntu 24.04 under WSL. Each system created one archive per format and restored both sets. All 52 restores matched the sample tree, including source code, a PNG, an empty file and directory, and an Arabic-named inert `.cmd`. All 26 Windows extractions from marked archives carried the Internet zone to every output file.
+- [x] Build Android 0.10.0-preview1 for ARM64 and x86-64 with the local development key. Run storage, cancellation and retry tests and [exchange v6 archives with Windows](android/README.md#0100-development-check) on Android 15 x86-64. Physical ARM64 remains open.
+- [x] Run the [hosted mutation campaign](https://github.com/La2o/QuarkFold/actions/runs/49730597269) on Ubuntu with seed 20261216. All three targets passed.
+- [x] Check [Ubuntu and Intel Mac archive regressions](https://github.com/La2o/QuarkFold/actions/runs/49730583504). All 300 measured restores matched. Each host also read six v5 archives with the current reader. [Tables and raw data](benchmarks/reliability-010/README.md#hosted-compatibility-and-performance) include slower restores.
+- [x] [Hosted Windows, Apple silicon, Linux and Zarr checks](https://github.com/La2o/QuarkFold/actions/runs/49730583537) passed, including CLI compatibility, Windows installer creation, clean install, Explorer actions and uninstall.
+- [ ] Profile v6 Balanced snapshot extraction on dedicated hardware. Its median trailed the 0.3.0 v5 baseline on both hosted runners. Repeat Silesia on Intel macOS before attributing the difference to a codec.
+- [ ] Check the Windows installer upgrade and signed updater metadata, then verify the signed Android preview upgrade before shipping.
 - [ ] Expand fuzz coverage to more readers and test real backups on additional filesystems. Keep archive links and special entries outside the supported subset disabled.
 
 ### V7 readiness
