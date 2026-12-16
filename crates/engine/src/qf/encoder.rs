@@ -9,6 +9,7 @@ use std::{
 /// A slot travels with a block until it is written. Recycle its buffers and
 /// compression context only after ordered emission, even when jobs finish early.
 struct Slot {
+    restore_overhead: u8,
     hybrid: Option<super::hybrid::Task>,
     retain: bool,
     level: i32,
@@ -33,6 +34,7 @@ impl Slot {
         }
         Ok(Self {
             hybrid: None,
+            restore_overhead: 0,
             retain: false,
             level,
             constant: None,
@@ -50,7 +52,7 @@ impl Slot {
         let Some(cache) = cache.filter(|_| !self.retain) else {
             return self.compress();
         };
-        let path = cache.key(&self.raw, self.level);
+        let path = cache.key(&self.raw, self.level, self.restore_overhead);
         if let Some((kind, payload)) = cache.lookup(&path, &self.raw)? {
             self.crc.reset();
             self.crc.update(&self.raw);
@@ -90,7 +92,7 @@ impl Slot {
         }
         if let Some(task) = self.hybrid.take() {
             if self.level == 12 {
-                self.kind = super::dense::encode(raw, &mut self.packed)?;
+                self.kind = super::dense::encode(raw, &mut self.packed, self.restore_overhead)?;
                 return Ok(self);
             }
             if let Some(kind) = task.encode(raw, &mut self.encoder, &mut self.packed)? {
@@ -339,6 +341,7 @@ pub(crate) fn encode(
     })?;
     let mut writer = Encoder {
         checkpoint: None,
+        restore_overhead: 0,
         out,
         plan,
         pool,
@@ -364,6 +367,7 @@ pub(crate) fn encode(
 }
 
 pub(crate) struct Encoder<'a> {
+    pub(crate) restore_overhead: u8,
     pub(crate) checkpoint: Option<std::sync::Arc<super::Cache>>,
     out: &'a mut dyn Write,
     plan: Plan,
@@ -388,6 +392,7 @@ impl Encoder<'_> {
             let mut slot = slot;
             let task = history.prepare(&slot.raw, slot.level);
             slot.retain = task.retain();
+            slot.restore_overhead = self.restore_overhead;
             slot.hybrid = Some(task);
             slot
         } else {

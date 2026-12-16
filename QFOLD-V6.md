@@ -40,6 +40,14 @@ For full v6 extraction and testing, the automatic queue target is 128 MiB. The d
 
 For uniform v6 frames of at least 256 KiB, a reused slot can keep its previous independent payload and CRC. This requires the same length and fill value and an exact check of every byte. It introduces no new frame type or cross-frame dependency.
 
+### Restore budget
+
+The development CLI accepts `quarkfold create output.qfold input --preset small --restore-overhead 25`. The integer percentage ranges from 0 to 100 and defaults to 0. It only affects new v6 Small frames. Older v6 readers can decode the result. Checkpoints use a separate namespace for each nonzero budget.
+
+For an ordinary Small payload of B bytes and an original frame of R bytes, the maximum new payload is `min(R, B + floor(B × percent / 100))`. This bounds individual payloads. Archive indexes and encryption have separate overhead. Frame boundaries and existing codec tags stay the same.
+
+For a nonzero budget and an LZMA, transformed LZMA or PPMd winner, the encoder tries raw if it fits, then Zstandard level 19 with bounded tables. If neither fits and PPMd won, it tries the earlier candidate that PPMd displaced. Otherwise it keeps the ordinary Small result. This preference estimates decoder cost and adds creation work. [Measured time and size tradeoffs](benchmarks/single-restore/README.md).
+
 ### How it selects work
 
 - Start with v5 whole-file and common-section detection. For groups of distinct, similarly matched files with very diverse sampled bytes, the rolling window can replace the full second scan. This shortcut only applies to files of 2 to 12 MiB with at least 16 MiB total and all files shortlisted. Thorough mode retains the full v5 scan.

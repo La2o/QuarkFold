@@ -6,6 +6,8 @@
 
 | Question | Results | What to compare |
 | --- | --- | --- |
+| Can I extract a single stream faster? | [Small restore budget](single-restore/README.md) · [Calgary and Canterbury](compact-081/README.md) | Compare one-thread restores of newly encoded archives separately from memory improvements on existing archives. |
+| Does v7 need to reread moved data? | [Short rotations and ordered writes](v7-rotation/RESULTS.md) | Check time, peak memory and reread bytes against earlier v7 and standalone v6. |
 | How much space do I save per second? | [Four public corpora](efficiency/RESULTS.md) · [SQLite, ZIP, small files and Parquet](workloads-080/RESULTS.md) | Compare archive size and creation rate together. A negative rate means the archive grew. |
 | Which decoders benefit from reuse? | [V6 rolling history](history-080/README.md) · [PPMd](ppmd-reuse/README.md) · [V7 recovery](v7-prefix/RESULTS.md) | Full extraction, memory and reread costs in development builds after 0.8.0. |
 | How long does a full restore take? | [Small](full-070/RESULTS.md#full-extraction) · [Balanced](full-070/RESULTS.md#balanced-full-extraction) | Archive bytes, extraction time and peak working set on the same five collections. |

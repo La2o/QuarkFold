@@ -68,7 +68,7 @@ fn ppm_limit(data: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
-pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>) -> io::Result<u8> {
+pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>, restore_overhead: u8) -> io::Result<u8> {
     if raw.is_empty() {
         return Ok(RAW);
     }
@@ -119,9 +119,13 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>) -> io::Result<u8> {
     } else {
         best.len() - usize::from(kind == LZMA)
     };
+    let mut alternate = None;
     if raw.len() >= 4096
         && let Some(model) = ppm_limit(raw, limit)?
     {
+        if restore_overhead != 0 && !best.is_empty() {
+            alternate = Some((kind, best));
+        }
         best = model;
         kind = PPMD;
     }
@@ -151,8 +155,40 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>) -> io::Result<u8> {
     if best.is_empty() || best.len() >= raw.len() {
         return Ok(RAW);
     }
+    if restore_overhead != 0 && kind >= LZMA {
+        // The bound refers to this exact Small payload. The v6 index and
+        // outer encryption have separate overhead. Never expand past raw.
+        let limit = restore_limit(best.len(), raw.len(), restore_overhead);
+        if limit == raw.len() {
+            return Ok(RAW);
+        }
+        // Reuse the existing frame tags. Restrict Zstd's match tables to
+        // the largest supported frame even for a high compression level.
+        let mut encoder = zstd::bulk::Compressor::new(19)?;
+        use zstd::zstd_safe::CParameter;
+        encoder.set_parameter(CParameter::WindowLog(22))?;
+        encoder.set_parameter(CParameter::ChainLog(22))?;
+        encoder.set_parameter(CParameter::HashLog(22))?;
+        let fast = encoder.compress(raw)?;
+        if fast.len() <= limit {
+            *out = fast;
+            return Ok(super::ZSTD);
+        }
+        if kind == PPMD
+            && let Some((tag, data)) = alternate
+            && data.len() <= limit
+        {
+            *out = data;
+            return Ok(tag);
+        }
+    }
     *out = best;
     Ok(kind)
+}
+
+fn restore_limit(size: usize, raw: usize, percent: u8) -> usize {
+    // Frame sizes cannot exceed 4 MiB. Round down, including on 32-bit hosts.
+    raw.min(size + size * usize::from(percent) / 100)
 }
 
 pub(super) fn decode(
@@ -305,13 +341,20 @@ mod tests {
     }
 
     #[test]
+    fn restore_limit_rounds_down_and_never_exceeds_raw() {
+        assert_eq!(super::restore_limit(39, 100, 25), 48);
+        assert_eq!(super::restore_limit(95, 100, 25), 100);
+        assert_eq!(super::restore_limit(4 << 20, 4 << 20, 100), 4 << 20);
+    }
+
+    #[test]
     fn numeric_candidate_beats_both_models_and_restores() -> io::Result<()> {
         let data = (0..12000u64)
             .map(|i| format!("time={:010},sensor={:08}\n", i + 1000000, i * 37))
             .collect::<String>();
         let raw = data.as_bytes();
         let mut out = vec![];
-        let kind = encode(raw, &mut out)?;
+        let kind = encode(raw, &mut out, 0)?;
         let restored = match kind {
             super::super::hybrid::PACKED_ROWS => {
                 super::super::hybrid::decode_rows(&out, raw.len())?

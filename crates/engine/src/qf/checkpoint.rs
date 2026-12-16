@@ -67,10 +67,13 @@ impl Cache {
         Ok(())
     }
 
-    pub(super) fn key(&self, raw: &[u8], level: i32) -> PathBuf {
+    pub(super) fn key(&self, raw: &[u8], level: i32, restore_overhead: u8) -> PathBuf {
         let hash = Sha256::digest(raw);
         use std::fmt::Write;
         let mut name = format!("v6-{level}-");
+        if restore_overhead != 0 {
+            write!(name, "restore{restore_overhead}-").unwrap();
+        }
         for byte in hash {
             write!(name, "{byte:02x}").unwrap();
         }

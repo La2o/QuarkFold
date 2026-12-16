@@ -483,3 +483,26 @@ python -B benchmarks/v7-prefix/report.py
 ```
 
 Omit `--grouped` to rerun the first input list. The report script reads the committed CSV files and verifies their common source hashes and archive lengths against the previous combined build before regenerating the tables.
+
+### Reading a short moved tail ahead
+
+[Reader](crates/engine/examples/v7_research/stream.rs) · [Both tables and all trials](benchmarks/v7-rotation/RESULTS.md) · [Runner](benchmarks/v7-recovery/run.py)
+
+In the final run each of ten real patches had a lower median recovery time than the prior lab reader. The median per-pair reduction was **13.2%**. The tradeoff was a **1.09 MiB** median per-pair increase in peak working set. Full v6 remained faster on nine of ten real patches and all three synthetic inputs. Quick-xml used the full archive fallback and is excluded from the patch counts.
+
+The 36 MiB move improved from **44.67 to 35.43 ms** with peak working set rising from 27.07 to 31.15 MiB. Two harder controls were slightly slower. The 96 MiB permutation went from 125.40 to 126.23 ms and the 64 MiB grouped moves from 67.43 to 68.16 ms.
+
+The **36 MiB move** kept its 6,344-byte patch and eliminated **33,552,694 logical output bytes reread**. The reader instead fetched 4,210,688 base payload bytes and 255 header bytes ahead of the normal pass. The 96 MiB and 64 MiB permutations still read 88,064,207 and 50,424,436 staged bytes respectively. All ten real patches already avoided rereads. These logical counts do not measure physical disk traffic.
+
+The fast path applies to targets of at least 8 MiB that need scattered writes and whose spans in base order form two sorted output runs in reverse order. The leading output run can occupy at most a quarter of the target. Its required base range must fit both 8 MiB and a quarter of the target. The reader checks up to 256 frame headers for raw payloads covering that range. If the probe fails, recovery uses the original scatter schedule. On success, the reader starts with the prefetched bytes and rotates the schedule to write and hash everything in order. The normal pass still decodes and checks the entire base, comparing the prefetched bytes against the decoded stream. A mismatch aborts recovery. Patch CRC, both SHA-256 checks and publication rules are unchanged.
+
+For ordered patches of at least 2 MiB, the writer now overlaps hashing and writing the target with decoding and verifying the base. Two 512 KiB buffers bound the additional queue. Smaller ordered jobs stay synchronous. Scatter jobs retain two 1 MiB buffers. Neither path needs a raw base file.
+
+On Windows x64 with a Ryzen 7 9800X3D and Rust 1.100.1, both example builds used the engine and release dependencies from `423ab49`. The first trial used two 1 MiB buffers on the ordered path. The final trial halved their capacity. Each compared the prior reader, candidate and full v6 on identical inputs from the previous grouped run. All **504 timed restores and 84 warmups** passed byte comparison and cleanup checks. These warm-cache runs use a fresh process per restore and all six method orders per input. Each patch still needs the original compressed base. Archive selection and format bytes are unchanged.
+
+Build the prior and final examples with the same engine. Use the cache and release folders from the earlier recovery trials. The second command validates the checked-in trials and regenerates the tables.
+
+```sh
+python -B benchmarks/v7-recovery/run.py --stream --record-rereads --grouped previous/v7_research.exe target/release/examples/v7_research.exe path/to/crate-cache artifacts/release-a25b05b artifacts/release-dcb5ca4 > local-rotation.csv
+python -B benchmarks/v7-rotation/report.py
+```

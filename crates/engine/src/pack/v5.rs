@@ -54,6 +54,7 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, v6: bool
     let version = if v6 { 6 } else { 5 };
     let frames = qf::encode(out, level, threads, total, version, |stream| {
         stream.checkpoint = job.checkpoint.clone();
+        stream.restore_overhead = job.options.restore_overhead;
         // Align sizable files to independent frames in the Small preset.
         // A zero-capacity writer forwards every byte before a frame boundary.
         let mut buf = BufWriter::with_capacity(if dense { 0 } else { 256 << 10 }, stream);
