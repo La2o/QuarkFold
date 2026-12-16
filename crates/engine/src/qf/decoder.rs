@@ -83,14 +83,10 @@ impl Block {
     }
 
     fn decode_with_ppm(mut self, ppm: &mut Option<ppmd_turbo::SevenZDecoder>) -> io::Result<Self> {
-        // Reusing an almost-large-enough slot must not double its allocation.
-        if matches!(self.kind, ZSTD | SHUFFLE | DELTA16) && self.bytes.capacity() < self.len {
-            self.bytes = Vec::with_capacity(self.len.next_multiple_of(64 << 10));
-        }
         match self.kind {
             RAW => std::mem::swap(&mut self.bytes, &mut self.payload),
             ROWS => self.bytes = rows::decode(&self.payload, self.len)?,
-            ZSTD | DELTA16 | SHUFFLE => {
+            ZSTD | DELTA16 | SHUFFLE | super::hybrid::BRANCH => {
                 let (stride, data) = if self.kind == SHUFFLE {
                     let stride = usize::from(self.payload[0]);
                     if !(2..=64).contains(&stride) || stride > self.len {
@@ -100,18 +96,31 @@ impl Block {
                 } else {
                     (0, self.payload.as_slice())
                 };
-                self.bytes.resize(self.len, 0);
-                if self
-                    .zstd
-                    .decompress_to_buffer(data, self.bytes.as_mut_slice())?
-                    != self.len
-                {
+                // Zstd initializes Vec capacity directly. Still cap the
+                // output at the declared length for a larger recycled slot.
+                if self.bytes.capacity() == 0 {
+                    self.bytes = Vec::with_capacity(self.len);
+                } else if self.bytes.capacity() < self.len {
+                    // A slightly larger frame should not double the slot.
+                    self.bytes = Vec::with_capacity(self.len.next_multiple_of(64 << 10));
+                }
+                let decoded = if self.bytes.capacity() == self.len {
+                    self.bytes.clear();
+                    self.zstd.decompress_to_buffer(data, &mut self.bytes)?
+                } else {
+                    self.bytes.resize(self.len, 0);
+                    self.zstd
+                        .decompress_to_buffer(data, self.bytes.as_mut_slice())?
+                };
+                if decoded != self.len {
                     return Err(invalid());
                 }
                 if self.kind == DELTA16 {
                     delta::inverse(&mut self.bytes);
                 } else if self.kind == SHUFFLE {
                     self.bytes = shuffle::inverse(&self.bytes, stride);
+                } else if self.kind == super::hybrid::BRANCH {
+                    super::branch::transform(&mut self.bytes, true);
                 }
             }
             super::dense::LZMA..=super::dense::SHUFFLED => {
@@ -124,17 +133,6 @@ impl Block {
             }
             super::hybrid::PATCH => {
                 return Ok(self);
-            }
-            super::hybrid::BRANCH => {
-                self.bytes.resize(self.len, 0);
-                if self
-                    .zstd
-                    .decompress_to_buffer(&self.payload, self.bytes.as_mut_slice())?
-                    != self.len
-                {
-                    return Err(invalid());
-                }
-                super::branch::transform(&mut self.bytes, true);
             }
             super::hybrid::FOUR => self.bytes = super::four::decode(&self.payload, self.len)?,
             super::hybrid::PACKED_ROWS => {
@@ -707,6 +705,31 @@ impl<R: Read> Decoder<R> {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn zstd_slot_reuse_checks_exact_output_and_crc() -> io::Result<()> {
+    let mut block = Block::new()?;
+    for n in [65537, 65537, 1024, 65538] {
+        let bytes = vec![n as u8; n];
+        block.kind = ZSTD;
+        block.len = n;
+        block.crc = crc32fast::hash(&bytes);
+        block.payload = zstd::bulk::compress(&bytes, 1)?;
+        block = block.decode()?;
+        assert_eq!(block.bytes, bytes);
+    }
+    // Oversize output must fail even when the recycled slot has room.
+    block.len -= 1;
+    block.crc = crc32fast::hash(&block.bytes[..block.len]);
+    assert!(block.decode().is_err());
+    let bytes = vec![42; 65536];
+    let payload = zstd::bulk::compress(&bytes, 1)?;
+    let crc = crc32fast::hash(&bytes);
+    assert!(decode_cached(ZSTD, &payload, bytes.len(), crc ^ 1).is_err());
+    assert!(decode_cached(ZSTD, &payload, bytes.len() + 1, crc).is_err());
+    Ok(())
 }
 
 #[cfg(test)]

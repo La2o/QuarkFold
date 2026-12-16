@@ -20,6 +20,7 @@ const MAX_PENDING: usize = MAX;
 struct Span {
     end: u64,
     width: usize,
+    keep_from: u64,
     dst: u64,
     ready: u64,
     len: usize,
@@ -193,6 +194,7 @@ impl Plan {
             spans.push(Span {
                 end,
                 width,
+                keep_from: 0,
                 dst,
                 ready: 0,
                 len,
@@ -207,6 +209,13 @@ impl Plan {
         // one-block queue, even when their base offsets are far apart.
         spans.sort_unstable_by_key(|s| (s.end, s.dst));
         let needed = spans.last().map_or(0, |s| s.end);
+        // The earliest byte required by any remaining dictionary lets us
+        // release completed ranges without copying a full MAX-byte window.
+        let mut keep_from = needed;
+        for span in spans.iter_mut().rev() {
+            keep_from = keep_from.min(span.end - span.width as u64);
+            span.keep_from = keep_from;
+        }
         let scatter = !fits_pending(&spans);
         if scatter {
             // Every destination byte belongs to exactly one span. After a
@@ -286,10 +295,8 @@ impl Plan {
                 })?;
             // Only the worker touches this file position until it is joined.
             // Overlap output hashing and writes on larger ordered recoveries.
-            // Two MAX-sized buffers suffice when no staged rereads are needed.
             let staged = if self.scatter || self.size >= 2 << 20 {
-                let capacity = if self.scatter { WRITE_BUFFER } else { MAX };
-                Some(Writes::new(scope, out.try_clone()?, capacity)?)
+                Some(Writes::new(scope, out.try_clone()?)?)
             } else {
                 None
             };
@@ -375,9 +382,7 @@ impl DigestQueue<'_> {
     }
 }
 
-const WRITE_BUFFER: usize = 1 << 20;
-// Coalesce adjacent chunks into two reusable buffers. Both channels hold both
-// buffers. Closing either side during error unwinding cannot strand a sender.
+// Coalesce adjacent chunks before passing ownership to the output worker.
 struct Block {
     offset: u64,
     ready: u64,
@@ -392,16 +397,40 @@ struct Writes<'a> {
 }
 
 impl<'a> Writes<'a> {
-    fn new(scope: &'a thread::Scope<'a, '_>, mut file: File, capacity: usize) -> Result<Self> {
-        let (send, inbox) = sync_channel::<Block>(2);
-        let (release, free) = sync_channel(2);
+    fn new(scope: &'a thread::Scope<'a, '_>, mut file: File) -> Result<Self> {
+        // Each buffer circulates from the decoder to the writer, then
+        // through the checksum worker if it completed the next output range.
+        // Every channel can hold all buffers so errors cannot strand a sender.
+        const SLOTS: usize = 3;
+        let (send, inbox) = sync_channel::<Block>(SLOTS);
+        let (release, free) = sync_channel(SLOTS);
+        let (hash, ready_bytes) = sync_channel::<(Vec<u8>, bool)>(SLOTS + 2);
+        let (reuse, spare) = sync_channel(2);
         for _ in 0..2 {
-            release.send(Vec::with_capacity(capacity))?;
+            reuse.send(Vec::new())?;
         }
+        for _ in 0..SLOTS {
+            release.send(Vec::with_capacity(MAX))?;
+        }
+        let recycle = release.clone();
+        let digest = thread::Builder::new()
+            .name("qfold-target-hash".into())
+            .spawn_scoped(scope, move || {
+                let mut target = Sha256::new();
+                for (mut data, staged) in ready_bytes {
+                    target.update(&data);
+                    data.clear();
+                    if staged {
+                        let _ = reuse.send(data);
+                    } else {
+                        let _ = recycle.send(data);
+                    }
+                }
+                Hash::from(target.finalize())
+            })?;
         let worker = thread::Builder::new()
             .name("qfold-output".into())
             .spawn_scoped(scope, move || {
-                let mut target = Sha256::new();
                 let (mut pos, mut hashed, mut reread) = (0, 0, 0);
                 for Block {
                     offset,
@@ -415,29 +444,34 @@ impl<'a> Writes<'a> {
                     file.write_all(&bytes)?;
                     pos = offset + bytes.len() as u64;
                     if offset == hashed {
-                        // This write closed a gap. Hash the current bytes
-                        // directly, then only the adjacent data written
-                        // earlier. Reuse this buffer for the staged read.
-                        target.update(&bytes);
                         hashed = pos;
+                        hash.send((bytes, false))
+                            .map_err(|_| io::Error::other("Checksum worker stopped"))?;
                         while hashed < ready {
-                            let n = (ready - hashed).min(WRITE_BUFFER as u64) as usize;
-                            bytes.resize(n, 0);
-                            file.read_exact(&mut bytes)?;
-                            target.update(&bytes);
+                            let n = (ready - hashed).min(HASH_BUFFER as u64) as usize;
+                            let mut staged = spare.recv().map_err(io::Error::other)?;
+                            staged.resize(n, 0);
+                            file.read_exact(&mut staged)?;
+                            hash.send((staged, true))
+                                .map_err(|_| io::Error::other("Checksum worker stopped"))?;
                             hashed += n as u64;
                             pos = hashed;
                             reread += n as u64;
                         }
+                    } else {
+                        bytes.clear();
+                        if release.send(bytes).is_err() {
+                            break;
+                        }
                     }
                     debug_assert_eq!(hashed, ready);
-                    bytes.clear();
-                    if release.send(bytes).is_err() {
-                        break;
-                    }
                 }
                 file.flush()?;
-                Ok((target.finalize().into(), hashed, reread))
+                drop(hash);
+                let hash = digest
+                    .join()
+                    .map_err(|_| io::Error::other("Checksum worker stopped"))?;
+                Ok((hash, hashed, reread))
             })?;
         Ok(Self {
             send,
@@ -518,7 +552,10 @@ impl Sink<'_> {
             ahead.check(self.seen, bytes)?;
         }
         self.seen += bytes.len() as u64;
-        self.window.extend_from_slice(bytes);
+        let buffered = !self.window.is_empty();
+        if buffered {
+            self.window.extend_from_slice(bytes);
+        }
         while let Some(s) = self.spans.peek() {
             let dict = if let Some(ahead) = &self.ahead
                 && s.dst < ahead.prefix
@@ -529,13 +566,17 @@ impl Sink<'_> {
                 if s.end > self.seen {
                     break;
                 }
-                let end = self
-                    .window
+                let data = if buffered {
+                    self.window.as_slice()
+                } else {
+                    bytes
+                };
+                let end = data
                     .len()
                     .checked_sub((self.seen - s.end) as usize)
                     .context("Expired base range")?;
                 let start = end.checked_sub(s.width).context("Base window underflow")?;
-                &self.window[start..end]
+                &data[start..end]
             };
             let s = self.spans.next().unwrap();
             let decoded;
@@ -577,12 +618,25 @@ impl Sink<'_> {
                 self.pending.insert(s.dst, Box::from(chunk));
             }
         }
-        // Compact only after at least MAX new bytes to avoid quadratic work
-        // when decoding a stream of very small base frames.
-        if self.window.len() >= 2 * MAX {
-            let cut = self.window.len() - MAX;
+        // Do not move a large tail on every small input fragment. Disjoint
+        // dictionaries contained in this fragment never touch the window.
+        let keep = self
+            .spans
+            .peek()
+            .map_or(0, |s| self.seen.saturating_sub(s.keep_from)) as usize;
+        ensure!(keep <= MAX, "Dictionary window over budget");
+        if keep == 0 {
+            self.window.clear();
+        } else if !buffered {
+            let offset = bytes
+                .len()
+                .checked_sub(keep)
+                .context("Missing dictionary prefix")?;
+            self.window.extend_from_slice(&bytes[offset..]);
+        } else if self.window.len() >= MAX && self.window.len() - keep >= HASH_BUFFER {
+            let cut = self.window.len() - keep;
             self.window.copy_within(cut.., 0);
-            self.window.truncate(MAX);
+            self.window.truncate(keep);
         }
         Ok(())
     }
@@ -672,6 +726,38 @@ mod tests {
             let mut expected = base.clone();
             expected.rotate_right(3 * MAX);
             assert!(actual == expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ordered_reads_keep_only_live_dictionaries_across_gaps() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let base = (0..19 * MAX).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+        let raw = dir.join("base");
+        fs::write(&raw, &base)?;
+        let arc = dir.join("base.qfold");
+        quarkfold_engine::create(&arc, &[raw], &Job::default())?;
+        let offsets = [
+            0,
+            MAX,
+            5 * MAX + 31,
+            5 * MAX + 32,
+            6 * MAX - 7,
+            12 * MAX,
+            17 * MAX + 1,
+        ];
+        let patch = raw_patch(dir, &base, &offsets)?;
+        let plan = Plan::read(&patch.reopen()?)?.context("Missing plan")?;
+        assert!(!plan.scatter);
+        let mut stage = tempfile::tempfile_in(dir)?;
+        assert_eq!(plan.restore(&arc, &mut stage, Job::default())?, 0);
+        stage.rewind()?;
+        let mut piece = vec![0; MAX];
+        for offset in offsets {
+            stage.read_exact(&mut piece)?;
+            assert!(piece == base[offset..offset + MAX]);
         }
         Ok(())
     }

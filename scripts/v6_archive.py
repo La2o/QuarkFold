@@ -8,7 +8,9 @@ HEADERS = {".q6lab": b"Q6LAB\r\n\x02", ".qfold": b"QFAR\r\n\x1a\x06"}
 @cache
 def suffix(cli):
     help_text = subprocess.check_output([cli, "create", "--help"])
-    return ".qfold" if b"--v5" in help_text else ".q6lab"
+    # Previews wrote .q6lab. Released v6 writers offered --v5 until the legacy
+    # switches were retired. Current writers advertise the version directly.
+    return ".qfold" if b"--v5" in help_text or b"QFold v6" in help_text else ".q6lab"
 
 
 def validate_header(stream, path):

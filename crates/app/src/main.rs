@@ -13,7 +13,7 @@ mod updates;
 mod view;
 
 use eframe::egui::*;
-use quarkfold_engine::{Entry, Format, Job, Measurement, Preset, QfoldMode, Recommendation};
+use quarkfold_engine::{Entry, Format, Job, Measurement, Preset, Recommendation};
 use rfd::FileDialog;
 use std::{
     collections::BTreeSet,
@@ -133,11 +133,8 @@ struct App {
     pending: Vec<PathBuf>,
     extract_prompt: Option<PathBuf>,
     format: Option<Format>,
-    qfold_mode: QfoldMode,
     thorough: bool,
     memory_mib: usize,
-    deduplicate: bool,
-    deep_deduplicate: bool,
     protect: bool,
     checkpoint: Option<PathBuf>,
     password_prompt: Option<view::PasswordPrompt>,
@@ -149,7 +146,6 @@ struct App {
     available_threads: usize,
     benchmark_inputs: Vec<PathBuf>,
     extended: bool,
-    benchmark_mode: QfoldMode,
     result_sort: usize,
     parts_dialog: bool,
     recovery_tab: bool,
@@ -205,11 +201,8 @@ impl App {
             pending: vec![],
             extract_prompt: None,
             format: Some(Format::Qf),
-            qfold_mode: QfoldMode::V6,
             thorough: false,
             memory_mib: 0,
-            deduplicate: false,
-            deep_deduplicate: false,
             protect: false,
             checkpoint: None,
             password_prompt: None,
@@ -221,7 +214,6 @@ impl App {
             available_threads: quarkfold_engine::Options::max_threads(),
             benchmark_inputs: vec![],
             extended: false,
-            benchmark_mode: QfoldMode::V6,
             result_sort: 0,
             parts_dialog: false,
             recovery_tab: false,
@@ -299,22 +291,19 @@ impl App {
             self.preset
         };
         job.options.extended_benchmark = self.extended && matches!(task, Task::Bench(_));
-        let creating_qfold = matches!(task, Task::Preview(_, Format::Qf))
-            || (self.format == Some(Format::Qf)
-                && matches!(task, Task::Create(_, path) if Format::detect(path).ok() == Some(Format::Qf)));
-        job.options.qfold_mode = if creating_qfold {
-            self.qfold_mode
-        } else if matches!(task, Task::Bench(_)) {
-            self.benchmark_mode
-        } else {
-            QfoldMode::Auto
-        };
-        job.options.thorough =
-            self.thorough && matches!(job.options.qfold_mode, QfoldMode::V6 | QfoldMode::Indexed);
+        // Let the engine choose the current QFold writer. Only apply matching
+        // settings to QFold operations that expose this option.
+        job.options.thorough = self.thorough
+            && match task {
+                Task::Create(_, path) => {
+                    self.format == Some(Format::Qf)
+                        && Format::for_creation(path).ok() == Some(Format::Qf)
+                }
+                Task::Preview(_, Format::Qf) => self.format == Some(Format::Qf),
+                Task::Bench(_) => true,
+                _ => false,
+            };
         job.options.memory_mib = self.memory_mib;
-        job.options.deduplicate =
-            self.deduplicate && self.qfold_mode == QfoldMode::Legacy && creating_qfold;
-        job.options.deep_deduplicate = job.options.deduplicate && self.deep_deduplicate;
         job
     }
     fn start(&mut self, ctx: &Context, task: Task) {
@@ -336,8 +325,8 @@ impl App {
             return;
         }
         if !self.protect
-            && job.options.qfold_mode == QfoldMode::V6
-            && matches!(task, Task::Create(..))
+            && self.format == Some(Format::Qf)
+            && matches!(&task, Task::Create(_, path) if Format::for_creation(path).ok() == Some(Format::Qf))
             && let Some(path) = &self.checkpoint
             && let Err(e) = job.use_checkpoints(path)
         {

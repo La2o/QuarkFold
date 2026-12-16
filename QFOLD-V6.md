@@ -4,7 +4,7 @@
 
 QuarkFold 0.5.0 creates indexed v6 `.qfold` archives by default. Balanced combines [v5 file matching and indexing](QFOLD.md) with a rolling window of recent data. The Zarr chunk format is unchanged. [Earlier preview measurements](benchmarks/hybrid/README.md).
 
-Select **Add → .qfold → v6** in the desktop app. Enable password protection before choosing the destination. Open the archive, select files or folders, then choose **Extract selected**. Choose **v5** for recipients using QuarkFold 0.4.0 or earlier. Version 0.2.0 reads unencrypted v5 and 0.2.1 adds encrypted v5.
+Select **Add → .qfold** in the desktop app. Enable password protection before choosing the destination. Open the archive, select files or folders, then choose **Extract selected**. New archives require a reader from 0.5.0 or later. Use ZIP for recipients with older versions. Version 0.2.0 reads unencrypted v5 and 0.2.1 adds encrypted v5.
 
 These examples assume an input directory named `sample` and new output paths. Replace `sample/notes.txt` with a path from the listing.
 
@@ -19,7 +19,6 @@ target/release/quarkfold create compact.qfold sample --preset small --memory-mib
 target/release/quarkfold create private.qfold sample --password
 target/release/quarkfold list private.qfold --password
 target/release/quarkfold extract private.qfold chosen --password --select sample/notes.txt
-target/release/quarkfold create compatible.qfold sample --v5
 ```
 
 Passwords use the same age envelope and scrypt settings as encrypted v5. File contents, file names and the index are encrypted together. The CLI prompts privately. The password step alone uses about 128 MiB, independent of the archive size and worker budget.
@@ -42,7 +41,7 @@ For uniform v6 frames of at least 256 KiB, a reused slot can keep its previous i
 
 ### Restore budget
 
-The development CLI accepts `quarkfold create output.qfold input --preset small --restore-overhead 25`. The integer percentage ranges from 0 to 100 and defaults to 0. It only affects new v6 Small frames. Older v6 readers can decode the result. Checkpoints use a separate namespace for each nonzero budget.
+The CLI accepts `quarkfold create output.qfold input --preset small --restore-overhead 25`. The integer percentage ranges from 0 to 100 and defaults to 0. It only affects new v6 Small frames. Older v6 readers can decode the result. Checkpoints use a separate namespace for each nonzero budget.
 
 For an ordinary Small payload of B bytes and an original frame of R bytes, the maximum new payload is `min(R, B + floor(B × percent / 100))`. This bounds individual payloads. Archive indexes and encryption have separate overhead. Frame boundaries and existing codec tags stay the same.
 

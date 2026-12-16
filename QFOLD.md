@@ -10,14 +10,14 @@ See the [QFold v5 correctness proof and size bounds](QFOLD-PROOF.md) for the ass
 
 The version inside a `.qfold` file is separate from the app version. QuarkFold 0.1.0 reads v1 through v3. QuarkFold 0.2.0 reads v1 through v5. QuarkFold 0.5.0 reads v1 through v6. Opening an existing archive leaves it unchanged.
 
-| Format | What changed | When the current app writes it |
+| Format | What changed | 0.9.0 app support |
 |---|---|---|
 | [v1](https://github.com/La2o/QuarkFold/tree/6bd4e9d) | Up to 256 KiB per block. Numeric prediction for structured rows, Zstandard or raw bytes, with checksums. | Read only |
-| [v2](https://github.com/La2o/QuarkFold/tree/f6b5d24) | Up to 2 MiB per block, parallel compression and reversible binary filters. | Legacy mode without references |
-| [v3](#optional-v3-duplicate-records) | Store identical whole files once and restore each copy independently. | Whole-file matches used, no partial matches |
-| [v4](#optional-v4-partial-references) | Reuse unchanged sections even when edits move them within a file. | At least one partial match used |
-| [v5](#indexed-v5) | Compact payload, direct block access, automatic matching | Compatibility mode with `--v5` or `--indexed` |
-| [v6](QFOLD-V6.md#indexed-stream-layout) | Rolling history and extra frame encodings | Default in 0.5.0 |
+| [v2](https://github.com/La2o/QuarkFold/tree/f6b5d24) | Up to 2 MiB per block, parallel compression and reversible binary filters. | Read only |
+| [v3](#optional-v3-duplicate-records) | Store identical whole files once and restore each copy independently. | Read only |
+| [v4](#optional-v4-partial-references) | Reuse unchanged sections even when edits move them within a file. | Read only |
+| [v5](#indexed-v5) | Compact payload, direct block access, automatic matching | Read only |
+| [v6](QFOLD-V6.md#indexed-stream-layout) | Rolling history and extra frame encodings | Read and write |
 
 For example, a synthetic 27,208,616-byte folder produced archives of 21,778,809 bytes (v1), 17,706,228 (v2), 9,213,364 (v3) and 5,130,163 (v4). The preview extracted all four and matched the file paths and SHA-256 hashes. This input deliberately combines repeated ZIPs, partially edited files and structured rows. Unrelated files may see no improvement.
 

@@ -14,8 +14,10 @@ def main(cli):
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow("dataset input_bytes input_sha256 mode run read_operations read_bytes verified".split())
     cases = {"equal-size", "shifted", "duplicate_zips", "noise"}
-    settings = [("v5", []), ("legacy-dedup", ["--deduplicate"]),
-                ("legacy-deep", ["--deep-deduplicate"])]
+    settings = [("default", []), ("thorough", ["--thorough"])]
+    if b"--deduplicate" in subprocess.check_output([cli, "create", "--help"]):
+        settings = [("default", []), ("legacy-dedup", ["--deduplicate"]),
+                    ("legacy-deep", ["--deep-deduplicate"])]
     with tempfile.TemporaryDirectory(dir="artifacts") as tmp:
         root = Path(tmp).resolve()
         for name, path, _ in inputs("synthetic", root, root, None, []):

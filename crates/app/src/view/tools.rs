@@ -21,19 +21,14 @@ fn tools_fit_in_both_themes_at_minimum_size() {
             app.extended = mode == 2;
             app.parts_dialog = mode >= 3;
             app.recovery_tab = mode >= 4;
-            app.benchmark_mode = if mode == 2 {
-                QfoldMode::Indexed
-            } else {
-                QfoldMode::V6
-            };
             app.benchmark_inputs.clear();
             if matches!(mode, 1 | 2) {
                 app.benchmark_inputs.push(root.clone());
                 let task = Task::Bench(app.benchmark_inputs.clone());
                 assert_eq!(app.job_for(&task).options.extended_benchmark, mode == 2);
                 assert_eq!(
-                    app.job_for(&task).options.qfold_mode == QfoldMode::Indexed,
-                    mode == 2
+                    app.job_for(&task).options.qfold_mode,
+                    quarkfold_engine::QfoldMode::Auto
                 );
             }
             let mut render = || {
@@ -66,15 +61,9 @@ impl App {
             selection(ui, &self.benchmark_inputs, c);
             dialogs::preset_selector(ui, &mut self.benchmark_preset, c);
             ui.add_space(10.);
-            let version = match self.benchmark_mode { QfoldMode::Legacy => 2, QfoldMode::Indexed => 5, _ => 6 };
-            ui.label(format!("ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and QFold v{version}"));
-            ui.horizontal(|ui| {
-                dialogs::version_selector(ui, &mut self.benchmark_mode, "v2");
-                if self.benchmark_mode != QfoldMode::Legacy {
-                    ui.checkbox(&mut self.thorough, "Thorough matching")
-                        .on_hover_text("Scan all eligible files for shared sections.");
-                }
-            });
+            ui.label("ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and QFold v6");
+            ui.checkbox(&mut self.thorough, "Thorough QFold matching")
+                .on_hover_text("Scan all eligible files for shared sections.");
             self.cpu_option(ui, None, c);
             ui.checkbox(&mut self.extended, "Include 7Z, XZ and Bzip2");
             if self.extended {

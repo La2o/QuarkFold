@@ -707,12 +707,13 @@ mod tests {
             &ctx,
             Task::Create(vec![root.join("missing")], root.join("failed.zip")),
         );
-        app.qfold_mode = QfoldMode::Indexed;
+        app.thorough = true;
         app.start(&ctx, Task::Create(vec![file.clone()], output.clone()));
         app.start(&ctx, Task::Create(vec![file.clone()], output.clone()));
         assert!(app.error.take().unwrap().contains("Already creating"));
         assert_eq!(app.queue.waiting.len(), 3);
-        app.qfold_mode = QfoldMode::V6;
+        app.thorough = false;
+        assert!(app.queue.waiting[2].job.options.thorough);
         app.queue.cancel_waiting(0);
         app.poll(&ctx);
         assert_eq!(app.queue.waiting.len(), 2);
@@ -724,7 +725,7 @@ mod tests {
         assert!(!first.exists() && !root.join("removed.zip").exists());
         assert_eq!(app.search, "keep this filter");
         assert_eq!(app.recent.first(), Some(&output));
-        assert_eq!(&fs::read(&output)?[..8], b"QFAR\r\n\x1a\x05");
+        assert_eq!(&fs::read(&output)?[..8], b"QFAR\r\n\x1a\x06");
         assert!(matches!(app.queue.history[0].outcome, Outcome::Created));
         assert!(matches!(app.queue.history[1].outcome, Outcome::Failed));
         assert!(matches!(app.queue.history[2].outcome, Outcome::Cancelled));
@@ -772,18 +773,14 @@ mod tests {
         let ctx = Context::default();
         let mut app = App::with_args(&ctx, std::iter::empty());
         app.checkpoint = Some(cache.clone());
-        for (name, mode, reused) in [
-            ("old", QfoldMode::Indexed, 0),
-            ("fresh", QfoldMode::V6, 0),
-            ("retry", QfoldMode::V6, data.len() as u64),
+        for (name, reused) in [
+            ("other.zip", 0),
+            ("fresh.qfold", 0),
+            ("retry.qfold", data.len() as u64),
         ] {
-            app.qfold_mode = mode;
             app.start(
                 &ctx,
-                Task::Create(
-                    vec![input.clone()],
-                    tmp.path().join(name).with_extension("qfold"),
-                ),
+                Task::Create(vec![input.clone()], tmp.path().join(name)),
             );
             let r = app.running.take().unwrap();
             assert!(matches!(
@@ -791,7 +788,7 @@ mod tests {
                 Done::Created(..)
             ));
             assert_eq!(r.job.reused_bytes(), reused);
-            assert_eq!(cache.exists(), mode == QfoldMode::V6);
+            assert_eq!(cache.exists(), name.ends_with(".qfold"));
         }
         app.protect = true;
         let _ = ctx.run(Default::default(), |ctx| {

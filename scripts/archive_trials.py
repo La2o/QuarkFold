@@ -235,6 +235,7 @@ def main():
         path = shutil.which(vars(args)[key])
         if path:
             tools[key] = Path(path).resolve()
+    supports_legacy = b"--deduplicate" in sp.check_output([tools["cli"], "create", "--help"])
     formats = sp.check_output([tools["cli"], "formats"]).decode("utf-8")
     writers = [line.split()[0] for line in formats.splitlines() if "(read only)" not in line]
     writer = csv.writer(sys.stdout, lineterminator="\n")
@@ -244,6 +245,8 @@ def main():
         for label, source, methods in inputs(args.group, data, root, args.enwik9, writers):
             source = source.resolve()
             size, digest = identity(source)
+            if not supports_legacy:
+                methods = [m for m in methods if m not in REUSE]
             random.Random(label + args.group).shuffle(methods)
             for i in range(1 if args.group == "smoke" else 3):
                 for j, method in enumerate(methods):

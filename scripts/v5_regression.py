@@ -14,10 +14,9 @@ import project_versions
 
 MODES = {
     "reference": [],
-    "adaptive": ["--v5"],
     "v6": [],
-    "thorough": ["--v5", "--thorough"],
-    "budget64": ["--v5", "--memory-mib", "64"],
+    "thorough": ["--thorough"],
+    "budget64": ["--memory-mib", "64"],
     "tar.zst": [],
 }
 
@@ -47,17 +46,18 @@ def run(args, root):
                     dest = Path(folder) / "restored"
                     ms, mem = timed([cli, "create", arc, source.name, *opts, *MODES[mode]], source.parent)
                     if mode != "tar.zst":
-                        version = 6 if mode == "v6" else 5
+                        version = 5 if mode == "reference" else 6
                         with arc.open("rb") as stream:
                             if stream.read(8) != b"QFAR\r\n\x1a" + bytes([version]):
                                 raise ValueError(f"Expected QFold v{version} for {mode}")
-                    read_opts = MODES[mode][1:] if mode == "budget64" else []
+                    read_opts = MODES[mode] if mode == "budget64" else []
                     sp.run([cli, "test", arc, *opts, *read_opts], check=True, stdout=sp.DEVNULL)
                     dec, ram = timed([cli, "extract", arc, dest, *opts, *read_opts], source.parent)
                     verify(source, dest, False)
-                    # Exercise an older reader against explicit v5 output and vice versa.
-                    if i == 0 and mode in ("reference", "adaptive", "thorough", "budget64"):
-                        reader = args.candidate if mode == "reference" else args.reference
+                    # Only the pinned 0.3.0 writer creates v5. Restore its output
+                    # with today's reader to check backward compatibility.
+                    if i == 0 and mode == "reference":
+                        reader = args.candidate
                         other = Path(folder) / "cross"
                         sp.run([reader, "extract", arc, other], check=True, stdout=sp.DEVNULL)
                         verify(source, other, False)
@@ -69,8 +69,8 @@ def run(args, root):
             modes = modes[1:] + modes[:1]
         if identity(source) != (size, digest):
             raise ValueError(f"Input changed: {source.name}")
-        base, current = median(times["reference"]), median(times["adaptive"])
-        delta = median(sizes["adaptive"]) - median(sizes["reference"])
+        base, current = median(times["reference"]), median(times["v6"])
+        delta = median(sizes["v6"]) - median(sizes["reference"])
         print(f"{source.name} | {base:.2f} -> {current:.2f} ms | {delta:+,} bytes", file=sys.stderr)
         if current > base * 1.2 and current - base > 5:
             print(f"::warning::Check create time regression on {source.name}", file=sys.stderr)

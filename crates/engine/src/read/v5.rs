@@ -20,8 +20,15 @@ impl Scan<'_> {
         }
         self.job.total.store(total, Relaxed);
         self.read_totals(dir.records.len(), || Some(total));
+        // A lone frame has no next payload to read ahead. Let its bulk
+        // read go directly to the frame buffer after the short header.
+        let capacity = if dir.frames.len() <= 1 {
+            8 << 10
+        } else {
+            256 << 10
+        };
         let mut data = qf::Decoder::open(
-            BufReader::with_capacity(256 << 10, file.take(dir.end)),
+            BufReader::with_capacity(capacity, file.take(dir.end)),
             self.job.options.qfold_workers(true),
             Some(dir.frames),
             self.job.options.memory_mib,

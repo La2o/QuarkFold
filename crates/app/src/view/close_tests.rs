@@ -266,12 +266,12 @@ fn retry_after_failure_respects_hold_settings_and_existing_files() -> anyhow::Re
     let archive = dir.path().join("retry.qfold");
     let ctx = Context::default();
     let mut app = App::with_args(&ctx, std::iter::empty());
-    app.qfold_mode = QfoldMode::Indexed;
+    app.thorough = true;
     app.start(&ctx, Task::Create(vec![file.clone()], archive.clone()));
     finish_foreground(&mut app, &ctx);
     assert!(app.error.take().is_some());
     app.queue.page = Page::Jobs;
-    app.qfold_mode = QfoldMode::V6;
+    app.thorough = false;
     fs::write(&archive, "occupied")?;
     assert!(app.queue.retry(0).is_err());
     assert_eq!(fs::read(&archive)?, b"occupied");
@@ -283,10 +283,7 @@ fn retry_after_failure_respects_hold_settings_and_existing_files() -> anyhow::Re
     app.queue.hold = true;
     app.poll(&ctx);
     assert!(app.queue.active.is_none());
-    assert_eq!(
-        app.queue.waiting[0].job.options.qfold_mode,
-        QfoldMode::Indexed
-    );
+    assert!(app.queue.waiting[0].job.options.thorough);
     click(&mut app, &ctx, "Resume queue");
     let limit = Instant::now() + Duration::from_secs(15);
     while app.queue.busy() {
@@ -294,7 +291,7 @@ fn retry_after_failure_respects_hold_settings_and_existing_files() -> anyhow::Re
         app.poll(&ctx);
         std::thread::sleep(Duration::from_millis(2));
     }
-    assert_eq!(&fs::read(&archive)?[..8], b"QFAR\r\n\x1a\x05");
+    assert_eq!(&fs::read(&archive)?[..8], b"QFAR\r\n\x1a\x06");
     Ok(())
 }
 

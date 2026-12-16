@@ -7,7 +7,7 @@ This preview targets Android 8.0 or newer on ARM64 and x86-64. It uses the deskt
 The GitHub preview APK uses a dedicated signing key. The SHA-256 fingerprint of its signing certificate is `432e9d7a278151427480b0357d839b2a0d40b3a2864c8cb2deb9245136959685`.
 
 > [!WARNING]
-> On a nearly full SD card, Android can report a completed save while the archive on disk is incomplete. The development build checks for delayed write errors on regular files. With the published 0.8.0 preview, keep your originals and verify the saved archive after remounting the card before relying on it.
+> On a nearly full SD card, Android can report a completed save while the archive on disk is incomplete. The 0.9.0 preview checks for delayed write errors on regular files. With the published 0.8.0 preview, keep your originals and verify the saved archive after remounting the card before relying on it.
 
 ## Try a round trip
 
@@ -16,9 +16,9 @@ The GitHub preview APK uses a dedicated signing key. The SHA-256 fingerprint of 
 3. Tap **Test archive**, then **Extract to folder**. Choose a writable directory and allow access. Look for a new subfolder named after the archive.
 4. Compare the restored files with the originals. Keep the originals until you have checked the saved copy.
 
-## Cancel and recover in development builds
+## Cancel and recover
 
-These changes follow the published 0.8.0 preview. Build from this checkout to try them.
+The 0.9.0 preview added the following controls. The signed preview upgraded directly from 0.8.0 on an Android 15 x86-64 emulator. A physical ARM64 device remains to be tested.
 
 - Tap **Cancel** at the top of the screen while creating, listing, testing or extracting. QuarkFold checks for cancellation between copies and at engine checkpoints. A slow document provider or a busy codec can take time to stop.
 - Each save suggests a timestamped name so a previous attempt is less likely to cause a collision. Keep the extension at the end of the name. Some providers append a number after the extension when a name already exists.

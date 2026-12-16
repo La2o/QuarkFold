@@ -63,8 +63,7 @@ impl PasswordPrompt {
                         ui.label("7Z encrypts file names and contents.");
                     }
                     Ok(Format::Qf) => {
-                        let version = match self.job.options.qfold_mode { QfoldMode::Legacy => "0.2.0", QfoldMode::Indexed => "0.2.1", _ => "0.5.0" };
-                        ui.label(format!("File names and contents are encrypted. Requires QuarkFold {version} or later."));
+                        ui.label("File names and contents are encrypted. Requires QuarkFold 0.5.0 or later.");
                     }
                     _ => {
                         cancel = true;
@@ -198,13 +197,15 @@ mod tests {
         let mut app = app(&ctx);
         app.format = Some(Format::Qf);
         app.protect = true;
-        app.qfold_mode = QfoldMode::Legacy;
-        app.deduplicate = true;
-        app.deep_deduplicate = true;
+        app.thorough = true;
         app.start(&ctx, Task::Create(vec![], "backup.qfold".into()));
         assert!(app.running.is_none());
         let mut prompt = app.password_prompt.take().unwrap();
-        assert!(prompt.job.options.deep_deduplicate);
+        assert_eq!(
+            prompt.job.options.qfold_mode,
+            quarkfold_engine::QfoldMode::Auto
+        );
+        assert!(prompt.job.options.thorough);
         assert!(prompt.apply().is_err());
         prompt.value.push_str("sample password");
         prompt.confirmation.push_str("different password");

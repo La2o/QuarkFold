@@ -1,6 +1,6 @@
 use anyhow::{Context, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
-use quarkfold_engine::{self as engine, Format, Job, Preset, QfoldMode};
+use quarkfold_engine::{self as engine, Format, Job, Preset};
 use std::{path::PathBuf, sync::Arc, time::Instant};
 use zeroize::Zeroizing;
 
@@ -40,36 +40,21 @@ enum Level {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Create by output extension, or use --auto with an output base name
+    /// Create by output extension, or use --auto with an output base name. QFold writes v6.
     Create {
         /// Sample the inputs and append the chosen format's extension to OUTPUT
         #[arg(long, conflicts_with = "password")]
         auto: bool,
         /// Reuse verified frames from this private directory. Keeps unencrypted cache files after exit.
-        #[arg(long, value_name="DIR", conflicts_with_all=["auto","password","legacy","indexed","deduplicate","deep_deduplicate"])]
+        #[arg(long, value_name="DIR", conflicts_with_all=["auto","password"])]
         resume: Option<PathBuf>,
-        /// Store duplicate files once in .qfold. Checking identical files of 64 KiB or larger
-        /// takes extra time. Requires the latest QuarkFold v3 reader.
+        /// Scan all eligible files for matching sections in QFold v6.
         #[arg(long, conflicts_with = "auto")]
-        deduplicate: bool,
-        /// Find matching sections in .qfold archives. Includes --deduplicate.
-        /// Slower, uses more memory and requires a QuarkFold v4 reader.
-        #[arg(long, conflicts_with = "auto")]
-        deep_deduplicate: bool,
-        /// Write QFold v5 for older readers. The .qfold default is v6.
-        #[arg(long, conflicts_with_all=["auto","legacy","deduplicate","deep_deduplicate"])]
-        #[arg(visible_alias = "v5")]
-        indexed: bool,
-        /// Scan all eligible files for matching sections in indexed QFold.
-        #[arg(long, conflicts_with_all=["auto","legacy","deduplicate","deep_deduplicate"])]
         thorough: bool,
         /// Prefer faster decoding within PERCENT extra payload per QFold v6 Small frame.
         /// Adds compression work. Zero keeps the smallest encoding. Requires --preset small.
-        #[arg(long, value_name="PERCENT", value_parser=clap::value_parser!(u8).range(0..=100), conflicts_with_all=["auto","legacy","indexed","deduplicate","deep_deduplicate"])]
+        #[arg(long, value_name="PERCENT", value_parser=clap::value_parser!(u8).range(0..=100), conflicts_with = "auto")]
         restore_overhead: Option<u8>,
-        /// Create a compatible QFold v2 archive for older readers.
-        #[arg(long, conflicts_with_all=["auto","deduplicate","deep_deduplicate"])]
-        legacy: bool,
         output: PathBuf,
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
@@ -118,16 +103,9 @@ enum Action {
         /// Also test 7Z, XZ and Bzip2. These can take much longer.
         #[arg(long)]
         extended: bool,
-        /// Compare QFold v5 for older readers. The default is v6.
-        #[arg(long, conflicts_with = "legacy")]
-        #[arg(visible_alias = "v5")]
-        indexed: bool,
-        /// Scan all eligible files for matching sections in the indexed QFold trial.
-        #[arg(long, conflicts_with = "legacy")]
-        thorough: bool,
-        /// Compare QFold v2 instead of v6.
+        /// Scan all eligible files for matching sections in the QFold v6 trial.
         #[arg(long)]
-        legacy: bool,
+        thorough: bool,
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
     },
@@ -278,50 +256,8 @@ fn main() -> anyhow::Result<()> {
         Action::Bench { thorough, .. } => *thorough,
         _ => false,
     };
-    match &args.action {
-        Action::Create {
-            legacy: true,
-            output,
-            ..
-        } => {
-            ensure!(
-                Format::detect(output)? == Format::Qf,
-                "--legacy requires a .qfold output."
-            );
-            job.options.qfold_mode = QfoldMode::Legacy;
-        }
-        Action::Create { indexed: true, .. } => job.options.qfold_mode = QfoldMode::Indexed,
-        Action::Bench {
-            extended,
-            legacy,
-            indexed,
-            ..
-        } => {
-            job.options.extended_benchmark = *extended;
-            if *legacy {
-                job.options.qfold_mode = QfoldMode::Legacy;
-            } else if *indexed {
-                job.options.qfold_mode = QfoldMode::Indexed;
-            }
-        }
-        _ => {}
-    }
-    if let Action::Create {
-        deduplicate,
-        deep_deduplicate,
-        output,
-        ..
-    } = &args.action
-        && (*deduplicate || *deep_deduplicate)
-    {
-        anyhow::ensure!(
-            output
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("qfold")),
-            "Deduplication requires an explicit .qfold output file."
-        );
-        job.options.deduplicate = true;
-        job.options.deep_deduplicate = *deep_deduplicate;
+    if let Action::Bench { extended, .. } = &args.action {
+        job.options.extended_benchmark = *extended;
     }
     if let Action::Create {
         resume: Some(path),
@@ -607,9 +543,9 @@ mod tests {
     }
 
     #[test]
-    fn encrypted_indexed_commands_and_legacy_opt_out() {
+    fn qfold_commands_use_the_current_writer() {
         for args in [
-            vec!["create", "--password", "--indexed", "a.qfold", "file"],
+            vec!["create", "--password", "--thorough", "a.qfold", "file"],
             vec![
                 "extract",
                 "--password",
@@ -618,18 +554,28 @@ mod tests {
                 "--select",
                 "file",
             ],
-            vec!["create", "--legacy", "a.qfold", "file"],
-            vec!["bench", "--legacy", "file"],
+            vec!["create", "--resume", "frames", "a.qfold", "file"],
+            vec!["bench", "--thorough", "file"],
         ] {
             Args::try_parse_from(std::iter::once("qf").chain(args)).unwrap();
         }
-        for flag in ["--indexed", "--deduplicate", "--deep-deduplicate", "--auto"] {
-            assert!(
-                Args::try_parse_from(["qf", "create", "--legacy", flag, "a.qfold", "file"])
-                    .is_err()
-            );
+        for flag in [
+            "--legacy",
+            "--v5",
+            "--indexed",
+            "--deduplicate",
+            "--deep-deduplicate",
+        ] {
+            for command in ["create", "bench"] {
+                let err = Args::try_parse_from(["qf", command, flag, "a.qfold", "file"])
+                    .err()
+                    .unwrap();
+                assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+            }
         }
-        assert!(Args::try_parse_from(["qf", "bench", "--indexed", "--legacy", "file"]).is_err());
+        assert!(
+            Args::try_parse_from(["qf", "create", "--thorough", "--auto", "a", "file"]).is_err()
+        );
     }
 
     #[test]
@@ -657,7 +603,7 @@ mod tests {
                     "a.qfold",
                     "file",
                     "--password",
-                    "--deep-deduplicate",
+                    "--thorough",
                 ],
                 2,
             ),

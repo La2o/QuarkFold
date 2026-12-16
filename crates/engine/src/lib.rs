@@ -21,6 +21,8 @@ pub mod chunk;
 mod indexed;
 mod qf;
 pub use indexed::is_indexed;
+#[cfg(feature = "v7-lab")]
+pub use qf::v7_lab;
 pub use read::{extract_selected, extract_v6_file_to};
 mod read;
 pub mod recovery;
