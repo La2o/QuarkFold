@@ -22,6 +22,9 @@
 [Eight samples](benchmarks/ppmd-080/README.md) covered XML and seven source archives. All 168 decodes matched. More than 99% of current model time went into decoding and final validation. Reusing a 16 MiB model helped in a steady-state test but holds that memory between jobs. That run left the reader unchanged. A second-machine comparison is still open.
 
 - [x] [Measure PPMd reuse inside a single extraction](benchmarks/ppmd-reuse/README.md). Keep a decoder only for adjacent serial PPMd frames or one dedicated compact-batch worker. Clear it at codec and job boundaries. Preserve stream termination, output size and CRC checks. All 756 restores passed. In the final run the one-thread bundle took 3.0% less time. Eight-thread Calgary used 2.44 MiB more memory and took 1.3% longer. Single-frame extraction remains behind 7-Zip.
+- [x] [Retest Calgary on identical archives](benchmarks/compact-081/README.md). Releasing a model before much smaller jobs reduced median peak working set from 28.82 to 27.11 MiB in the pooled comparison. The original 1.3% time regression varied across passes. The new reader tied the reuse build on time and used 0.59 MiB more than the pre-reuse build.
+- [x] [Compare one-thread extraction with solid 7z](benchmarks/single-restore/README.md) with and without a size allowance. Standard Small won 10 of 23 on time. The optional 25% payload budget won 22 of 23 on time at 9.2% more total space than Small. With eight threads on Calgary it took 19.58 ms against 33.98 ms for 7-Zip at 4.8% more space. On repeat both configurations beat 7z on time and size together for eight inputs.
+- [ ] Speed up existing one-frame PPMd streams without re-encoding. Repeat the new writer comparison on a second host and check creation memory on large multi-frame jobs.
 - [ ] Repeat compact PPMd extraction on another host. Compare time and peak memory on identical archives before widening reuse.
 
 ### Additional workloads
@@ -173,7 +176,8 @@ Keep prototypes isolated from the archive writer and from private research. Chec
 - [x] [Measure the cost of rereading large bases](QFOLD-V7.md#scheduled-recovery-from-a-single-base-pass). Eligible patches avoid a separate raw base file and still verify both digests.
 - [x] [Reduce the cost of scattered output in v7](QFOLD-V7.md#reading-nearby-references-in-target-order). Retest the 96 MiB permutation alongside ten real patches and standalone v6.
 - [x] [Resume output verification after gaps close](QFOLD-V7.md#hashing-completed-output-ranges) without adding another full-size scratch file. In [486 timed restores](benchmarks/v7-prefix/RESULTS.md), the 96 MiB permutation needed 88,064,207 reread bytes, down 4.53%. The grouped 64 MiB move needed 22.47% fewer. The 36 MiB case was unchanged. Standalone v6 still restored nine of ten real patch targets faster on repeat.
-- [ ] Investigate why the 36 MiB move still rereads 33,552,694 bytes. Keep v7 isolated until real targets recover competitively.
+- [x] [Read a short moved tail ahead](QFOLD-V7.md#reading-a-short-moved-tail-ahead). The 36 MiB move avoided all 33,552,694 staging reread bytes at the cost of reading 4,210,688 extra base payload bytes. [Ten patch targets](benchmarks/v7-rotation/RESULTS.md) recovered faster with the ordered write pipeline, with a median 13.2% time reduction and 1.09 MiB more peak memory.
+- [ ] Reduce the v7 recovery gap to standalone v6 on nine of ten real patch targets. Retest both larger synthetic moves, which took slightly longer in the final run.
 
 ## 0.5.0 history
 

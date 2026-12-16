@@ -262,6 +262,9 @@ pub struct Options {
     pub qfold_mode: QfoldMode,
     /// Scan all eligible indexed inputs for shared sections even when sampling sees little reuse.
     pub thorough: bool,
+    /// Allow this much percentage growth per Small v6 frame for faster extraction.
+    /// Zero preserves the standard size-first choice.
+    pub restore_overhead: u8,
     /// Soft working-memory target in MiB for QFold worker pools. Zero means automatic.
     pub memory_mib: usize,
     pub deduplicate: bool,
@@ -277,6 +280,7 @@ impl Default for Options {
             extended_benchmark: false,
             qfold_mode: QfoldMode::Auto,
             thorough: false,
+            restore_overhead: 0,
             memory_mib: 0,
             deduplicate: false,
             deep_deduplicate: false,

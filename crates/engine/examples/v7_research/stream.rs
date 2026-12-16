@@ -59,6 +59,73 @@ fn fits_pending(spans: &[Span]) -> bool {
     queue.is_empty()
 }
 
+// A short tail moved to the front delays hashing everything behind it.
+// Read that range from raw frame bodies without trusting the hints. The
+// normal v6 decoder must still verify every byte, including this copy.
+struct Ahead {
+    start: u64,
+    prefix: u64,
+    bytes: Vec<u8>,
+}
+
+impl Ahead {
+    fn raw(path: &Path, start: u64, end: u64, prefix: u64) -> Option<Self> {
+        let mut file = File::open(path).ok()?;
+        let mut magic = [0; 8];
+        file.read_exact(&mut magic).ok()?;
+        if magic != *b"QFAR\r\n\x1a\x06" {
+            return None;
+        }
+        let mut bytes = vec![0; (end - start) as usize];
+        let mut at = 0;
+        // A short, bounded probe. Unsupported layouts use scatter as usual.
+        for _ in 0..256 {
+            let mut header = [0; 13];
+            file.read_exact(&mut header).ok()?;
+            let raw = u32::from_le_bytes(header[1..5].try_into().ok()?) as u64;
+            let packed = u32::from_le_bytes(header[5..9].try_into().ok()?) as u64;
+            if !(1..=4 << 20).contains(&raw) || !(1..=raw).contains(&packed) {
+                return None;
+            }
+            let next = at + raw;
+            if next <= start {
+                file.seek_relative(packed as i64).ok()?;
+            } else {
+                if header[0] & 0x7f != 0 || packed != raw {
+                    return None;
+                }
+                let left = start.max(at);
+                let right = end.min(next);
+                file.seek_relative((left - at) as i64).ok()?;
+                file.read_exact(&mut bytes[(left - start) as usize..(right - start) as usize])
+                    .ok()?;
+                if right == end {
+                    return Some(Self {
+                        start,
+                        prefix,
+                        bytes,
+                    });
+                }
+            }
+            at = next;
+        }
+        None
+    }
+
+    fn check(&self, at: u64, bytes: &[u8]) -> Result<()> {
+        let left = self.start.max(at);
+        let right = (self.start + self.bytes.len() as u64).min(at + bytes.len() as u64);
+        if left < right {
+            ensure!(
+                self.bytes[(left - self.start) as usize..(right - self.start) as usize]
+                    == bytes[(left - at) as usize..(right - at) as usize],
+                "Read-ahead differs from decoded base"
+            );
+        }
+        Ok(())
+    }
+}
+
 impl Plan {
     // None requests the existing seekable reader. A malformed plan returns
     // an error. No file data is written or decoded during this pass.
@@ -161,6 +228,37 @@ impl Plan {
         }))
     }
 
+    // Detect exactly two ascending destination runs, with the short run
+    // last. Only switch if the whole permutation can be written in order.
+    fn ahead(&mut self, path: &Path) -> Option<Ahead> {
+        if !self.scatter || self.size < 8 << 20 {
+            return None;
+        }
+        let prefix = self.spans.first()?.dst;
+        if prefix == 0 || prefix > self.size / 4 {
+            return None;
+        }
+        let cut = self.spans.iter().position(|s| s.dst == 0)?;
+        let (late, early) = self.spans.split_at(cut);
+        if !late.is_sorted_by_key(|s| s.dst)
+            || !early.is_sorted_by_key(|s| s.dst)
+            || early.last()?.dst >= prefix
+        {
+            return None;
+        }
+        let start = early.iter().map(|s| s.end - s.width as u64).min()?;
+        let bytes = self.needed - start;
+        if bytes == 0 || bytes > (8 << 20).min(self.size / 4) {
+            return None;
+        }
+        let ahead = Ahead::raw(path, start, self.needed, prefix)?;
+        self.spans.rotate_left(cut);
+        for span in &mut self.spans {
+            span.ready = span.dst + span.len as u64;
+        }
+        Some(ahead)
+    }
+
     pub(super) fn restore(self, path: &Path, out: &mut File, mut job: Job) -> Result<u64> {
         // Two base workers keep decoding overlapped with verification
         // without reserving another pair of frame buffers.
@@ -187,8 +285,11 @@ impl Plan {
                     Hash::from(digest.finalize())
                 })?;
             // Only the worker touches this file position until it is joined.
-            let staged = if self.scatter {
-                Some(Writes::new(scope, out.try_clone()?)?)
+            // Overlap output hashing and writes on larger ordered recoveries.
+            // Two MAX-sized buffers suffice when no staged rereads are needed.
+            let staged = if self.scatter || self.size >= 2 << 20 {
+                let capacity = if self.scatter { WRITE_BUFFER } else { MAX };
+                Some(Writes::new(scope, out.try_clone()?, capacity)?)
             } else {
                 None
             };
@@ -197,14 +298,17 @@ impl Plan {
     }
 
     fn apply<'a>(
-        self,
+        mut self,
         path: &Path,
         out: &mut File,
         job: &Job,
         base: DigestQueue<'a>,
         staged: Option<Writes<'a>>,
     ) -> Result<u64> {
+        let ahead = self.ahead(path);
         let mut sink = Sink {
+            ahead,
+            scatter: self.scatter,
             needed: self.needed,
             pending: BTreeMap::new(),
             patches: patch::Reader::new()?,
@@ -288,11 +392,11 @@ struct Writes<'a> {
 }
 
 impl<'a> Writes<'a> {
-    fn new(scope: &'a thread::Scope<'a, '_>, mut file: File) -> Result<Self> {
+    fn new(scope: &'a thread::Scope<'a, '_>, mut file: File, capacity: usize) -> Result<Self> {
         let (send, inbox) = sync_channel::<Block>(2);
         let (release, free) = sync_channel(2);
         for _ in 0..2 {
-            release.send(Vec::with_capacity(WRITE_BUFFER))?;
+            release.send(Vec::with_capacity(capacity))?;
         }
         let worker = thread::Builder::new()
             .name("qfold-output".into())
@@ -345,7 +449,7 @@ impl<'a> Writes<'a> {
     fn write(&mut self, dst: u64, ready: u64, chunk: &[u8]) -> Result<()> {
         if let Some(block) = self.pending.as_mut()
             && block.offset + block.bytes.len() as u64 == dst
-            && block.bytes.len() + chunk.len() <= WRITE_BUFFER
+            && block.bytes.len() + chunk.len() <= block.bytes.capacity()
         {
             block.bytes.extend_from_slice(chunk);
             block.ready = ready;
@@ -375,6 +479,8 @@ impl<'a> Writes<'a> {
     }
 }
 struct Sink<'a> {
+    scatter: bool,
+    ahead: Option<Ahead>,
     staged: Option<Writes<'a>>,
     pending: BTreeMap<u64, Box<[u8]>>,
     patches: patch::Reader,
@@ -408,17 +514,30 @@ impl Sink<'_> {
             ensure!(self.needed <= size, "Reference beyond base");
         }
         self.base.update(bytes)?;
+        if let Some(ahead) = &self.ahead {
+            ahead.check(self.seen, bytes)?;
+        }
         self.seen += bytes.len() as u64;
         self.window.extend_from_slice(bytes);
-        while self.spans.peek().is_some_and(|s| s.end <= self.seen) {
+        while let Some(s) = self.spans.peek() {
+            let dict = if let Some(ahead) = &self.ahead
+                && s.dst < ahead.prefix
+            {
+                let end = (s.end - ahead.start) as usize;
+                &ahead.bytes[end - s.width..end]
+            } else {
+                if s.end > self.seen {
+                    break;
+                }
+                let end = self
+                    .window
+                    .len()
+                    .checked_sub((self.seen - s.end) as usize)
+                    .context("Expired base range")?;
+                let start = end.checked_sub(s.width).context("Base window underflow")?;
+                &self.window[start..end]
+            };
             let s = self.spans.next().unwrap();
-            let end = self
-                .window
-                .len()
-                .checked_sub((self.seen - s.end) as usize)
-                .context("Expired base range")?;
-            let start = end.checked_sub(s.width).context("Base window underflow")?;
-            let dict = &self.window[start..end];
             let decoded;
             let chunk = if s.kind == BASE {
                 dict
@@ -428,16 +547,25 @@ impl Sink<'_> {
                 decoded = self.decoder.decode(s.kind, s.payload, s.len)?;
                 &decoded[..]
             };
-            if let Some(writer) = &mut self.staged {
-                writer.write(s.dst, s.ready, chunk)?;
+            if self.scatter {
+                self.staged
+                    .as_mut()
+                    .context("Missing scatter writer")?
+                    .write(s.dst, s.ready, chunk)?;
             } else if self.prefix == s.dst {
-                self.out.write_all(chunk)?;
-                self.target.update(chunk);
-                self.prefix += chunk.len() as u64;
+                let mut emit = |dst: u64, data: &[u8]| -> Result<u64> {
+                    let end = dst + data.len() as u64;
+                    if let Some(writer) = &mut self.staged {
+                        writer.write(dst, end, data)?;
+                    } else {
+                        self.out.write_all(data)?;
+                        self.target.update(data);
+                    }
+                    Ok(end)
+                };
+                self.prefix = emit(self.prefix, chunk)?;
                 while let Some(ready) = self.pending.remove(&self.prefix) {
-                    self.out.write_all(&ready)?;
-                    self.target.update(&ready);
-                    self.prefix += ready.len() as u64;
+                    self.prefix = emit(self.prefix, &ready)?;
                 }
             } else {
                 // The schedule is immutable, but still guard actual allocations.
@@ -501,6 +629,51 @@ mod tests {
             )?;
         }
         candidate.finish(&digest.finalize().into())
+    }
+
+    #[test]
+    fn short_rotation_checks_raw_read_ahead_and_falls_back_for_compression() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dir = dir.path();
+        let mut seed = 1984u64;
+        let mut base = vec![0; 16 * MAX];
+        for byte in &mut base {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            *byte = seed as u8;
+        }
+        for compressed in [false, true] {
+            if compressed {
+                base.fill(11);
+            }
+            let path = dir.join(format!("source-{compressed}"));
+            let arc = path.with_extension("qfold");
+            fs::write(&path, &base)?;
+            quarkfold_engine::create(&arc, &[path], &Job::default())?;
+            let offsets = (0..16).map(|i| ((i + 13) % 16) * MAX).collect::<Vec<_>>();
+            let patch = raw_patch(dir, &base, &offsets)?;
+            let plan = || Plan::read(&patch.reopen()?)?.context("Expected plan");
+            let probe = plan()?.ahead(&arc);
+            if compressed {
+                assert!(probe.is_none());
+            } else {
+                let ahead = probe.context("Expected raw frames")?;
+                assert_eq!(ahead.bytes, base[13 * MAX..]);
+                ahead.check(12 * MAX as u64, &base[12 * MAX..])?;
+                assert!(ahead.check(ahead.start, &[base[13 * MAX] ^ 1]).is_err());
+            }
+            let mut stage = tempfile::tempfile_in(dir)?;
+            let reread = plan()?.restore(&arc, &mut stage, Job::default())?;
+            assert_eq!(reread > 0, compressed);
+            stage.rewind()?;
+            let mut actual = Vec::new();
+            stage.read_to_end(&mut actual)?;
+            let mut expected = base.clone();
+            expected.rotate_right(3 * MAX);
+            assert!(actual == expected);
+        }
+        Ok(())
     }
 
     #[test]

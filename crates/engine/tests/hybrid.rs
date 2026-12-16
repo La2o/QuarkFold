@@ -265,3 +265,66 @@ fn small_preset_supports_protected_selection_and_mixed_file_boundaries() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn restore_budget_bounds_payload_and_separates_checkpoints() -> Result<()> {
+    use quarkfold_engine::{Preset, extract};
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let src = root.join("story");
+    let body = b"The same letters again and again. ".repeat(6000);
+    fs::write(&src, &body)?;
+    let mut baseline = 0;
+    for (i, pct) in [0, 1, 25, 100, 100, 0].into_iter().enumerate() {
+        let mut job = Job::default();
+        job.options.preset = Preset::Small;
+        job.options.restore_overhead = pct;
+        job.use_checkpoints(&root.join("cache"))?;
+        let archive = root.join(format!("{i}.qfold"));
+        create(&archive, std::slice::from_ref(&src), &job)?;
+        assert_eq!(
+            job.reused_bytes(),
+            if i >= 4 { body.len() as u64 } else { 0 }
+        );
+        let bytes = fs::read(&archive)?;
+        let payload = u32::from_le_bytes(bytes[13..17].try_into()?) as usize;
+        assert_eq!(bytes[21 + payload], 255);
+        if i == 0 {
+            baseline = payload;
+        }
+        assert!(payload <= baseline + baseline * usize::from(pct) / 100);
+        if pct == 100 {
+            assert_eq!(bytes[8], 2, "expected Zstd");
+        }
+        if i == 5 {
+            assert_eq!(payload, baseline);
+        }
+        let out = archive.with_extension("out");
+        extract(&archive, &out, &Job::default())?;
+        assert_eq!(fs::read(out.join("story"))?, body);
+    }
+    Ok(())
+}
+
+#[test]
+fn restore_budget_rejects_unsupported_settings_before_writing() -> Result<()> {
+    use quarkfold_engine::{Preset, QfoldMode};
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("input");
+    fs::write(&input, b"input")?;
+    for (ext, mode, preset, percent) in [
+        ("qfold", QfoldMode::V6, Preset::Small, 101),
+        ("qfold", QfoldMode::V6, Preset::Balanced, 25),
+        ("qfold", QfoldMode::Indexed, Preset::Small, 25),
+        ("zip", QfoldMode::default(), Preset::Small, 25),
+    ] {
+        let mut job = Job::default();
+        job.options.qfold_mode = mode;
+        job.options.preset = preset;
+        job.options.restore_overhead = percent;
+        let archive = dir.path().join(format!("invalid.{ext}"));
+        assert!(create(&archive, std::slice::from_ref(&input), &job).is_err());
+        assert!(!archive.exists());
+    }
+    Ok(())
+}

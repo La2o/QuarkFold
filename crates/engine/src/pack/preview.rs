@@ -117,6 +117,7 @@ fn trial(data: &[u8], format: Format, job: &Job) -> Result<usize> {
                 bytes,
                 version,
                 |stream| {
+                    stream.restore_overhead = job.options.restore_overhead;
                     stream.write_all(data)?;
                     Ok(())
                 },

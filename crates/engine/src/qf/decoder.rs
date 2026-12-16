@@ -535,10 +535,18 @@ impl<R: Read> Decoder<R> {
                 // This batch is exclusively PPMd. Each lane owns one model,
                 // released as soon as the lane exhausts its queue.
                 let mut ppm = None;
+                let mut largest = 0;
                 loop {
                     let Some((id, block)) = jobs.lock().unwrap().pop() else {
                         break;
                     };
+                    // Retaining a large model for a tail of small jobs can
+                    // keep many more pages resident than the tail touches.
+                    if block.payload.len() * 2 < largest {
+                        ppm = None;
+                        largest = 0;
+                    }
+                    largest = largest.max(block.payload.len());
                     if tx.send((id, block.decode_with_ppm(&mut ppm))).is_err() {
                         break;
                     }
@@ -905,6 +913,58 @@ fn queued_tags_release_only_unreachable_history() -> io::Result<()> {
     wire[distance] += 1;
     let mut invalid = Decoder::open(&wire[..], 8, Some(index), 64)?;
     assert!(invalid.read_to_end(&mut Vec::new()).is_err());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn compact_ppm_workers_restore_smaller_frames_and_reject_damage() -> io::Result<()> {
+    use std::io::Write;
+
+    let mut wire = crate::indexed::V6.to_vec();
+    let mut index = Vec::new();
+    let mut expected = Vec::new();
+    let mut small = 0;
+    // Three lanes at most. Giving each large and small frame the same
+    // source within its size class makes the payloads exactly comparable.
+    for i in 0..9 {
+        let chunk = if i < 3 {
+            (0..32768u32)
+                .map(|n| ((n.wrapping_mul(1163759) >> 13) & 63) as u8)
+                .collect::<Vec<_>>()
+        } else {
+            b"Small independent frame".repeat(128)
+        };
+        let mut encoder = ppmd_rust::Ppmd7Encoder::new(Vec::new(), 8, super::dense::MODEL)
+            .map_err(io::Error::other)?;
+        encoder.write_all(&chunk)?;
+        let payload = encoder.finish(false)?;
+        let frame = Frame {
+            raw: chunk.len() as u32,
+            packed: payload.len() as u32,
+            crc: crc32fast::hash(&chunk),
+        };
+        wire.push(super::dense::PPMD);
+        for n in [frame.raw, frame.packed, frame.crc] {
+            wire.extend(n.to_le_bytes());
+        }
+        small = wire.len();
+        wire.extend(payload);
+        expected.extend(chunk);
+        index.push(frame);
+    }
+    assert!(index[0].packed > 2 * index[3].packed);
+    wire.push(END);
+    wire.extend((expected.len() as u64).to_le_bytes());
+    wire.extend(crc32fast::hash(&expected).to_le_bytes());
+    let mut reader = Decoder::open(wire.as_slice(), 3, Some(index.clone()), 64)?;
+    let mut output = Vec::new();
+    reader.read_to_end(&mut output)?;
+    assert_eq!(output, expected);
+
+    wire[small] ^= 1;
+    let mut bad = Decoder::open(wire.as_slice(), 3, Some(index), 64)?;
+    assert!(bad.read_to_end(&mut Vec::new()).is_err());
     Ok(())
 }
 

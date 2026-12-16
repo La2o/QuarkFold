@@ -216,6 +216,11 @@ fn build(
         "Indexed mode requires .qfold without legacy deduplication flags"
     );
     let v6 = indexed && mode != QfoldMode::Indexed;
+    ensure!(
+        job.options.restore_overhead == 0
+            || (v6 && job.options.preset == Preset::Small && job.options.restore_overhead <= 100),
+        "Restore overhead requires QFold v6 Small and a percentage from 0 to 100"
+    );
     if job.checkpoint.is_some() {
         ensure!(
             v6 && !job.has_password(),

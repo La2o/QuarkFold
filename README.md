@@ -100,6 +100,8 @@ QuarkFold 0.7.0 keeps v6 Balanced as the default. See the [roadmap](ROADMAP.md#0
 
 The desktop app remembers window size and position where the desktop permits it. On Windows, closing while minimized preserves the previous normal position. A maximized window reopens maximized.
 
+**Development CLI** · For files you expect to restore often, try `quarkfold create backup.qfold input --preset small --restore-overhead 25`. On [23 single-frame inputs](benchmarks/single-restore/README.md), this option beat 7-Zip on extraction time for 22 inputs and on both time and size for eight. It took longer to create and used 9.2% more space overall than regular Small. The [Calgary reader tests](benchmarks/compact-081/README.md) cover existing archives.
+
 The [full extraction comparison](benchmarks/full-070/README.md) tested the **0.7.0 development build** against solid 7z level 9. On the local Windows PC, Small restored Silesia in **1.031 s** versus **1.093 s** for 7-Zip, with a **5.3% smaller** archive. Small also made smaller archives on the other four full collections, where 7-Zip extracted faster. On the [hosted Windows runner](benchmarks/full-070/README.md#second-windows-machine), 7-Zip won Silesia and Small won the office file. [See the time, size and memory tables](benchmarks/full-070/RESULTS.md).
 
 The [selected-file tests](benchmarks/selection-070/README.md) measured extraction of one selected file at a time. On Silesia the new Small reader cut extraction time by **42.3%** at the median across the twelve members, at the cost of more working memory. The archive was smaller than both 7z layouts. QuarkFold restored 11 files faster than solid 7z and 5 faster than non-solid 7z. [Compare all timings and memory use](benchmarks/selection-070/RESULTS.md).

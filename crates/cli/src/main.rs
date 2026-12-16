@@ -63,6 +63,10 @@ enum Action {
         /// Scan all eligible files for matching sections in indexed QFold.
         #[arg(long, conflicts_with_all=["auto","legacy","deduplicate","deep_deduplicate"])]
         thorough: bool,
+        /// Prefer faster decoding within PERCENT extra payload per QFold v6 Small frame.
+        /// Adds compression work. Zero keeps the smallest encoding. Requires --preset small.
+        #[arg(long, value_name="PERCENT", value_parser=clap::value_parser!(u8).range(0..=100), conflicts_with_all=["auto","legacy","indexed","deduplicate","deep_deduplicate"])]
+        restore_overhead: Option<u8>,
         /// Create a compatible QFold v2 archive for older readers.
         #[arg(long, conflicts_with_all=["auto","deduplicate","deep_deduplicate"])]
         legacy: bool,
@@ -234,6 +238,18 @@ fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let mut job = Job::default();
     job.options.preset = args.effective_preset()?;
+    if let Action::Create {
+        restore_overhead: Some(pct),
+        output,
+        ..
+    } = &args.action
+    {
+        ensure!(
+            job.options.preset == Preset::Small && Format::for_creation(output)? == Format::Qf,
+            "--restore-overhead requires --preset small and .qfold output"
+        );
+        job.options.restore_overhead = *pct;
+    }
     if args.max_threads {
         ensure!(
             matches!(
