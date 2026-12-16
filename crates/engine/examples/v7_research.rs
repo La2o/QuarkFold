@@ -307,6 +307,32 @@ struct Reader {
     checksum: crc32fast::Hasher,
 }
 impl Reader {
+    // Reject impossible lengths before hashing a base, dispatching work or
+    // allocating decoded records. The stream still gets a full CRC and EOF
+    // check, since the underlying file may change after this point.
+    fn check_body(&self, extra_header: u64, min: u64, max: u64) -> Result<()> {
+        // Magic, raw length, base flag, dictionary length, SHA-256 and CRC.
+        let overhead = 8 + 8 + 1 + 4 + extra_header + 32 + 4;
+        let meta = self.stream.get_ref().metadata()?;
+        ensure!(
+            meta.is_file() && (overhead + min..=overhead + max).contains(&meta.len()),
+            "Impossible archive length for declared output"
+        );
+        Ok(())
+    }
+
+    fn check_records(&self, size: u64, has_base: bool, dict_len: usize) -> Result<()> {
+        ensure!(size <= LIMIT, "Declared size over 64 GiB");
+        ensure!(dict_len <= codec::DICT_LIMIT, "Oversized dictionary");
+        let extra = u64::from(has_base) * 32 + dict_len as u64;
+        // Each record carries a 9-byte header and at least one payload byte.
+        // Only a short final reference can store more than its output length
+        // (an 8-byte offset for as little as one byte).
+        let min = 10 * size.div_ceil(MAX as u64);
+        let max = size + 9 * size.div_ceil(MIN as u64) + 7 * u64::from(size != 0);
+        self.check_body(extra, min, max)
+    }
+
     fn get(&mut self, bytes: &mut [u8]) -> Result<()> {
         self.stream.read_exact(bytes)?;
         self.checksum.update(bytes);
@@ -385,7 +411,6 @@ fn unpack_with(file: File, out: &mut File, mut base: Option<Base<impl Read + See
         "Unknown research format"
     );
     let size = u64::from_le_bytes(input.field()?);
-    ensure!(size <= LIMIT, "Declared size over 64 GiB");
     ensure!(
         input.field::<1>()? == [u8::from(base.is_some())],
         "Wrong base selection"
@@ -395,16 +420,16 @@ fn unpack_with(file: File, out: &mut File, mut base: Option<Base<impl Read + See
         "Missing incremental base"
     );
     let base_size = base.as_ref().map_or(0, |b| b.size);
-    if let Some(b) = base.as_mut() {
-        let key: Hash = input.field()?;
+    let key = base.as_ref().map(|_| input.field::<32>()).transpose()?;
+    let len = input.number()?;
+    input.check_records(size, base.is_some(), len)?;
+    if let (Some(b), Some(key)) = (base.as_mut(), key) {
         match b.digest {
             Some(digest) => ensure!(digest == key, "Base digest mismatch"),
             None => verify_base(&mut b.data, b.size, key)?,
         }
     }
     let mut base = base.as_mut().map(|b| &mut b.data);
-    let len = input.number()?;
-    ensure!(len <= codec::DICT_LIMIT, "Oversized dictionary");
     let mut dict = vec![0; len];
     input.get(&mut dict)?;
     let mut decoder = Decoder::new(&dict)?;

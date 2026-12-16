@@ -4,6 +4,7 @@ import csv
 import ctypes
 from contextlib import ExitStack
 import hashlib
+import os
 from pathlib import Path
 import random
 import shutil
@@ -56,11 +57,20 @@ def timed(cmd, cwd, consumer=None, dest=None):
                     consumer, cwd=cwd, stdin=first.stdout, stdout=output)))
             finally:
                 first.stdout.close()
-        codes = [p.wait() for p in processes]
+        if sys.platform == "linux" and not consumer:
+            # Per-child high-water mark in KiB. wait4 reaps the child, so
+            # also tell Popen its exit status before leaving the context.
+            _, status, usage = os.wait4(first.pid, 0)
+            first.returncode = os.waitstatus_to_exitcode(status)
+            codes = [first.returncode]
+        else:
+            codes = [p.wait() for p in processes]
         elapsed = (time.perf_counter_ns() - start) / 1e6
         for proc, code in zip(processes, codes):
             if code:
                 raise sp.CalledProcessError(code, proc.args)
+        if sys.platform == "linux" and not consumer:
+            return round(elapsed, 4), usage.ru_maxrss
         # For a pipe these separate maxima need not be simultaneous.
         peaks = [peak_kib(p) for p in processes]
         return round(elapsed, 4), sum(peaks) if all(peaks) else ""

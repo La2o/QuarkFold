@@ -105,6 +105,113 @@ fn invalid_streams_leave_no_partial_output() -> Result<()> {
     Ok(())
 }
 
+// Hand-build a stored record without Candidate, the codecs or the frame writer.
+// The caller computes a fresh outer CRC even for malformed records.
+fn stored_fixture(revision: u8) -> Vec<u8> {
+    let mut body = b"Q7LAB\r\n".to_vec();
+    body.push(revision);
+    body.extend_from_slice(&3u64.to_le_bytes());
+    body.push(u8::from(revision == 3));
+    if revision == 3 {
+        body.extend_from_slice(&Sha256::digest(b"base"));
+    }
+    body.extend_from_slice(&0u32.to_le_bytes());
+    body.push(0);
+    body.extend_from_slice(&3u32.to_le_bytes());
+    body.extend_from_slice(&3u32.to_le_bytes());
+    if revision >= 4 {
+        body.extend_from_slice(&0x3524_41c2u32.to_le_bytes()); // CRC32("abc")
+    }
+    body.extend_from_slice(b"abc");
+    body.extend_from_slice(&Sha256::digest(b"abc"));
+    body
+}
+
+#[test]
+fn independent_records_reject_impossible_lengths_and_corruption() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let arc = dir.path().join("archive.q7lab");
+    let dst = dir.path().join("out");
+    let raw = dir.path().join("base");
+    fs::write(&raw, b"base")?;
+    let write = |bytes: &[u8]| {
+        let crc = crc32fast::hash(bytes).to_le_bytes();
+        fs::write(&arc, [bytes, &crc].concat())
+    };
+    let last = if cfg!(feature = "v7-lab") { 8 } else { 3 };
+    for revision in 1..=last {
+        let base = (revision == 3).then_some(raw.as_path());
+        let record = if base.is_some() { 53 } else { 21 };
+        let good = stored_fixture(revision);
+        for op in ["unpack", "unpack-parallel"] {
+            if revision < 4 && op == "unpack-parallel" {
+                continue;
+            }
+            write(&good)?;
+            run(op, &arc, &dst, base)?;
+            assert_eq!(fs::read(&dst)?, b"abc");
+            fs::remove_file(&dst)?;
+            for change in 0..8 {
+                let mut bad = good.clone();
+                match change {
+                    0 => bad[8..16].copy_from_slice(&LIMIT.to_le_bytes()),
+                    1 => bad.extend_from_slice(&[0; 8]),
+                    2 => bad[8..16].fill(0xff),
+                    3 => bad[record - 4..record].fill(0xff),
+                    4 => bad[record] = 0xff,
+                    5 => bad[record + 5..record + 9].fill(0xff),
+                    6 => bad[good.len() - 33] ^= 1, // stored payload
+                    _ => bad[good.len() - 1] ^= 1,  // output SHA-256
+                }
+                write(&bad)?;
+                let err = run(op, &arc, &dst, base).unwrap_err();
+                if change < 2 {
+                    assert!(
+                        err.to_string().contains("Impossible archive length"),
+                        "{err}"
+                    );
+                }
+                assert!(!dst.exists(), "revision {revision}, {op}, change {change}");
+            }
+        }
+    }
+    assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn final_reference_can_be_shorter_than_its_offset() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let arc = dir.path().join("patch.q7lab");
+    let base = dir.path().join("base");
+    let dst = dir.path().join("out");
+    fs::write(&base, b"base")?;
+    let mut body = stored_fixture(3);
+    body.truncate(53); // Keep only the revision 3 header.
+    body[8..16].copy_from_slice(&1u64.to_le_bytes());
+    body.push(4);
+    body.extend_from_slice(&1u32.to_le_bytes());
+    body.extend_from_slice(&8u32.to_le_bytes());
+    body.extend_from_slice(&3u64.to_le_bytes()); // Final byte in the base
+    body.extend_from_slice(&Sha256::digest(b"e"));
+    body.extend_from_slice(&crc32fast::hash(&body).to_le_bytes());
+    fs::write(&arc, &body)?;
+    run("unpack", &arc, &dst, Some(&base))?;
+    assert_eq!(fs::read(&dst)?, b"e");
+
+    // One extra byte already exceeds the maximum. Fail before hashing
+    // the intentionally wrong base, even with an otherwise valid header.
+    fs::write(&base, b"wrong")?;
+    body.push(0);
+    fs::write(&arc, body)?;
+    let err = run("unpack", &arc, &dir.path().join("bad"), Some(&base)).unwrap_err();
+    assert!(
+        err.to_string().contains("Impossible archive length"),
+        "{err}"
+    );
+    Ok(())
+}
+
 #[test]
 fn training_includes_dictionary_cost() -> Result<()> {
     let dir = tempfile::tempdir()?;

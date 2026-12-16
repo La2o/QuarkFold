@@ -35,11 +35,52 @@ pub(super) fn forward(raw: &[u8], stride: usize) -> Vec<u8> {
 
 pub(super) fn inverse(raw: &[u8], stride: usize) -> Vec<u8> {
     let mut out = vec![0; raw.len()];
-    let mut src = raw.iter();
-    for i in 0..stride {
-        for dest in out[i..].iter_mut().step_by(stride) {
-            *dest = *src.next().unwrap();
+    let rows = raw.len() / stride;
+    let tail = raw.len() % stride;
+    // The first 'tail' fields have one extra byte from the partial record.
+    let offset = |i: usize| i * rows + i.min(tail);
+    // Keep the destination tile in L1 and combine four adjacent fields
+    // into one write instead of revisiting the entire output per field.
+    let tile = (16 << 10) / stride;
+    for start in (0..rows).step_by(tile) {
+        let end = (start + tile).min(rows);
+        let slice = &mut out[start * stride..end * stride];
+        let src = |i| &raw[offset(i) + start..offset(i) + end];
+        let stop = stride / 4 * 4;
+        for i in (0..stop).step_by(4) {
+            let iter = src(i)
+                .iter()
+                .zip(src(i + 1))
+                .zip(src(i + 2).iter().zip(src(i + 3)));
+            for (slot, ((&a, &b), (&c, &d))) in slice[i..].chunks_mut(stride).zip(iter) {
+                slot[..4].copy_from_slice(&[a, b, c, d]);
+            }
+        }
+        for i in stop..stride {
+            for (slot, &val) in slice[i..].iter_mut().step_by(stride).zip(src(i)) {
+                *slot = val;
+            }
         }
     }
+    for i in 0..tail {
+        out[rows * stride + i] = raw[offset(i) + rows];
+    }
     out
+}
+
+#[test]
+fn unshuffle_across_tile_and_record_boundaries() {
+    let input: Vec<_> = (0..33000usize).map(|i| (i ^ (i >> 8)) as u8).collect();
+    for stride in 2..=64 {
+        let boundary = (16384 / stride) * stride;
+        for len in [
+            boundary - 1,
+            boundary,
+            boundary + 1,
+            2 * boundary + stride - 1,
+        ] {
+            let data = &input[..len];
+            assert_eq!(inverse(&forward(data, stride), stride), data);
+        }
+    }
 }
