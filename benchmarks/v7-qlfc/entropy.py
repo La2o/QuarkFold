@@ -56,6 +56,8 @@ def run(args):
     work = args.work.resolve(strict=True)
     readers = [("previous", decoder(work, "old_range", args.previous)),
                ("native", decoder(work, "new_range", args.native))]
+    if args.control:
+        readers.insert(1, ("control", decoder(work, "control", args.control)))
     count = 0
     with args.csv.open("x", encoding="utf8", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
@@ -64,7 +66,8 @@ def run(args):
             expected = None
             count += 1
             for r in range(13):
-                for pos, (label, decode) in enumerate(readers if r % 2 == 0 else readers[::-1], 1):
+                first = r % len(readers)
+                for pos, (label, decode) in enumerate(readers[first:] + readers[:first], 1):
                     out = C.create_string_buffer(raw)
                     start = perf_counter_ns()
                     size = decode(block, out, 3, 1)
@@ -85,5 +88,6 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     for field in ("work", "csv", "previous", "native"):
         p.add_argument("--" + field, type=Path, required=True)
+    p.add_argument("--control", type=Path, help="include a second baseline in each rotation")
     p.add_argument("--cache", type=Path, default=CACHE / "v7-r6/evidence")
     run(p.parse_args())

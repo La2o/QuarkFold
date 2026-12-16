@@ -1,0 +1,213 @@
+--- a/libbsc/coder/coder.cpp
++++ b/libbsc/coder/coder.cpp
+@@ -476,0 +477,3 @@
++// QuarkFold v7 lab only. OpenMP is disabled in the comparison builds.
++int qf_decode_pair(const unsigned char *, int, unsigned char *, int, int, void *);
++
+@@ -565 +568,19 @@
+-                if (model == NULL) model = bsc_malloc(bsc_qlfc_model_size(coder));
++                const bool paired = coder == LIBBSC_CODER_QLFC_FAST && nBlocks > 1 && pendingBlocks == nBlocks;
++                if (model == NULL) model = bsc_malloc((paired ? 2 : 1) * bsc_qlfc_model_size(coder));
++                if (model != NULL && paired && blockId + 1 < nBlocks)
++                {
++                    int nextSize = bsc_unaligned_load<int>(input + 1 + 8 * (blockId + 1));
++                    int nextPacked = bsc_unaligned_load<int>(input + 5 + 8 * (blockId + 1));
++                    if (nextSize != nextPacked)
++                    {
++                        int result = qf_decode_pair(input + inputPtr, inputSize, output + outputPtr, outputSize, nextSize, model);
++                        if (result != LIBBSC_NO_ERROR)
++                        {
++                            bsc_free(model);
++                            return result;
++                        }
++                        decompressionResult[blockId] = outputSize;
++                        decompressionResult[++blockId] = nextSize;
++                        continue;
++                    }
++                }
+--- a/libbsc/coder/qlfc/qlfc.cpp
++++ b/libbsc/coder/qlfc/qlfc.cpp
+@@ -2283,2 +2283 @@
+-int QLFC_FAST_DECODE_FUNCTION_NAME (const unsigned char * input, unsigned char * output, QlfcStatisticalModel3 * model)
+-{
++struct QfLane {
+@@ -2288,2 +2287 @@
+-    bsc_qlfc_init_model(model);
+-
++    QlfcStatisticalModel3 * model;
+@@ -2291,48 +2289 @@
+-    coder.init(input);
+-
+-    int n = (int)coder.DecodeWord();
+-
+-    unsigned char usedChar[ALPHABET_SIZE];
+-    for (int i = 0; i < ALPHABET_SIZE; ++i) usedChar[i] = 0;
+-
+-    int prevChar = -1;
+-    for (int rank = 0; rank < ALPHABET_SIZE; ++rank)
+-    {
+-        int currentChar = 0;
+-
+-        for (int bit = 7; bit >= 0; --bit)
+-        {
+-            bool bit0 = false, bit1 = false;
+-
+-            for (int c = currentChar << (bit + 1); c < (currentChar + 1) << (bit + 1); ++c)
+-            {
+-                if (c == prevChar || usedChar[c] == 0)
+-                {
+-                    if (c & (1 << bit)) bit1 = true; else bit0 = true;
+-                    if (bit0 && bit1) break;
+-                }
+-            }
+-
+-            if (bit0 && bit1)
+-            {
+-                currentChar += currentChar + coder.DecodeBit<1>(1);
+-            }
+-            else
+-            {
+-                if (bit0) currentChar += currentChar + 0;
+-                if (bit1) currentChar += currentChar + 1;
+-            }
+-        }
+-
+-        MTFTable[rank] =  currentChar;
+-
+-        if (currentChar == prevChar)
+-        {
+-            break;
+-        }
+-
+-        prevChar = currentChar; usedChar[currentChar] = 1;
+-    }
+-
+-    const unsigned char * outputEnd = output + n;
+-
++    unsigned char *output, *outputEnd;
+@@ -2340,6 +2291,69 @@
+-    // Keep ranks 0..15 in a register throughout. Only ranks >=16 use the array.
+-    __m128i front = _mm_load_si128((__m128i *)MTFTable);
+-#endif
+-    unsigned int nextChar = MTFTable[0];
+-
+-    for (; output < outputEnd; )
++    __m128i front;
++#endif
++    unsigned int nextChar;
++
++    int init(const unsigned char *input, unsigned char *dst, QlfcStatisticalModel3 *state)
++    {
++        model = state;
++        output = dst;
++        bsc_qlfc_init_model(model);
++
++        coder.init(input);
++
++        int n = (int)coder.DecodeWord();
++
++        unsigned char usedChar[ALPHABET_SIZE];
++        for (int i = 0; i < ALPHABET_SIZE; ++i) usedChar[i] = 0;
++
++        int prevChar = -1;
++        for (int rank = 0; rank < ALPHABET_SIZE; ++rank)
++        {
++            int currentChar = 0;
++
++            for (int bit = 7; bit >= 0; --bit)
++            {
++                bool bit0 = false, bit1 = false;
++
++                for (int c = currentChar << (bit + 1); c < (currentChar + 1) << (bit + 1); ++c)
++                {
++                    if (c == prevChar || usedChar[c] == 0)
++                    {
++                        if (c & (1 << bit)) bit1 = true; else bit0 = true;
++                        if (bit0 && bit1) break;
++                    }
++                }
++
++                if (bit0 && bit1)
++                {
++                    currentChar += currentChar + coder.DecodeBit<1>(1);
++                }
++                else
++                {
++                    if (bit0) currentChar += currentChar + 0;
++                    if (bit1) currentChar += currentChar + 1;
++                }
++            }
++
++            MTFTable[rank] =  currentChar;
++
++            if (currentChar == prevChar)
++            {
++                break;
++            }
++
++            prevChar = currentChar; usedChar[currentChar] = 1;
++        }
++
++        outputEnd = output + n;
++
++#if LIBBSC_CPU_FEATURE >= LIBBSC_CPU_FEATURE_SSE41
++        // Keep ranks 0..15 in a register throughout. Only ranks >=16 use the array.
++        front = _mm_load_si128((__m128i *)MTFTable);
++#endif
++        nextChar = MTFTable[0];
++
++
++        return n;
++    }
++
++    INLINE unsigned int rank()
+@@ -2423,0 +2438,6 @@
++
++        return currentChar;
++    }
++
++    INLINE void run(unsigned int currentChar)
++    {
+@@ -2451 +2471 @@
+-                    if ((runSize <= 16) && (output + 16 <= outputEnd))
++                    if (runSize <= 16 && outputEnd - output >= 16)
+@@ -2462 +2482 @@
+-                    else if ((runSize <= 64) && (output + 64 <= outputEnd))
++                    else if (runSize <= 64 && outputEnd - output >= 64)
+@@ -2503,0 +2524,11 @@
++    INLINE void finish()
++    {
++        while (output < outputEnd) run(rank());
++    }
++};
++
++int QLFC_FAST_DECODE_FUNCTION_NAME (const unsigned char * input, unsigned char * output, QlfcStatisticalModel3 * model)
++{
++    QfLane lane;
++    int n = lane.init(input, output, model);
++    lane.finish();
+@@ -2504,0 +2536,24 @@
++}
++
++// Two independent streams on the calling thread. Each has its own model,
++// symbol list and output region. Finish the longer stream on its own.
++int qf_decode_pair(const unsigned char *src, int split, unsigned char *dst, int first, int second, void *models)
++{
++    QfLane a, b;
++    QlfcStatisticalModel3 *model = static_cast<QlfcStatisticalModel3 *>(models);
++    if (a.init(src, dst, model) != first || b.init(src + split, dst + first, model + 1) != second)
++    {
++        return LIBBSC_DATA_CORRUPT;
++    }
++#ifndef QF_SERIAL_CONTROL
++    while (a.output < a.outputEnd && b.output < b.outputEnd)
++    {
++        unsigned int ca = a.rank();
++        unsigned int cb = b.rank();
++        a.run(ca);
++        b.run(cb);
++    }
++#endif
++    a.finish();
++    b.finish();
++    return LIBBSC_NO_ERROR;

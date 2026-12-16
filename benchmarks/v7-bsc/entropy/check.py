@@ -10,10 +10,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def load(name, work, archive):
+def load(name, work, archive, extra_exports=()):
     dll = work / (name + ".dll")
     subprocess.run(["link", "/nologo", "/MACHINE:X64", "/DLL", "/OUT:" + str(dll), "/EXPORT:bsc_init",
-                    "/EXPORT:bsc_compress", "/EXPORT:bsc_decompress", archive, "advapi32.lib"],
+                    "/EXPORT:bsc_compress", "/EXPORT:bsc_decompress",
+                    *("/EXPORT:" + name for name in extra_exports), archive, "advapi32.lib"],
                    check=True, cwd=work)
     lib = C.CDLL(str(dll))
     if lib.bsc_init(1):
