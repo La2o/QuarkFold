@@ -10,7 +10,7 @@
 
 ## Make your first archive
 
-1. Select files or folders and click **Add**. You can also drag a folder into QuarkFold.
+1. Select files or folders in the main QuarkFold window, then click **Add**. Hold **Ctrl** while clicking to select several folders. In 0.10.0, clicking **Add** first opens a file picker where **Open** takes you inside the selected folder. You can also drag a folder into QuarkFold.
 2. Choose **QFold v6 Balanced** for a backup you will open in QuarkFold. Choose **ZIP** if you need to share it with someone using a standard file manager.
 3. Click **Estimate** for a preview, or go straight to **Choose destination…**. Save under a new name outside the input folder.
 4. Open the finished archive and click **Test**. A successful test shows the archive name, entry count, bytes checked and elapsed time. Press **Enter** or click **OK** to dismiss it.
