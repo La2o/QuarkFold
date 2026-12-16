@@ -375,8 +375,9 @@ pub(super) fn comparison_tsv(
     threads: usize,
 ) -> String {
     use std::fmt::Write;
+    let numeric_rate = |rate: Option<f64>| rate.map(|r| format!("{r:.6}")).unwrap_or_default();
     let mut out = String::from(
-        "version\tformat\tpreset\tmatching\tmemory_target_mib\trequested_threads\tinput_bytes\tarchive_bytes\tcreate_ms\ttest_ms\tsaved_mib_per_s\n",
+        "version\tformat\tpreset\tmatching\tmemory_target_mib\trequested_threads\tinput_bytes\tarchive_bytes\tcreate_ms\ttest_ms\tsaved_mib_per_s\tcreate_mib_per_s\ttest_mib_per_s\n",
     );
     for m in results {
         let mode = match m.format {
@@ -391,7 +392,7 @@ pub(super) fn comparison_tsv(
         };
         writeln!(
             &mut out,
-            "{}\t{}\t{:?}\t{}\t{}\t{}\t{}\t{}\t{:.4}\t{:.4}\t{}",
+            "{}\t{}\t{:?}\t{}\t{}\t{}\t{}\t{}\t{:.4}\t{:.4}\t{}\t{}\t{}",
             env!("CARGO_PKG_VERSION"),
             m.format.ext(),
             preset,
@@ -402,9 +403,9 @@ pub(super) fn comparison_tsv(
             m.summary.packed,
             m.packing.as_secs_f64() * 1000.,
             m.testing.as_secs_f64() * 1000.,
-            m.saved_mib_per_sec()
-                .map(|r| format!("{r:.6}"))
-                .unwrap_or_default()
+            numeric_rate(m.saved_mib_per_sec()),
+            numeric_rate(m.create_mib_per_sec()),
+            numeric_rate(m.test_mib_per_sec())
         )
         .unwrap();
     }
@@ -427,6 +428,15 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
         .filter(|r| *r > 0.)
         .reduce(f64::max);
     let quickest_test = results.iter().map(|m| m.testing).min().unwrap();
+    let speed = |ui: &mut Ui, rate: Option<f64>, best: bool, hint: &str| {
+        let text = RichText::new(rate.map_or_else(|| "—".into(), |r| format!("{r:.2}")));
+        let text = if best && rate.is_some() {
+            text.color(c.green).strong()
+        } else {
+            text
+        };
+        ui.label(text).on_hover_text(hint);
+    };
     let value = |ui: &mut Ui, text: String, best: bool| {
         if best {
             let ink = Color32::from_rgb(5, 46, 32);
@@ -460,7 +470,7 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
         ui.spacing_mut().interact_size.y = 22.;
         Grid::new("stats")
             .striped(true)
-            .spacing(vec2(13., 4.))
+            .spacing(vec2(10., 4.))
             .show(ui, |ui| {
                 for h in [
                     "Format",
@@ -468,7 +478,9 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
                     "Archive size",
                     "Saved",
                     "Create",
+                    "Create MiB/s",
                     "Test",
+                    "Test MiB/s",
                     "Saved MiB/s",
                 ] {
                     ui.label(RichText::new(h).color(c.muted).size(13.).strong());
@@ -505,7 +517,9 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
                         ));
                     }
                     value(ui, time_label(m.packing), m.packing == fastest);
+                    speed(ui, m.create_mib_per_sec(), m.packing == fastest, "Original MiB processed per second of archive creation.");
                     value(ui, time_label(m.testing), m.testing == quickest_test);
+                    speed(ui, m.test_mib_per_sec(), m.testing == quickest_test, "Original MiB verified per second during the archive test.");
                     let rate = m.saved_mib_per_sec();
                     value(ui, rate.map_or_else(|| "—".into(), |r| format!("{r:.2}")), rate.is_some() && rate == best_rate)
                         .on_hover_text("Original size minus archive size, divided by creation time. Negative values mean the archive grew.");
@@ -717,11 +731,67 @@ fn comparison_export_keeps_numeric_results_and_mode() {
         packing: Duration::from_micros(1750),
         testing: Duration::from_micros(225),
     };
-    let text = comparison_tsv(&[row], Preset::Balanced, true, 64, 16);
+    let text = comparison_tsv(std::slice::from_ref(&row), Preset::Balanced, true, 64, 16);
+    assert!(
+        text.lines()
+            .next()
+            .unwrap()
+            .ends_with("saved_mib_per_s\tcreate_mib_per_s\ttest_mib_per_s")
+    );
+    let empty = Measurement {
+        packing: Duration::ZERO,
+        testing: Duration::ZERO,
+        ..row
+    };
+    let missing = comparison_tsv(&[empty], Preset::Balanced, false, 0, 1);
+    assert!(missing.ends_with("\t0.0000\t0.0000\t\t\t\n"));
     assert_eq!(text.lines().count(), 2);
     assert!(text.ends_with(
-        "\tqfold\tBalanced\tv6 thorough\t64\t16\t1024\t256\t1.7500\t0.2250\t0.418527\n"
+        "\tqfold\tBalanced\tv6 thorough\t64\t16\t1024\t256\t1.7500\t0.2250\t0.418527\t0.558036\t4.340278\n"
     ));
+}
+
+#[test]
+fn comparison_speeds_fit_the_compact_viewport() {
+    let row = Measurement {
+        format: Format::Qf,
+        summary: quarkfold_engine::Summary {
+            count: 1,
+            bytes: 4 << 20,
+            packed: 1 << 20,
+        },
+        packing: Duration::from_millis(10),
+        testing: Duration::from_millis(5),
+    };
+    for scale in [1., 1.5] {
+        let ctx = Context::default();
+        let render = || {
+            ctx.run(compact_input(scale), |ctx| {
+                let c = Palette::new(true);
+                dialog(ctx, "bench", c).show(ctx, |ui| {
+                    ui.set_width((ctx.content_rect().width() - 56.).clamp(580., 844.));
+                    ScrollArea::both()
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            result_table(ui, std::slice::from_ref(&row), c);
+                        });
+                });
+            })
+        };
+        let _ = render();
+        let _ = render();
+        let output = render();
+        for label in [
+            "Create MiB/s",
+            "400.00",
+            "Test MiB/s",
+            "800.00",
+            "Saved MiB/s",
+            "300.00",
+        ] {
+            visible_label(&output, label);
+        }
+    }
 }
 
 #[test]

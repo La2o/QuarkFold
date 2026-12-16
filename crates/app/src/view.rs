@@ -932,7 +932,7 @@ impl App {
             }
         } else if let Some(winner) = self.winner.clone() {
             let response = dialog(ctx, "bench", c).show(ctx, |ui| {
-                ui.set_width(716.);
+                ui.set_width((ctx.content_rect().width() - 56.).clamp(580., 844.));
                 dialog_title(ui, Icon::Bench, "Compare formats", c);
                 let original = self.results[0].summary.bytes;
                 let format = winner.smallest();

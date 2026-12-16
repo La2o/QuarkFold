@@ -431,14 +431,14 @@ fn run(action: Action, job: &Job) -> anyhow::Result<()> {
                 "Format", "Bytes", "Packed %", "Pack MiB/s", "Test MiB/s", "Saved MiB/s"
             );
             return engine::benchmark(&inputs, job, |m| {
-                let mib = m.summary.bytes as f64 / 1048576.0;
+                let rate = |r: Option<f64>| r.map_or_else(|| "-".into(), |v| format!("{v:.1}"));
                 println!(
-                    "{:<12} {:>14} {:>10.1} {:>13.1} {:>13.1} {:>13}",
+                    "{:<12} {:>14} {:>10.1} {:>13} {:>13} {:>13}",
                     m.format.ext(),
                     m.summary.packed,
                     m.summary.packed as f64 * 100.0 / m.summary.bytes.max(1) as f64,
-                    mib / m.packing.as_secs_f64(),
-                    mib / m.testing.as_secs_f64(),
+                    rate(m.create_mib_per_sec()),
+                    rate(m.test_mib_per_sec()),
                     m.saved_mib_per_sec()
                         .map_or_else(|| "-".into(), |r| format!("{r:.2}"))
                 );

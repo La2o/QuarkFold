@@ -194,6 +194,8 @@ Choosing a format resets its preset and shows the encoder setting. Click **Reset
 
 QuarkFold creates and tests ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and indexed QFold v6. Green checks mark the smallest result and fastest times. The two save actions use the tested copies directly, so you avoid a second compression pass.
 
+The development build shows **Create MiB/s** and **Test MiB/s** beside the elapsed times. Both use the original size. **Saved MiB/s** counts only the space saved per second of creation. For example, creating a 40 MiB archive from 100 MiB in two seconds processes 50 MiB/s and saves 30 MiB/s. **Copy results** includes all three rates.
+
 - **Save the smallest** when space matters. The blue button shows the smallest archive’s extension.
 - **Save ZIP** for wider compatibility. The button shows the extra space it costs and disappears if ZIP already wins.
 
