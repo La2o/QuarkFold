@@ -1,9 +1,12 @@
 # QuarkFold roadmap
 
-**QuarkFold 0.8.0** keeps indexed v6 Balanced as the default in the desktop app and CLI. The 0.9.0 desktop and CLI use v6 for all new QFold archives and retain the old readers. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+**[QuarkFold 0.9.0](https://github.com/La2o/QuarkFold/releases/tag/v0.9.0)** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
-## 0.9.0
+## 0.9.0 release and follow-up
 
+- [x] [Windows, Linux, Apple silicon and Zarr checks](https://github.com/La2o/QuarkFold/actions/runs/49705308066) and [Linux and Intel Mac regressions](https://github.com/La2o/QuarkFold/actions/runs/49705308463) passed. Verified the updater signature, all 12 published asset digests, v1 through v6 reads, 13 writer round trips, AppImage launch and a Windows upgrade from 0.8.0.
+- [x] [Compare all twelve complete Silesia files separately](benchmarks/v7-small/SILESIA.md). All 420 restores matched. V7 Small reduced total payload by 0.16% while summed median restore time rose by 0.7%. It needs faster decoding on large text inputs before adoption.
+- [x] [Measure creation memory on Parquet](benchmarks/v7-small/SILESIA.md#separate-memory-check-on-parquet). A 64 MiB worker target reduced peak working set from 106.52 to 56.45 MiB on repeat. Retest on additional inputs before changing automatic worker selection.
 - [x] Use the current stable QFold format automatically for create, compare and edited copies. Check retired CLI switches, older archives, indexed selections and the desktop queue.
 - [x] [Compare v7 standalone Small](benchmarks/v7-small/README.md) on all 23 inputs, including the extra-space v6 control. All 1,495 restores passed. Seven payloads shrank. Twelve still used PPMd.
 - [x] [Overlap output writes and hashing](benchmarks/v7-ordered-next/RESULTS.md). Recovery improved on nine of ten patches and all three synthetic moves. All 588 restores passed.
