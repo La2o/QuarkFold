@@ -20,23 +20,42 @@ struct Source {
     // Reuse the scan's metadata for TAR headers, avoiding a second filesystem
     // query for every item. We still recheck every source file before commit.
     metadata: fs::Metadata,
+    link: Option<String>,
 }
 
-fn validate_type(meta: &fs::Metadata) -> Result<()> {
-    ensure!(
-        meta.is_file() || meta.is_dir(),
-        "Unsupported link or special file"
-    );
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        ensure!(
-            meta.file_attributes() & 0x400 == 0,
-            "Reparse points are unsupported"
-        );
+fn scan_link(path: &Path, meta: &fs::Metadata, job: &Job) -> Result<Option<String>> {
+    match job.options.links {
+        LinkPolicy::Reject => anyhow::bail!(
+            "Link or reparse point at {}. Choose Skip to omit links or use TAR to preserve supported file symlinks.",
+            path.display()
+        ),
+        LinkPolicy::Skip => {
+            job.skip_link(path)?;
+            Ok(None)
+        }
+        LinkPolicy::Preserve => {
+            ensure!(
+                meta.is_symlink(),
+                "Cannot preserve reparse point {}",
+                path.display()
+            );
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::FileTypeExt;
+                ensure!(
+                    meta.file_type().is_symlink_file(),
+                    "Cannot preserve junction or directory link {}",
+                    path.display()
+                );
+            }
+            let target =
+                fs::read_link(path).with_context(|| format!("Reading link {}", path.display()))?;
+            let target = target
+                .to_str()
+                .with_context(|| format!("Non-UTF-8 link {}", path.display()))?;
+            Ok(Some(target.replace(std::path::MAIN_SEPARATOR, "/")))
+        }
     }
-
-    Ok(())
 }
 
 fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<Source>, Index)> {
@@ -44,11 +63,23 @@ fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<
     let mut index = Index::default();
     let mut sources = Vec::new();
     for input in inputs {
-        let initial = input.symlink_metadata()?;
-        ensure!(!initial.is_symlink(), "Cannot archive symbolic links");
-        let root = input
-            .canonicalize()
+        let initial = input
+            .symlink_metadata()
             .with_context(|| input.display().to_string())?;
+        let root = if links::is_link(&initial) {
+            // Canonicalizing the last component would follow it before policy
+            // validation. Resolve only the directory chosen by the user.
+            let absolute = std::path::absolute(input)?;
+            absolute
+                .parent()
+                .context("Missing parent")?
+                .canonicalize()?
+                .join(absolute.file_name().context("Missing link name")?)
+        } else {
+            input
+                .canonicalize()
+                .with_context(|| input.display().to_string())?
+        };
         ensure!(
             !output.is_some_and(|path| path.starts_with(&root)),
             "Choose an output outside the input folder"
@@ -56,59 +87,79 @@ fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<
         let parent = root
             .parent()
             .context("Choose a file or folder below the drive root")?;
-        if initial.is_file() {
-            validate_type(&initial)?;
-            let name = root
-                .file_name()
-                .and_then(|n| n.to_str())
-                .context("Filename is not UTF-8")?
-                .to_owned();
-            let entry = Entry {
-                name,
-                dir: false,
-                size: initial.len(),
+        let mut stack = vec![root.clone()];
+        while let Some(path) = stack.pop() {
+            job.check()?;
+            let meta = path
+                .symlink_metadata()
+                .with_context(|| path.display().to_string())?;
+            let link = if links::is_link(&meta) {
+                let Some(target) = scan_link(&path, &meta, job)? else {
+                    continue;
+                };
+                Some(target)
+            } else {
+                ensure!(
+                    meta.is_file() || meta.is_dir(),
+                    "Unsupported special file {}",
+                    path.display()
+                );
+                None
             };
-            index.register(&entry, job)?;
-            job.item(sources.len(), &entry.name);
-            sources.push(Source {
-                path: root,
-                entry,
-                metadata: initial,
-            });
-            continue;
-        }
-        for item in walkdir::WalkDir::new(&root)
-            .follow_links(false)
-            .sort_by_file_name()
-        {
-            let item = item?;
-            let meta = item.metadata()?;
-            validate_type(&meta)?;
-            let path = item.into_path();
             let name = path
                 .strip_prefix(parent)?
                 .to_str()
                 .context("Filename is not UTF-8")?
                 .replace(std::path::MAIN_SEPARATOR, "/");
-            let dir = meta.is_dir();
+            let dir = meta.is_dir() && link.is_none();
             let entry = Entry {
                 name,
                 dir,
-                size: if dir { 0 } else { meta.len() },
+                size: if dir || link.is_some() { 0 } else { meta.len() },
             };
             index.register(&entry, job)?;
             job.item(sources.len(), &entry.name);
+            // Inspect reparse attributes before opening the directory, even
+            // for Windows junctions which may otherwise appear as directories.
+            if dir {
+                let first = stack.len();
+                for child in
+                    fs::read_dir(&path).with_context(|| format!("Scanning {}", path.display()))?
+                {
+                    job.check()?;
+                    stack.push(child?.path());
+                }
+                stack[first..].sort_unstable_by(|a, b| b.cmp(a));
+            }
             sources.push(Source {
                 path,
                 entry,
                 metadata: meta,
+                link,
             });
         }
     }
-    ensure!(!sources.is_empty(), "Choose at least one input");
+    ensure!(!sources.is_empty(), "No inputs remain to archive");
+    if sources.iter().any(|s| s.link.is_some()) {
+        let files: std::collections::HashMap<_, _> = sources
+            .iter()
+            .filter(|s| !s.entry.dir && s.link.is_none())
+            .map(|s| (s.entry.name.as_str(), &s.path))
+            .collect();
+        for s in &sources {
+            if let Some(target) = &s.link {
+                let member = links::resolve(&s.entry.name, target)?;
+                let expected = s.path.parent().unwrap().join(target);
+                ensure!(
+                    files.get(member.as_str()).is_some_and(|&p| *p == expected),
+                    "Link {} must target a selected regular file in its directory or below",
+                    s.path.display()
+                );
+            }
+        }
+    }
     Ok((sources, index))
 }
-
 // Count the extent of the staged file below the write buffer. ZIP and
 // 7Z can seek backwards to patch headers. Rewrites must not inflate the ratio.
 struct Output<'a, W> {
@@ -197,6 +248,11 @@ fn build(
     mode: QfoldMode,
     edits: Option<(&Path, &Edits)>,
 ) -> Result<Summary> {
+    job.reset_links();
+    ensure!(
+        job.options.links != LinkPolicy::Preserve || format.supports_links(),
+        "Preserving symbolic links requires TAR or compressed TAR"
+    );
     let legacy_matching = job.options.deduplicate || job.options.deep_deduplicate;
     let indexed = match mode {
         QfoldMode::Auto => format == Qf && !legacy_matching,
@@ -320,7 +376,14 @@ fn build(
     for (i, s) in sources.iter().enumerate() {
         job.check()?;
         job.item(i, &s.entry.name);
-        if !s.entry.dir {
+        if let Some(target) = &s.link {
+            let meta = s.path.symlink_metadata()?;
+            ensure!(
+                scan_link(&s.path, &meta, job)?.as_ref() == Some(target),
+                "Link changed during compression {}",
+                s.path.display()
+            );
+        } else if !s.entry.dir {
             let meta = s.path.symlink_metadata()?;
             ensure!(
                 meta.is_file()
@@ -490,6 +553,11 @@ fn zip_entry<W: Write + Seek>(zip: &mut ZipWriter<W>, s: &Source, job: &Job) -> 
     job.check()?;
     let date = time::OffsetDateTime::from(s.metadata.modified()?);
     let mut opts = FileOptions::<()>::default().large_file(s.entry.size >= 0xffff_0000);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        opts = opts.unix_permissions(s.metadata.permissions().mode() & 0o777);
+    }
     if let Ok(date) = zip::DateTime::from_date_and_time(
         date.year() as u16,
         date.month() as u8,
@@ -626,7 +694,10 @@ fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job)
             let mut h = tar::Header::new_gnu();
             h.set_metadata(&s.metadata);
             h.set_size(s.entry.size);
-            if let Some(&original) = refs.get(&i) {
+            if let Some(target) = &s.link {
+                h.set_entry_type(tar::EntryType::Symlink);
+                tar.append_link(&mut h, &s.entry.name, target)?;
+            } else if let Some(&original) = refs.get(&i) {
                 h.set_entry_type(tar::EntryType::new(b'Q'));
                 h.set_size(8);
                 let payload = (original as u64).to_le_bytes();

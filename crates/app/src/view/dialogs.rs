@@ -421,22 +421,19 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
         .max()
         .unwrap()
         .max(1);
-    let fastest = results.iter().map(|m| m.packing).min().unwrap();
+    let fastest = results
+        .iter()
+        .filter_map(Measurement::create_mib_per_sec)
+        .reduce(f64::max);
+    let quickest_test = results
+        .iter()
+        .filter_map(Measurement::test_mib_per_sec)
+        .reduce(f64::max);
     let best_rate = results
         .iter()
         .filter_map(Measurement::saved_mib_per_sec)
         .filter(|r| *r > 0.)
         .reduce(f64::max);
-    let quickest_test = results.iter().map(|m| m.testing).min().unwrap();
-    let speed = |ui: &mut Ui, rate: Option<f64>, best: bool, hint: &str| {
-        let text = RichText::new(rate.map_or_else(|| "—".into(), |r| format!("{r:.2}")));
-        let text = if best && rate.is_some() {
-            text.color(c.green).strong()
-        } else {
-            text
-        };
-        ui.label(text).on_hover_text(hint);
-    };
     let value = |ui: &mut Ui, text: String, best: bool| {
         if best {
             let ink = Color32::from_rgb(5, 46, 32);
@@ -474,13 +471,11 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
             .show(ui, |ui| {
                 for h in [
                     "Format",
+                    "Create MiB/s",
+                    "Test MiB/s",
                     "Relative size",
                     "Archive size",
                     "Saved",
-                    "Create",
-                    "Create MiB/s",
-                    "Test",
-                    "Test MiB/s",
                     "Saved MiB/s",
                 ] {
                     ui.label(RichText::new(h).color(c.muted).size(13.).strong());
@@ -493,6 +488,14 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
                     } else {
                         ui.strong(format!(".{}", m.format.ext()))
                             .on_hover_text(m.format.method());
+                    }
+                    for (rate, best, elapsed, action) in [
+                        (m.create_mib_per_sec(), fastest, m.packing, "Created"),
+                        (m.test_mib_per_sec(), quickest_test, m.testing, "Verified"),
+                    ] {
+                        value(ui, rate.map_or_else(|| "—".into(), |r| format!("{r:.2}")),
+                              rate.is_some() && rate == best && original != 0)
+                            .on_hover_text(format!("{action} in {} · Original size divided by elapsed time", time_label(elapsed)));
                     }
                     let (rect, _) = ui.allocate_exact_size(vec2(90., 8.), Sense::hover());
                     ui.painter().rect_filled(rect, 3., c.line);
@@ -516,10 +519,6 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
                             100. * (1. - packed as f64 / original as f64)
                         ));
                     }
-                    value(ui, time_label(m.packing), m.packing == fastest);
-                    speed(ui, m.create_mib_per_sec(), m.packing == fastest, "Original MiB processed per second of archive creation.");
-                    value(ui, time_label(m.testing), m.testing == quickest_test);
-                    speed(ui, m.test_mib_per_sec(), m.testing == quickest_test, "Original MiB verified per second during the archive test.");
                     let rate = m.saved_mib_per_sec();
                     value(ui, rate.map_or_else(|| "—".into(), |r| format!("{r:.2}")), rate.is_some() && rate == best_rate)
                         .on_hover_text("Original size minus archive size, divided by creation time. Negative values mean the archive grew.");

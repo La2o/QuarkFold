@@ -11,20 +11,20 @@ fn creation_input(path: PathBuf) -> Result<PathBuf> {
     let metadata = path
         .symlink_metadata()
         .with_context(|| format!("Cannot access {}", path.display()))?;
+    // Let the creation dialog choose how to handle links. Do not
+    // canonicalize the selection or inspect the target on launch.
+    #[cfg(windows)]
+    let link = {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    };
+    #[cfg(not(windows))]
+    let link = metadata.is_symlink();
     ensure!(
-        metadata.is_file() || metadata.is_dir(),
-        "Unsupported link or special file {}",
+        link || metadata.is_file() || metadata.is_dir(),
+        "Unsupported special file {}",
         path.display()
     );
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        ensure!(
-            metadata.file_attributes() & 0x400 == 0,
-            "Unsupported reparse point {}",
-            path.display()
-        );
-    }
     Ok(path)
 }
 

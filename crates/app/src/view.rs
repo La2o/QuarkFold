@@ -3,6 +3,7 @@ use icons::{Icon, draw};
 
 mod dialogs;
 mod edit;
+mod links;
 pub(super) use edit::Editor;
 mod password;
 mod queue;
@@ -189,7 +190,15 @@ impl App {
                         "Extract all"
                     };
                     if toolbar(ui, Icon::Extract, extract, c.green, path.is_some()) {
-                        self.extract_dialog(ctx, path.clone().unwrap());
+                        let archive = path.clone().unwrap();
+                        if Format::detect(&archive)
+                            .is_ok_and(|f| f.supports_links() || f == Format::Zip)
+                        {
+                            self.links = LinkPolicy::Reject;
+                            self.extract_prompt = Some(archive);
+                        } else {
+                            self.extract_dialog(ctx, archive);
+                        }
                     }
                     if toolbar(ui, Icon::Test, "Test", c.violet, path.is_some()) {
                         self.start(ctx, Task::Test(path.unwrap()));
@@ -758,6 +767,8 @@ impl App {
             if response.should_close() {
                 self.error = None;
             }
+        } else if !self.skipped.is_empty() {
+            self.skipped_dialog(ctx, c);
         } else if let Some((path, summary, elapsed)) = &self.passed {
             let response = dialog(ctx, "test-passed", c).show(ctx, |ui| {
                 ui.set_width(388.);
@@ -830,6 +841,11 @@ impl App {
                 dialog_title(ui, Icon::Extract, "Extract archive", c);
                 selection(ui, std::slice::from_ref(&path), c);
                 ui.label("Choose a new folder for the extracted files. The original archive stays in place.");
+                if let Ok(format) = Format::detect(&path)
+                    && (format.supports_links() || format == Format::Zip)
+                {
+                    self.link_options(ui, Some(format), true, c);
+                }
                 action_row(ui, |ui| {
                     if primary(ui, "Choose destination…") {
                         self.extract_dialog(ctx, path.clone());
@@ -849,13 +865,16 @@ impl App {
             if response.should_close() {
                 self.extract_prompt = None;
             }
+            if self.extract_prompt.is_none() {
+                self.links = LinkPolicy::Reject;
+            }
         } else if !self.pending.is_empty() {
             let response = dialog(ctx, "create", c).show(ctx, |ui| {
                 ui.set_width(492.);
                 dialog_title(ui, Icon::Add, "Create archive", c);
                 selection(ui, &self.pending, c);
                 let settings = |app: &Self| (app.format, app.preset, app.memory_mib,
-                    app.thorough, app.protect, app.max_cpu);
+                    app.thorough, app.protect, app.max_cpu, app.links);
                 let before = settings(self);
                 ScrollArea::vertical()
                     .id_salt("create-options")
@@ -871,8 +890,12 @@ impl App {
                         }
                         self.creation_options(ui, c);
                         self.cpu_option(ui, self.format.or(self.recommendation.map(|r| r.format)), c);
+                        self.link_options(ui, self.format, false, c);
                         self.checkpoint_option(ui, c);
                     });
+                if before.6 != self.links {
+                    self.recommendation = None;
+                }
                 if settings(self) != before {
                     self.preview = None;
                 }
@@ -910,8 +933,8 @@ impl App {
                     } else if ui.add_enabled_ui(allowed, |ui| primary(ui, "Analyze files")).inner {
                         self.start(ctx, Task::Analyze(self.pending.clone()));
                     }
-                    if ui.add_enabled(!self.protect, Button::new("Compare formats"))
-                        .on_disabled_hover_text("Comparison creates unencrypted temporary archives. Turn off password protection to compare.")
+                    if ui.add_enabled(!self.protect && self.links != LinkPolicy::Preserve, Button::new("Compare formats"))
+                        .on_disabled_hover_text("Turn off password protection and link preservation to compare across formats.")
                         .on_hover_text("Compare seven or ten formats and keep the smallest plus ZIP.")
                         .clicked() {
                         let files = std::mem::take(&mut self.pending);
@@ -926,13 +949,16 @@ impl App {
                 self.pending.clear();
             }
             if self.pending.is_empty() {
+                if self.benchmark_inputs.is_empty() {
+                    self.links = LinkPolicy::Reject;
+                }
                 self.preview = None;
                 self.protect = false;
                 self.checkpoint = None;
             }
         } else if let Some(winner) = self.winner.clone() {
             let response = dialog(ctx, "bench", c).show(ctx, |ui| {
-                ui.set_width((ctx.content_rect().width() - 56.).clamp(580., 844.));
+                ui.set_width((ctx.content_rect().width() - 56.).clamp(580., 700.));
                 dialog_title(ui, Icon::Bench, "Compare formats", c);
                 let original = self.results[0].summary.bytes;
                 let format = winner.smallest();
@@ -958,18 +984,20 @@ impl App {
                 });
                 let mut ordered = self.results.clone();
                 ordered.sort_by(|a, b| match self.result_sort {
-                    1 => a.packing.cmp(&b.packing),
-                    2 => a.testing.cmp(&b.testing),
+                    1 => b.create_mib_per_sec().partial_cmp(&a.create_mib_per_sec()).unwrap_or(std::cmp::Ordering::Equal),
+                    2 => b.test_mib_per_sec().partial_cmp(&a.test_mib_per_sec()).unwrap_or(std::cmp::Ordering::Equal),
                     3 => b.saved_mib_per_sec().partial_cmp(&a.saved_mib_per_sec()).unwrap_or(std::cmp::Ordering::Equal),
                     _ => a.summary.packed.cmp(&b.summary.packed),
                 });
                 ui.add_space(5.);
                 ScrollArea::both()
                     .id_salt("comparison-table")
-                    .max_height((ctx.content_rect().height() - 320.).max(92.))
+                    .max_height((ctx.content_rect().height() - 340.).max(92.))
                     .auto_shrink([false, true])
                     .show(ui, |ui| result_table(ui, &ordered, c));
-                ui.add_space(8.);
+                ui.add_space(6.);
+                ui.label(RichText::new("Test measures verification only. Hover over speeds for elapsed time.").size(13.).color(c.muted));
+                ui.add_space(5.);
                 ui.horizontal(|ui| {
                     ui.label("Part size");
                     ui.add(DragValue::new(&mut self.part_mib).range(1..=262144).suffix(" MiB"))

@@ -30,6 +30,15 @@ struct Args {
     /// ZIP filenames remain visible. Never put the password on the command line.
     #[arg(long, global = true)]
     password: bool,
+    /// Link handling for create and extract. Preserve supports relative TAR symlinks to regular files.
+    #[arg(long, global = true, value_enum)]
+    links: Option<Links>,
+}
+#[derive(Clone, Copy, ValueEnum)]
+enum Links {
+    Reject,
+    Skip,
+    Preserve,
 }
 #[derive(Clone, Copy, ValueEnum)]
 enum Level {
@@ -216,6 +225,17 @@ fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let mut job = Job::default();
     job.options.preset = args.effective_preset()?;
+    if let Some(links) = args.links {
+        ensure!(
+            matches!(args.action, Action::Create { .. } | Action::Extract { .. }),
+            "--links applies to create and extract."
+        );
+        job.options.links = match links {
+            Links::Reject => engine::LinkPolicy::Reject,
+            Links::Skip => engine::LinkPolicy::Skip,
+            Links::Preserve => engine::LinkPolicy::Preserve,
+        };
+    }
     if let Action::Create {
         restore_overhead: Some(pct),
         output,
@@ -282,7 +302,11 @@ fn main() -> anyhow::Result<()> {
             job.cancel();
         }
     })?;
-    run(args.action, &job).map_err(|error| {
+    let result = run(args.action, &job);
+    for path in job.skipped_links() {
+        eprintln!("Skipped link {}", path.display());
+    }
+    result.map_err(|error| {
         if !job.has_password() && error.is::<engine::PasswordRequired>() {
             error.context("Run the command again with --password to enter the password privately.")
         } else {

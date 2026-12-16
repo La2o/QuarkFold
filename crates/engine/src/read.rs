@@ -4,7 +4,11 @@ use io::{BufReader, BufWriter};
 
 mod cabinet;
 mod recipe;
+#[path = "read/links.rs"]
+mod tar_links;
 mod v5;
+#[cfg(windows)]
+mod zone;
 
 fn seven_error(error: sevenz_rust2::Error) -> anyhow::Error {
     match error {
@@ -135,7 +139,24 @@ fn staged(
     let stage = builder
         .prefix(".archive-")
         .tempdir_in(output.parent().unwrap())?;
-    let summary = run(&mut Scan::new(job, Some(stage.path()), false))?;
+    job.reset_links();
+    let mut scan = Scan::new(job, Some(stage.path()), false);
+    let summary = run(&mut scan)?;
+    // Children and symbolic links change parent timestamps. Apply directory
+    // metadata last, keeping the owner able to clean up on cancellation.
+    scan.directories
+        .sort_unstable_by_key(|(path, _, _)| std::cmp::Reverse(path.components().count()));
+    for (dir, mtime, _mode) in scan.directories {
+        job.check()?;
+        if let Some(time) = mtime {
+            fs::set_times(&dir, fs::FileTimes::new().set_modified(time.into()))?;
+        }
+        #[cfg(unix)]
+        if let Some(mode) = _mode {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700 | (mode & 0o055)))?;
+        }
+    }
     job.check()?;
     destination(&output)?;
     fs::rename(stage.path(), output)?;
@@ -190,8 +211,12 @@ impl Read for StreamInput<'_> {
 struct Scan<'a> {
     job: &'a Job,
     stage: Option<&'a Path>,
+    #[cfg(windows)]
+    zone: zone::Origin,
     listing: bool,
     entries: Vec<Entry>,
+    directories: Vec<(PathBuf, Option<FileTime>, Option<u32>)>,
+    skipped: usize,
     indexed: bool,
     index: Index,
 }
@@ -200,12 +225,24 @@ impl<'a> Scan<'a> {
         Self {
             job,
             stage,
+            #[cfg(windows)]
+            zone: zone::Origin::Local,
             listing,
             entries: vec![],
+            directories: vec![],
+            skipped: 0,
             indexed: false,
             index: Index::default(),
         }
     }
+    fn open_archive(&mut self, path: &Path) -> Result<File> {
+        #[cfg(windows)]
+        if self.stage.is_some() {
+            return self.zone.open_archive(path);
+        }
+        Ok(File::open(path)?)
+    }
+
     fn read_totals(&self, items: usize, bytes: impl FnOnce() -> Option<u64>) {
         if !self.listing && self.job.progress.is_some() {
             if let Some(total) = bytes() {
@@ -230,7 +267,7 @@ impl<'a> Scan<'a> {
         mtime: Option<FileTime>,
         write: impl FnOnce(&mut Target) -> Result<()>,
     ) -> Result<()> {
-        self.visit_entry(name, size, dir, mtime, false, write)
+        self.visit_entry(name, size, dir, (mtime, None), false, write)
     }
 
     fn visit_entry(
@@ -238,7 +275,7 @@ impl<'a> Scan<'a> {
         name: &str,
         size: u64,
         dir: bool,
-        mtime: Option<FileTime>,
+        (mtime, _mode): (Option<FileTime>, Option<u32>),
         parse_on_list: bool,
         write: impl FnOnce(&mut Target) -> Result<()>,
     ) -> Result<()> {
@@ -272,11 +309,20 @@ impl<'a> Scan<'a> {
             fs::create_dir_all(if dir { p } else { p.parent().unwrap() })?;
         }
         if dir {
+            if let Some(path) = path
+                && (mtime.is_some() || _mode.is_some())
+            {
+                self.directories.push((path, mtime, _mode));
+            }
             return Ok(());
         }
+        #[cfg(windows)]
+        let create = |path: &Path| self.zone.create(path);
+        #[cfg(not(windows))]
+        let create = File::create_new;
         let file = path
-            .as_ref()
-            .map(File::create_new)
+            .as_deref()
+            .map(create)
             .transpose()?
             .map(|f| BufWriter::with_capacity(128 << 10, f));
         let mut target = Target {
@@ -288,10 +334,36 @@ impl<'a> Scan<'a> {
         ensure!(target.remaining == 0, "Incomplete entry: {clean}");
         target.flush()?;
 
-        if let (Some(f), Some(time)) = (&target.file, mtime) {
-            f.get_ref().set_modified(time.into())?;
+        if let Some(f) = &target.file {
+            if let Some(time) = mtime {
+                f.get_ref().set_modified(time.into())?;
+            }
+            #[cfg(unix)]
+            if let Some(mode) = _mode {
+                use std::os::unix::fs::PermissionsExt;
+                // Never restore privilege bits or group/other write access.
+                f.get_ref()
+                    .set_permissions(fs::Permissions::from_mode(mode & 0o755))?;
+            }
         }
         Ok(())
+    }
+    fn omit_link(&mut self, name: &str) -> Result<bool> {
+        if self.stage.is_none() || self.job.options.links != LinkPolicy::Skip {
+            return Ok(false);
+        }
+        let name = name.trim_start_matches("./");
+        self.index.register(
+            &Entry {
+                name: name.to_owned(),
+                dir: false,
+                size: 0,
+            },
+            self.job,
+        )?;
+        self.job.skip_link(Path::new(name))?;
+        self.skipped += 1;
+        Ok(true)
     }
     fn run(&mut self, path: &Path) -> Result<Summary> {
         self.job.check()?;
@@ -306,7 +378,7 @@ impl<'a> Scan<'a> {
             },
             format,
         );
-        let file = File::open(path)?;
+        let file = self.open_archive(path)?;
         let packed = file.metadata()?.len();
         let buffered = |file| BufReader::with_capacity(128 << 10, file);
         match format {
@@ -332,16 +404,28 @@ impl<'a> Scan<'a> {
                         }
                         z.by_index(i)?
                     };
-                    ensure!(!item.is_symlink(), "Unsupported ZIP link");
                     let name = item.name()?.into_owned();
+                    if item.is_symlink() {
+                        if self.omit_link(&name)? {
+                            continue;
+                        }
+                        anyhow::bail!("Unsupported ZIP link {name:?}");
+                    }
                     let date = item
                         .last_modified()
                         .and_then(|dt| time::PrimitiveDateTime::try_from(dt).ok())
                         .map(|dt| FileTime::from_unix_time(dt.assume_utc().unix_timestamp(), 0));
-                    self.visit(&name, item.size(), item.is_dir(), date, |to| {
-                        io::copy(&mut item, to)?;
-                        Ok(())
-                    })?;
+                    self.visit_entry(
+                        &name,
+                        item.size(),
+                        item.is_dir(),
+                        (date, item.unix_mode()),
+                        false,
+                        |to| {
+                            io::copy(&mut item, to)?;
+                            Ok(())
+                        },
+                    )?;
                 }
             }
             Seven => {
@@ -367,7 +451,8 @@ impl<'a> Scan<'a> {
                 let mut visit = |e: &ArchiveEntry, reader: &mut dyn Read| -> Result<()> {
                     ensure!(
                         !e.is_anti_item && e.windows_attributes & 0x400 == 0,
-                        "Unsupported 7Z link or anti-item"
+                        "Unsupported 7Z link or anti-item {:?}",
+                        e.name
                     );
                     let time = if e.has_last_modified_date {
                         Some(FileTime::from_system_time(e.last_modified_date.into()))
@@ -414,7 +499,8 @@ impl<'a> Scan<'a> {
                     let item = &rar.entries()[i];
                     ensure!(
                         !item.is_link() && !item.encrypted,
-                        "Unsupported RAR link or encryption"
+                        "Unsupported RAR link or encryption {:?}",
+                        item.name
                     );
                     self.visit(&item.name.clone(), item.size, item.is_dir(), None, |to| {
                         rar.extract(i, to)?;
@@ -476,7 +562,9 @@ impl<'a> Scan<'a> {
                 self.tar(reader, 0)?;
             }
         }
-        Ok(self.index.summary(packed))
+        let mut summary = self.index.summary(packed);
+        summary.count -= self.skipped;
+        Ok(summary)
     }
 
     fn tar(&mut self, reader: impl Read, version: u8) -> Result<()> {
@@ -486,14 +574,28 @@ impl<'a> Scan<'a> {
         // Only successfully visited regular files can become reference targets.
         let allow_refs = matches!(version, 3 | 4);
         let mut originals = recipe::Originals::new();
+        let mut symlinks = tar_links::TarLinks::default();
+        let track_targets = version == 0
+            && (self.stage.is_none() || self.job.options.links == LinkPolicy::Preserve);
         for (position, item) in tar.entries()?.enumerate() {
             let mut item = item?;
             let kind = item.header().entry_type();
             let reference = allow_refs && kind.as_byte() == b'Q';
             let recipe = version == 4 && kind.as_byte() == b'R';
+            let path = String::from_utf8(item.path_bytes().into_owned())?;
+            if version == 0 && (kind.is_symlink() || kind.is_hard_link()) {
+                ensure!(item.size() == 0, "Unexpected data for TAR link {path:?}");
+                if self.omit_link(&path)? {
+                    continue;
+                }
+                ensure!(kind.is_symlink(), "Unsupported TAR hard link {path:?}");
+                let target = item.link_name_bytes().context("Missing link target")?;
+                symlinks.add(self, &path, std::str::from_utf8(&target)?)?;
+                continue;
+            }
             ensure!(
                 kind.is_file() || kind.is_dir() || reference || recipe,
-                "Links and special TAR entries are unsupported"
+                "Unsupported TAR link or special entry {path:?}"
             );
             if allow_refs {
                 ensure!(
@@ -501,7 +603,6 @@ impl<'a> Scan<'a> {
                     "Too many TAR entries"
                 );
             }
-            let path = String::from_utf8(item.path_bytes().into_owned())?;
             let date = item
                 .header()
                 .mtime()
@@ -522,7 +623,7 @@ impl<'a> Scan<'a> {
                         value >= 64 << 10 && value > size,
                         "Invalid QFold recipe size"
                     );
-                    self.visit_entry(&path, value, false, date, true, |to| {
+                    self.visit_entry(&path, value, false, (date, None), true, |to| {
                         recipe::restore(payload, &originals, stage, to)
                     })?;
                 } else {
@@ -542,7 +643,13 @@ impl<'a> Scan<'a> {
                 }
                 continue;
             }
-            self.visit(&path, size, kind.is_dir(), date, |to| {
+            if track_targets && kind.is_file() {
+                symlinks
+                    .files
+                    .insert(path.trim_start_matches("./").to_owned());
+            }
+            let mode = (version == 0).then(|| item.header().mode().ok()).flatten();
+            self.visit_entry(&path, size, kind.is_dir(), (date, mode), false, |to| {
                 io::copy(&mut item, to)?;
                 Ok(())
             })?;
@@ -571,7 +678,7 @@ impl<'a> Scan<'a> {
             tail.limit() > 0 && bytes >= 512 && bytes % 512 == 0,
             "Missing TAR terminator or oversized stream"
         );
-        Ok(())
+        symlinks.finish(self)
     }
 }
 

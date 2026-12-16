@@ -80,7 +80,7 @@ impl Scan<'_> {
     }
 
     pub(super) fn selected(&mut self, path: &Path, names: &[String]) -> Result<Summary> {
-        let file = File::open(path)?;
+        let file = self.open_archive(path)?;
         let packed = file.metadata()?.len();
         let mut file = protection::reader(BufReader::with_capacity(128 << 10, file), self.job)?;
         let dir = Directory::load(&mut file, self.job)?;
