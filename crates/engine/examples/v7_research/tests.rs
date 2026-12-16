@@ -387,7 +387,8 @@ fn small_checks_multiple_frames_corruption_and_atomic_publication() -> Result<()
     assert!(run("unpack", &arc, &dst, Some(&src)).is_err());
     for at in [7, 8, 16, 17, 21, 22, 26, 30, 34, bytes.len() - 36] {
         let mut bad = bytes.clone();
-        bad[at] ^= 1;
+        // Both 4 and 5 are valid for unmodified Small records.
+        bad[at] ^= if at == 7 { 0x80 } else { 1 };
         let end = bad.len() - 4;
         let check = crc32fast::hash(&bad[..end]);
         bad[end..].copy_from_slice(&check.to_le_bytes());
