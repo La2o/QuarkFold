@@ -111,6 +111,33 @@ fn directory_times_are_restored_after_children() -> Result<()> {
 
 #[cfg(unix)]
 #[test]
+fn selecting_a_link_directly_never_archives_its_target() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().canonicalize()?;
+    let selected = root.join("selected");
+    let alias = root.join("shortcut");
+    fs::write(&selected, b"keep")?;
+    fs::write(root.join("outside"), b"unselected contents")?;
+    std::os::unix::fs::symlink("outside", &alias)?;
+    let inputs = [selected, alias.clone()];
+    let archive = root.join("result.qfold");
+    let mut job = Job::default();
+    let err = create(&archive, &inputs, &job).unwrap_err();
+    assert!(format!("{err:#}").contains("shortcut"));
+    assert!(!archive.exists());
+
+    job.options.links = LinkPolicy::Skip;
+    assert_eq!(create(&archive, &inputs, &job)?.count, 1);
+    assert_eq!(job.skipped_links(), [alias]);
+    let dest = root.join("restored");
+    assert_eq!(extract(&archive, &dest, &job)?.count, 1);
+    assert_eq!(fs::read(dest.join("selected"))?, b"keep");
+    assert_eq!(fs::read_dir(dest)?.count(), 1);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
 fn filesystem_links_can_be_rejected_skipped_or_preserved() -> Result<()> {
     use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir()?;

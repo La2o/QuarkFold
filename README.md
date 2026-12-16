@@ -16,6 +16,7 @@
 <p align="center">
   <a href="https://github.com/La2o/QuarkFold/releases/latest"><img src="https://img.shields.io/github/v/release/La2o/QuarkFold?style=flat&amp;labelColor=172744&amp;color=2069eb&amp;label=release&amp;displayAssetName=false" alt="Latest release"></a>
   <a href="https://github.com/La2o/QuarkFold/actions/workflows/ci.yml"><img src="https://github.com/La2o/QuarkFold/actions/workflows/ci.yml/badge.svg?branch=main" alt="Desktop and CLI build status"></a>
+  <a href="https://app.codecov.io/gh/La2o/QuarkFold"><img src="https://codecov.io/gh/La2o/QuarkFold/branch/main/graph/badge.svg" alt="Rust engine test coverage"></a>
   <a href="https://github.com/La2o/QuarkFold/releases"><img src="https://img.shields.io/github/downloads/La2o/QuarkFold/total?style=flat&amp;labelColor=172744&amp;color=007f78&amp;label=all%20downloads&amp;displayAssetName=false" alt="All release asset downloads"></a>
   <a href="https://github.com/La2o/QuarkFold/releases/latest"><img src="https://img.shields.io/github/downloads/La2o/QuarkFold/latest/total?style=flat&amp;labelColor=172744&amp;color=6446ce&amp;label=latest%20release%20downloads&amp;displayAssetName=false" alt="Latest release asset downloads"></a>
 </p>
@@ -110,6 +111,8 @@ Small produced the smallest archive here. LZMA2 extracted 3.88 times as fast. Bo
 [Method and raw results](benchmarks/reliability-010/README.md) · [More workloads](benchmarks/README.md) · [Space saved per second](benchmarks/efficiency/RESULTS.md)
 
 ## Development
+
+[Engine coverage](https://app.codecov.io/gh/La2o/QuarkFold) is informational. [CodeQL scans](https://github.com/La2o/QuarkFold/actions/workflows/codeql.yml) and [fuzz tests](fuzz/README.md) check for defects. Maintainers can [rehearse desktop packaging](packaging/README.md) before a release.
 
 [Build from source](GUIDE.md#development) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md) · [Report a bug](https://github.com/La2o/QuarkFold/issues/new?template=bug.yml) · [Report security issues privately](https://github.com/La2o/QuarkFold/security/advisories/new)
 
