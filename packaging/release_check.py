@@ -38,9 +38,10 @@ def prepare():
     check(re.fullmatch(r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}", VERSION, re.ASCII),
           "Expected a stable numeric version")
     expected = "v" + VERSION
-    for tag in (os.environ.get("EXPECTED_TAG"), os.environ.get("GITHUB_REF", "").removeprefix("refs/tags/")
-                if os.environ.get("GITHUB_REF_TYPE") == "tag" else None):
-        check(not tag or tag == expected, f"Expected {expected}")
+    if os.environ.get("EXPECTED_TAG"):
+        check(os.environ["EXPECTED_TAG"] == expected, f"Expected {expected}")
+    if os.environ.get("GITHUB_REF_TYPE") == "tag":
+        check(os.environ["GITHUB_REF"] == f"refs/tags/{expected}", f"Expected {expected}")
     previous = Path("previous")
     for filename in ("Cargo.lock", "zarr/Cargo.lock", "android/native/Cargo.lock"):
         lock = Path(filename)
@@ -53,8 +54,8 @@ def prepare():
     check(sha(runtime) == sha(previous / runtime), "Review updated runtime license")
     notices = Path(NOTICE)
     check(sha(notices) == PREVIOUS_NOTICE, "Unexpected v0.9.0 notice digest")
-    notices.write_bytes(notices.read_bytes().replace(b"QuarkFold 0.9.0 |",
-                                                     f"QuarkFold {VERSION} |".encode(), 1))
+    header = f"QuarkFold {VERSION} |".encode()
+    notices.write_bytes(notices.read_bytes().replace(b"QuarkFold 0.9.0 |", header, 1))
     print(f"Checked {expected} and dependency inventories")
 
 
@@ -110,6 +111,12 @@ def manifest():
              "QuarkFold-x86_64.AppImage", "QuarkFold-macOS-arm64.tar.gz"}
     check({p.name for p in OUT.iterdir()} == names, "Unexpected candidate assets")
     check(all((OUT / n).stat().st_size > 0 for n in names), "Empty candidate asset")
+    with zipfile.ZipFile(OUT / "QuarkFold-Windows-x64.zip") as z:
+        check(z.read(NOTICE) == (OUT / NOTICE).read_bytes(), "Windows notices differ")
+    for archive in OUT.glob("*.tar.gz"):
+        with tarfile.open(archive) as tar:
+            check(tar.extractfile(f"QuarkFold/{NOTICE}").read() == (OUT / NOTICE).read_bytes(),
+                  f"Notices differ in {archive.name}")
     lines = [f"{sha(OUT / n)}  {n}\n" for n in sorted(names)]
     (OUT / "SHA256SUMS.txt").write_text("".join(lines), encoding="ascii", newline="\n")
     summary = f"Unsigned desktop checks for v{VERSION} at {os.environ['GITHUB_SHA']}"
