@@ -13,15 +13,17 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Test contributor check and confirm license copy
+      - name: Check contributor consent, license copy and benchmark reports
         run: |
           python -B .github/test_consent.py
           cmp LICENSE.md zarr/LICENSE.md
           python -B benchmarks/efficiency/test_report.py
           python -B benchmarks/efficiency/report.py
+          python -B benchmarks/workloads-080/test_workloads.py
           git diff --exit-code -- benchmarks/efficiency
       - run: cargo fmt --manifest-path android/native/Cargo.toml --check
       - run: cargo clippy --manifest-path android/native/Cargo.toml --locked --all-targets -- -D warnings
+      - run: bash android/test-host.sh
       - run: cargo fmt --manifest-path zarr/Cargo.toml --check
       - run: cargo clippy --manifest-path zarr/Cargo.toml --locked --all-targets -- -D warnings
       - run: python -m pip install ./zarr pytest
