@@ -1,0 +1,72 @@
+name: Engine coverage
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/engine/**'
+      - 'fuzz/**'
+      - 'Cargo.*'
+      - '.github/workflows/coverage.yml'
+      - 'codecov.yml'
+  pull_request:
+    paths:
+      - 'crates/engine/**'
+      - 'fuzz/**'
+      - 'Cargo.*'
+      - '.github/workflows/coverage.yml'
+      - 'codecov.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@cca464275180a539ef6913994985122b9923f8a8 # cargo-llvm-cov
+        with:
+          tool: cargo-llvm-cov
+      - name: Measure engine and portable lab tests
+        run: |
+          cargo llvm-cov --locked -p quarkfold-engine --features v7-lab --lib --tests --example v6_lab --example v7_research --lcov --output-path engine.lcov
+          test -s engine.lcov
+          awk -F: '/^LF:/{lines+=$2} /^LH:/{hit+=$2} END{if (!lines) exit 1; printf "Engine line coverage: %.2f%% (%d / %d)\n",100*hit/lines,hit,lines}' engine.lcov >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: engine-lcov
+          path: engine.lcov
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: measure
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Keep identity permissions out of the job that runs project code.
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: engine-lcov
+      - name: Report engine coverage
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        continue-on-error: true
+        with:
+          use_oidc: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          files: engine.lcov
+          disable_search: true
+          fail_ci_if_error: true
