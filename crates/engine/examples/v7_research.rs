@@ -1,4 +1,10 @@
-//! Isolated single-file research example. See QFOLD-V7.md.
+//! Isolated file and bundle research example. See QFOLD-V7.md.
+#[cfg(feature = "v7-lab")]
+#[path = "v7_research/ans.rs"]
+mod ans;
+#[cfg(feature = "v7-lab")]
+#[path = "v7_research/bundle.rs"]
+mod bundle;
 #[path = "v7_research/codec.rs"]
 mod codec;
 #[cfg(feature = "v7-lab")]
@@ -502,7 +508,7 @@ fn run(op: &str, src: &Path, dst: &Path, base: Option<&Path>) -> Result<Stats> {
     let base = base.map(File::open).transpose()?;
     let (file, stats) = match op {
         #[cfg(feature = "v7-lab")]
-        "small" | "compact" | "refine" => {
+        "small" | "compact" | "refine" | "plan" | "plan-sha" => {
             ensure!(base.is_none(), "Standalone archive cannot use a base");
             ensure!(
                 dst.extension().is_some_and(|s| s == "q7lab"),
@@ -546,15 +552,25 @@ fn run(op: &str, src: &Path, dst: &Path, base: Option<&Path>) -> Result<Stats> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().collect();
+    #[cfg(feature = "v7-lab")]
+    if let [_, op, src] = args.as_slice()
+        && let Some(mode @ ("bundle-list" | "bundle-list-protected")) = op.to_str()
+    {
+        return bundle::list(mode, Path::new(src));
+    }
     ensure!(
         (4..=5).contains(&args.len()),
-        "Usage: v7_research <pack|train|control|baseline|unpack|small|compact|refine|unpack-parallel (v7-lab)> INPUT OUTPUT [RAW_BASE]\n       v7_research retain INPUT OUTPUT_STEM [BASE.qfold]\n       v7_research recover INPUT OUTPUT [BASE.qfold]"
+        "Usage: v7_research <pack|train|control|baseline|unpack|small|compact|refine|plan|plan-sha|unpack-parallel (v7-lab)> INPUT OUTPUT [RAW_BASE]\n       v7_research retain INPUT OUTPUT_STEM [BASE.qfold]\n       v7_research recover INPUT OUTPUT [BASE.qfold]\n       v7_research bundle[-protected] DIRECTORY OUTPUT.q7lab\n       v7_research bundle-list[-protected] INPUT.q7lab\n       v7_research unbundle[-protected] INPUT.q7lab DIRECTORY [MEMBER]"
     );
     let op = args[1].to_str().context("Bad operation")?;
     let src = Path::new(&args[2]);
     let dst = Path::new(&args[3]);
     let base = args.get(4).map(Path::new);
     match op {
+        #[cfg(feature = "v7-lab")]
+        "bundle" | "bundle-protected" | "unbundle" | "unbundle-protected" => {
+            return bundle::run(op, src, dst, base);
+        }
         "retain" => return retain::retain(src, dst, base),
         "recover" => return retain::recover(src, dst, base),
         _ => (),

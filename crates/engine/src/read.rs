@@ -10,6 +10,13 @@ mod v5;
 #[cfg(windows)]
 mod zone;
 
+#[cfg(all(windows, feature = "v7-lab"))]
+pub(crate) fn lab_marked_archive(path: &Path) -> Result<(File, impl Fn(&Path) -> Result<File>)> {
+    let mut origin = zone::Origin::Local;
+    let file = origin.open_archive(path)?;
+    Ok((file, move |p: &Path| origin.create(p)))
+}
+
 fn seven_error(error: sevenz_rust2::Error) -> anyhow::Error {
     match error {
         sevenz_rust2::Error::PasswordRequired => PasswordRequired.into(),

@@ -5,9 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [features]
-v7-lab = ["dep:brotli-decompressor"]
+v7-lab = ["dep:brotli-decompressor", "dep:blake3"]
 
 [dependencies]
+blake3 = { version = "1.8.9", optional = true }
 ppmd-turbo = "0.2.3"
 memchr = "2"
 age = { version = "0.13", default-features = false }
