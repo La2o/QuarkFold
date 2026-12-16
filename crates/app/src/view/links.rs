@@ -47,7 +47,7 @@ impl App {
             }
             LinkPolicy::Reject if extracting => "Extraction stops if the archive contains a link.",
             LinkPolicy::Reject => {
-                "Stops at a link or junction. Choose TAR to preserve relative file links."
+                "If a file points to another location, stop and show where the link is."
             }
         };
         ui.label(RichText::new(tr(ui.ctx(), help)).size(13.).color(

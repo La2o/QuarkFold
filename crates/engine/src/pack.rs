@@ -248,6 +248,7 @@ fn build(
     mode: QfoldMode,
     edits: Option<(&Path, &Edits)>,
 ) -> Result<Summary> {
+    job.options.level_for(format)?;
     job.reset_links();
     ensure!(
         job.options.links != LinkPolicy::Preserve || format.supports_links(),
@@ -463,8 +464,8 @@ fn compact_archive(s: &Source, parent: &Path, job: &Job) -> Result<tempfile::Nam
 // Keep a single interoperable Deflate stream per file. For large entries,
 // compare real sample sizes before spending extra CPU on a deeper search.
 fn zip_level(input: &mut (impl Read + Seek), size: u64, job: &Job) -> Result<Option<u32>> {
-    let base = Zip.compression_level(job.options.preset).unwrap();
-    if size < 64 << 10 {
+    let base = job.options.level_for(Zip)?;
+    if job.options.custom_level.is_some() || size < 64 << 10 {
         return Ok(Some(base));
     }
     let mut sample = |parts: usize, width: usize| -> io::Result<Vec<u8>> {
@@ -733,7 +734,7 @@ fn encode(
     bytes: u64,
     fill: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<()> {
-    let level = format.compression_level(options.preset).unwrap_or_default();
+    let level = options.level_for(format)?;
     match format {
         Tar => fill(out)?,
         Qf => {

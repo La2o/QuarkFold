@@ -18,6 +18,7 @@ pub fn preview(inputs: &[PathBuf], format: Format, job: &Job) -> Result<Preview>
         (1..=64).contains(&job.options.threads),
         "Invalid thread count"
     );
+    job.options.level_for(format)?;
     job.reset_links();
     ensure!(
         job.options.links != LinkPolicy::Preserve || format.supports_links(),
@@ -103,7 +104,7 @@ fn trial(data: &[u8], format: Format, job: &Job) -> Result<usize> {
         Seven => {
             use sevenz_rust2::{ArchiveEntry, ArchiveWriter, encoder_options::Lzma2Options};
             let mut writer = ArchiveWriter::new(Cursor::new(&mut out))?;
-            let level = Seven.compression_level(job.options.preset).unwrap();
+            let level = job.options.level_for(Seven)?;
             writer.set_content_methods(vec![Lzma2Options::from_level(level).into()]);
             writer.push_archive_entry(ArchiveEntry::new_file("sample"), Some(data))?;
             writer.finish()?;

@@ -95,7 +95,7 @@ QuarkFold creates [13 formats](GUIDE.md#formats), including ZIP, 7Z, compressed 
 
 **New QFold archives use v6.** The reader supports [v1 through v6](QFOLD.md#format-history-and-compatibility). V7 remains a research build.
 
-The 0.10.0 development build carries Windows download marks to extracted files and can skip links with a report. Read the [limits on links, permissions and backup metadata](GUIDE.md#links-and-permissions) before archiving a project. Use trusted inputs.
+QuarkFold 0.10.0 carries Windows download marks to extracted files and can skip links with a report. Read the [limits on links, permissions and backup metadata](GUIDE.md#links-and-permissions) before archiving a project. Use trusted inputs.
 
 ## Archive benchmarks
 

@@ -75,7 +75,7 @@ pub(super) fn write(out: impl Write + Seek, sources: &[Source], job: &Job) -> Re
         aes.num_cycles_power = 19;
         aes
     });
-    let level = Seven.compression_level(job.options.preset).unwrap();
+    let level = job.options.level_for(Seven)?;
     if header.is_none() {
         archive.set_content_methods(vec![Lzma2Options::from_level(level).into()]);
     }

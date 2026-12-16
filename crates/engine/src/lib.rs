@@ -114,6 +114,17 @@ impl Format {
         self.compression_level(Preset::Balanced).is_some()
     }
 
+    /// The supported manual range for a single encoder. QFold adapts per block.
+    pub fn custom_levels(self) -> Option<std::ops::RangeInclusive<u32>> {
+        Some(match self {
+            Zip | Gzip | Bzip2 => 1..=9,
+            Seven | Xz | Lzma | Lzip => 0..=9,
+            Zstd => 1..=22,
+            Brotli => 0..=11,
+            Qf | Lz4 | Snappy | Tar | Cab | Rar => return None,
+        })
+    }
+
     /// Base encoder setting. Indexed QFold adapts individual blocks.
     pub fn compression_level(self, preset: Preset) -> Option<u32> {
         Some(match self {
@@ -264,6 +275,8 @@ pub enum QfoldMode {
 
 #[derive(Clone, Copy)]
 pub struct Options {
+    /// Override a preset only for this output format. None keeps automatic tuning.
+    pub custom_level: Option<(Format, u32)>,
     pub links: LinkPolicy,
     /// Include 7Z, XZ and Bzip2 in comparisons. These can take much longer.
     pub extended_benchmark: bool,
@@ -285,6 +298,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            custom_level: None,
             links: LinkPolicy::Reject,
             extended_benchmark: false,
             qfold_mode: QfoldMode::Auto,
@@ -302,6 +316,18 @@ impl Default for Options {
 }
 
 impl Options {
+    fn level_for(self, format: Format) -> Result<u32> {
+        if let Some((target, level)) = self.custom_level {
+            ensure!(
+                target == format && format.custom_levels().is_some_and(|r| r.contains(&level)),
+                "Invalid compression level {level} for .{}",
+                format.ext()
+            );
+            return Ok(level);
+        }
+        Ok(format.compression_level(self.preset).unwrap_or_default())
+    }
+
     /// Maximum requested worker count, respecting process limits and
     /// the engine's supported range. Codecs can use fewer workers.
     pub fn max_threads() -> usize {

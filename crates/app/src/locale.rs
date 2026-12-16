@@ -201,7 +201,26 @@ mod tests {
                     );
                     view::visible_label(&output, label);
                 }
+                app.format = Some(Format::Xz);
+                app.custom_level = Some(9);
+                for _ in 0..3 {
+                    let _ = ctx.run(view::compact_input(1.), |ctx| app.dialogs(ctx));
+                }
+                let output = ctx.run(view::compact_input(1.), |ctx| app.dialogs(ctx));
+                for key in ["Level", "Reset", "Estimate"] {
+                    view::visible_label(&output, tr(&ctx, key));
+                }
                 app.pending.clear();
+                app.custom_level = None;
+                app.add();
+                for _ in 0..3 {
+                    let _ = ctx.run(view::compact_input(1.), |ctx| app.dialogs(ctx));
+                }
+                let output = ctx.run(view::compact_input(1.), |ctx| app.dialogs(ctx));
+                for key in ["Choose files and folders", "Go up", "Open", "Cancel"] {
+                    view::visible_label(&output, tr(&ctx, key));
+                }
+                app.picker = None;
             }
         }
     }

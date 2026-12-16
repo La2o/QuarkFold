@@ -1,8 +1,17 @@
 # QuarkFold roadmap
 
-**[QuarkFold 0.9.0](https://github.com/La2o/QuarkFold/releases/tag/v0.9.0)** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+**[QuarkFold 0.10.0](https://github.com/La2o/QuarkFold/releases/tag/v0.10.0)** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
-## 0.10.0 reliability and comparisons · in development
+## Next desktop update · local development
+
+- [x] Make **Add** accept files and folders together. Test multi-selection, double-click navigation, cancellation and the existing direct selection shortcut.
+- [x] Add [compression sliders](docs/desktop/README.md#choose-a-compression-level) for nine formats. Keep manual levels out of comparisons. Check the XZ level 9 dictionary and restore bytes for every adjustable format. Check unsupported levels before creating output.
+- [x] Simplify creation hints and translate the new controls in Spanish, Arabic, German and French. Check the picker and level controls at 830 × 480 in light and dark themes.
+- [x] Profile the [Silesia Small archive](benchmarks/reliability-010/README.md) locally. Of 211,938,580 bytes, 86,927,107 used PPMd in 44 frames. Median one-thread frame decoding took 3.479 s for PPMd and 0.648 s for 62 LZMA-family frames, including inverse transforms and excluding disk I/O and checksum time. One warmup, three passes, every frame CRC checked. This is a diagnostic on one archive.
+- [ ] Explore faster PPMd decoding without changing the archive. Replacing those 44 frames with the writer’s standard LZMA candidate added 3,751,301 payload bytes, erasing the size advantage over 7-Zip LZMA2. Keep the Small settings unchanged.
+- [ ] Repeat hosted platform checks and package the next update before release.
+
+## 0.10.0 reliability and comparisons · released
 
 - [x] Carry Internet and Restricted Windows download marks to staged output before writing file data. Test ZIP, 7Z, compressed TAR and QFold, including selected and encrypted cases, empty files and rollback. Keep URLs out of restored files.
 - [x] Report the offending path by default. Add **Skip and report** to creation and ZIP/TAR extraction, with an explicit TAR option for relative symlinks to included regular files. Test a Windows junction and Unix symlinks. Restore safe ZIP/TAR Unix permissions and apply directory timestamps last. [Limits](GUIDE.md#links-and-permissions) include ownership, ACLs and other special entries.
@@ -33,8 +42,9 @@
 - [x] [Rehearse desktop packaging](https://github.com/La2o/QuarkFold/actions/runs/49812790964) on commit `083458c`. Windows Setup and Explorer tests, AppImage, Apple silicon builds and all three portable packages passed. Rechecked the seven SHA-256 entries locally and compared the portable archives’ embedded notices with the shared copy. This was an unsigned rehearsal.
 - [x] Complete the [desktop and Zarr checks](https://github.com/La2o/QuarkFold/actions/runs/49812260994) for the reader update. The Apple silicon job passed after retrying the initial runner allocation failure.
 - [x] Refresh the desktop toolbar, add parent folder navigation, path copying, filter reset and sortable columns. Add [five desktop languages](crates/app/locales/README.md) with saved preferences and a contribution guide. Check the browser and creation actions at 830 × 480 in light and dark themes.
-- [ ] Finish translating remaining English details, review translations with native speakers and add full bidirectional layout support. Repeat desktop packaging with the final UI before release.
-- [ ] Verify signed 0.10.0 updater metadata and the signed Android preview upgrade before shipping.
+- [ ] Finish translating remaining English details, review translations with native speakers and add full bidirectional layout support.
+- [x] Publish 0.10.0 at `aa25068` after [desktop and Zarr checks](https://github.com/La2o/QuarkFold/actions/runs/49822159907), [release packaging](https://github.com/La2o/QuarkFold/actions/runs/49822573334) and [CodeQL](https://github.com/La2o/QuarkFold/actions/runs/49822159819). Verify all 12 public asset digests, signed Windows updater download, Windows upgrade from 0.9.0 and Android preview upgrade on an Android 15 x86-64 emulator. Physical ARM64 remains untested.
+- [x] Move all six packages and checksums on the [download site](https://quarkfold.la2o.chatgpt.site) to GitHub latest-release links. Verify the redirects after publication.
 - [ ] Expand fuzz coverage to more readers and test real backups on additional filesystems. Keep archive links and special entries outside the supported subset disabled.
 
 ### V7 readiness

@@ -7,6 +7,8 @@ mod dialogs;
 mod edit;
 mod links;
 pub(super) use edit::Editor;
+mod picker;
+pub(super) use picker::Picker;
 mod password;
 mod queue;
 pub(super) use queue::Queue;
@@ -929,13 +931,15 @@ impl App {
             if self.extract_prompt.is_none() {
                 self.links = LinkPolicy::Reject;
             }
+        } else if self.picker.is_some() {
+            self.pick_inputs(ctx, c);
         } else if !self.pending.is_empty() {
             let response = dialog(ctx, "create", c).show(ctx, |ui| {
                 ui.set_width(492.);
                 dialog_title(ui, Icon::Add, "Create archive", c);
                 selection(ui, &self.pending, c);
                 let settings = |app: &Self| (app.format, app.preset, app.memory_mib,
-                    app.thorough, app.protect, app.max_cpu, app.links);
+                    app.thorough, app.protect, app.max_cpu, app.links, app.custom_level);
                 let before = settings(self);
                 ScrollArea::vertical()
                     .id_salt("create-options")

@@ -133,6 +133,7 @@ struct App {
     passed: Option<(PathBuf, quarkfold_engine::Summary, String)>,
     running: Option<Running>,
     queue: view::Queue,
+    picker: Option<view::Picker>,
     pending: Vec<PathBuf>,
     extract_prompt: Option<PathBuf>,
     links: LinkPolicy,
@@ -145,6 +146,7 @@ struct App {
     password_prompt: Option<view::PasswordPrompt>,
     recommendation: Option<Recommendation>,
     preview: Option<quarkfold_engine::Preview>,
+    custom_level: Option<u32>,
     preset: Preset,
     benchmark_preset: Preset,
     max_cpu: bool,
@@ -205,6 +207,7 @@ impl App {
             passed: None,
             running: None,
             queue: Default::default(),
+            picker: None,
             pending: vec![],
             extract_prompt: None,
             links: LinkPolicy::Reject,
@@ -217,6 +220,7 @@ impl App {
             password_prompt: None,
             recommendation: None,
             preview: None,
+            custom_level: None,
             preset: Format::Qf.default_preset(),
             benchmark_preset: Preset::Balanced,
             max_cpu: false,
@@ -299,6 +303,14 @@ impl App {
         } else {
             self.preset
         };
+        let output = match task {
+            Task::Create(_, path) => Format::for_creation(path).ok(),
+            Task::Preview(_, format) => Some(*format),
+            _ => None,
+        };
+        if output == self.format {
+            job.options.custom_level = output.zip(self.custom_level);
+        }
         job.options.extended_benchmark = self.extended && matches!(task, Task::Bench(_));
         // Let the engine choose the current QFold writer. Only apply matching
         // settings to QFold operations that expose this option.
@@ -566,6 +578,7 @@ impl App {
         self.running.is_none()
             && self.password_prompt.is_none()
             && self.editor.is_none()
+            && self.picker.is_none()
             && self.pending.is_empty()
             && self.extract_prompt.is_none()
             && self.benchmark_inputs.is_empty()
@@ -581,10 +594,7 @@ impl App {
         self.recommendation = None;
         self.pending = self.inputs();
         if self.pending.is_empty() {
-            self.pending = FileDialog::new()
-                .set_directory(&self.folder)
-                .pick_files()
-                .unwrap_or_default();
+            self.picker = Some(view::Picker::new(self.folder.clone()));
         }
     }
 }

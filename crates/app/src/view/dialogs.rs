@@ -56,22 +56,26 @@ pub(super) fn selection(ui: &mut Ui, paths: &[PathBuf], c: Palette) {
 fn format_hint(f: Format) -> &'static str {
     match f {
         Format::Zip => "Easy to share across Windows, macOS and Linux.",
-        Format::Seven => "A compact archive. Recipients need a compatible 7Z reader.",
+        Format::Seven => "Makes small archives. The other person needs an app that opens 7z.",
         Format::Tar => "Groups files into one archive without compression.",
-        Format::Zstd => "Fast general-purpose compression. Use a Zstandard-capable TAR reader.",
+        Format::Zstd => "Fast for large folders. Check that the other person can open .tar.zst.",
         Format::Gzip => "A common choice for sharing with Linux and macOS users.",
         Format::Xz | Format::Lzip | Format::Lzma | Format::Bzip2 => {
             "Favors smaller archives. Compression may take longer."
         }
-        Format::Lz4 | Format::Snappy => {
-            "Prioritizes speed. Check that your recipient supports this codec."
-        }
-        Format::Brotli => "Useful for text. Requires a Brotli-capable TAR reader.",
+        Format::Lz4 | Format::Snappy => "Fast, but fewer apps can open this format.",
+        Format::Brotli => "Good for text. Check that the other person can open .tar.br.",
         Format::Qf | Format::Rar | Format::Cab => "",
     }
 }
 
-pub(super) fn preset_selector(ui: &mut Ui, selected: &mut Preset, c: Palette) {
+pub(super) fn preset_selector(
+    ui: &mut Ui,
+    selected: &mut Preset,
+    c: Palette,
+    manual: bool,
+) -> bool {
+    let mut clicked = false;
     let width = (ui.available_width() - ui.spacing().item_spacing.x * 2.) / 3.;
     ui.horizontal(|ui| {
         for (preset, label, help) in [
@@ -87,7 +91,7 @@ pub(super) fn preset_selector(ui: &mut Ui, selected: &mut Preset, c: Palette) {
                 "Spend more time reducing archive size",
             ),
         ] {
-            let active = *selected == preset;
+            let active = !manual && *selected == preset;
             let button = Button::new(RichText::new(tr(ui.ctx(), label)).color(if active {
                 c.blue
             } else {
@@ -102,9 +106,11 @@ pub(super) fn preset_selector(ui: &mut Ui, selected: &mut Preset, c: Palette) {
                 .clicked()
             {
                 *selected = preset;
+                clicked = true;
             }
         }
     });
+    clicked
 }
 
 pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &str) -> bool {
@@ -540,13 +546,10 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
 impl App {
     pub(super) fn cpu_option(&mut self, ui: &mut Ui, format: Option<Format>, c: Palette) {
         let hint = match format {
-            Some(Format::Zip) => "Parallel across files. Large entries use one stream.",
-            Some(Format::Qf) => "Block count, preset and memory still limit workers.",
+            Some(Format::Zip) => "Compresses several files at once. One file uses one core.",
+            Some(Format::Qf) => "Uses more cores when possible. Other apps may slow down.",
             Some(Format::Zstd) => "Uses more threads on large inputs.",
-            Some(_) => {
-                ui.small(tr(ui.ctx(), "This encoder uses one CPU thread."));
-                return;
-            }
+            Some(_) => return,
             None => "Applies to ZIP, QFold and Zstandard.",
         };
         let threads = self.available_threads;
@@ -569,7 +572,7 @@ impl App {
             let label = if self.checkpoint.is_some() {
                 "Change folder…"
             } else {
-                "Keep checkpoints…"
+                "Save progress…"
             };
             if ui.button(tr(ui.ctx(), label)).clicked()
                 && let Some(folder) = FileDialog::new()
@@ -584,9 +587,12 @@ impl App {
                 self.checkpoint = None;
             }
             ui.label(
-                RichText::new(tr(ui.ctx(), "Retains unencrypted data on disk."))
-                    .size(12.)
-                    .color(c.amber),
+                RichText::new(tr(
+                    ui.ctx(),
+                    "Saves a temporary copy without password protection.",
+                ))
+                .size(12.)
+                .color(c.amber),
             );
         });
         if let Some(path) = &self.checkpoint {
@@ -626,6 +632,7 @@ impl App {
             });
         if self.format != previous.0 {
             self.preset = self.format.map(Format::default_preset).unwrap_or_default();
+            self.custom_level = None;
         }
         if self.protect && !self.format.is_some_and(Format::supports_password) {
             ui.colored_label(
@@ -648,40 +655,95 @@ impl App {
         } else if let Some(f) = self.format
             && f != Format::Qf
         {
-            ui.label(RichText::new(format_hint(f)).size(13.).color(c.muted));
+            ui.label(
+                RichText::new(tr(ui.ctx(), format_hint(f)))
+                    .size(13.)
+                    .color(c.muted),
+            );
         }
         ui.add_space(8.);
         if self.format.is_none_or(Format::tunable) {
             ui.strong(tr(ui.ctx(), "Compression"));
-            preset_selector(ui, &mut self.preset, c);
+            if preset_selector(ui, &mut self.preset, c, self.custom_level.is_some()) {
+                self.custom_level = None;
+            }
         }
         if let Some(format) = self.format {
-            let default = format.default_preset();
-            ui.horizontal_wrapped(|ui| {
-                if format.tunable() {
-                    if self.preset == default {
-                        ui.colored_label(c.blue, tr(ui.ctx(),"Recommended"));
-                    } else {
-                        let name = if default == Preset::Small {
-                            "Small size"
-                        } else {
-                            "Balanced"
-                        };
-                        if ui.link(format!("Reset to {name}")).clicked() {
-                            self.preset = default;
-                        }
+            if let Some(range) = format.custom_levels() {
+                let mut level = self
+                    .custom_level
+                    .unwrap_or_else(|| format.compression_level(self.preset).unwrap());
+                ui.add_space(4.);
+                ui.horizontal(|ui| {
+                    ui.strong(tr(ui.ctx(), "Level"));
+                    ui.add_sized(
+                        [26., 24.],
+                        Label::new(
+                            RichText::new(level.to_string())
+                                .color(c.blue)
+                                .strong()
+                                .size(17.),
+                        ),
+                    );
+                    ui.add_space(10.);
+                    ui.label(range.start().to_string());
+                    ui.spacing_mut().slider_width = 228.;
+                    if ui
+                        .add(
+                            Slider::new(&mut level, range.clone())
+                                .integer()
+                                .trailing_fill(true)
+                                .handle_shape(style::HandleShape::Circle)
+                                .show_value(false),
+                        )
+                        .changed()
+                    {
+                        self.custom_level = Some(level);
                     }
-                }
+                    ui.label(range.end().to_string());
+                    if self.custom_level.is_some() && ui.link(tr(ui.ctx(), "Reset")).clicked() {
+                        self.preset = format.default_preset();
+                        self.custom_level = None;
+                    }
+                });
+                let high_memory = match format {
+                    Format::Seven | Format::Xz | Format::Lzma | Format::Lzip => level >= 7,
+                    Format::Zstd => level >= 18,
+                    Format::Brotli => level >= 10,
+                    _ => false,
+                };
+                let help = if high_memory {
+                    "High levels can take much longer and use more memory."
+                } else if format == Format::Zip && self.custom_level.is_none() {
+                    "ZIP adjusts the level for large files. Move the slider to set a fixed level."
+                } else {
+                    "Lower levels are faster. Higher levels can save more space."
+                };
                 ui.label(
-                    RichText::new(if format == Format::Qf && self.preset == Preset::Small {
-                        "Chooses the smallest encoding per block. Creation and extraction can take longer.".to_owned()
-                    } else {
-                        format.setting(self.preset)
-                    })
+                    RichText::new(tr(ui.ctx(), help))
                         .size(13.)
-                        .color(c.muted),
+                        .color(if high_memory { c.amber } else { c.muted }),
                 );
-            });
+                if format == Format::Seven {
+                    ui.small(tr(
+                        ui.ctx(),
+                        if self.preset == Preset::Small {
+                            "Files are compressed together. Opening one file may take longer."
+                        } else {
+                            "Each file is compressed separately for quick access."
+                        },
+                    ));
+                }
+            } else if format == Format::Qf {
+                let help = match self.preset {
+                    Preset::Small => {
+                        "Tries more ways to shrink files. Saving and opening can take longer."
+                    }
+                    Preset::Balanced => "A good balance between speed and file size.",
+                    Preset::Fast => "Finishes sooner, but the archive may be larger.",
+                };
+                ui.label(RichText::new(tr(ui.ctx(), help)).size(13.).color(c.muted));
+            }
         }
         if previous != (self.format, self.preset) {
             self.recommendation = None;
@@ -713,25 +775,31 @@ impl App {
             ui.add_space(8.);
             ui.horizontal(|ui| {
                 ui.strong(tr(ui.ctx(), "Find repeats"));
-                ui.selectable_value(&mut self.thorough, false, tr(ui.ctx(), "Adaptive"))
+                ui.selectable_value(&mut self.thorough, false, tr(ui.ctx(), "Quick check"))
                     .on_hover_text("Sample eligible files to avoid unnecessary scans.");
                 ui.selectable_value(&mut self.thorough, true, tr(ui.ctx(), "Thorough"))
                     .on_hover_text("Check every eligible file for matching sections.");
             });
             let hint = if self.thorough {
-                "Scan all eligible files. Useful for backups with small or scattered edits."
+                "Checks more of each file. Useful for backups with small edits."
             } else {
-                "Quick sample first. May miss matching sections in edited files."
+                "Checks a sample. May miss repeated parts of edited files."
             };
             ui.label(RichText::new(tr(ui.ctx(), hint)).size(13.).color(c.muted));
             ui.horizontal(|ui| {
-                ui.strong(tr(ui.ctx(),"Worker memory"));
+                ui.strong(tr(ui.ctx(),"Memory target"));
                 for (budget, label) in [(0, "Auto"), (64,"64 MiB"), (128,"128 MiB"), (256,"256 MiB"), (512,"512 MiB")] {
                     ui.selectable_value(&mut self.memory_mib, budget, tr(ui.ctx(),label))
                         .on_hover_text("Applies to QFold creation and extraction this session. Lower targets use fewer concurrent models. Auto targets 256 MiB for Small creation and 128 MiB for v6 extraction. Total memory can be higher.");
                 }
             });
-            ui.colored_label(c.amber, "QFold v6 requires QuarkFold 0.5.0 or later.");
+            ui.colored_label(
+                c.amber,
+                tr(
+                    ui.ctx(),
+                    "To open this archive, use QuarkFold 0.5.0 or newer.",
+                ),
+            );
         }
     }
 }
@@ -839,7 +907,7 @@ fn repeat_detection_and_v6_help_fit_the_minimum_window() {
     for label in [
         "Find repeats",
         "Thorough",
-        "QFold v6 requires",
+        "To open this archive, use QuarkFold 0.5.0",
         "Choose destination…",
     ] {
         assert!(
