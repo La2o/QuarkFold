@@ -4,6 +4,8 @@
 
 **Found a security issue?** [Report it privately](https://github.com/La2o/QuarkFold/security/advisories/new). Keep sensitive files, passwords and personal paths out of public reports.
 
+For coding assistants, [AGENTS.md](AGENTS.md) summarizes compatibility, safety and benchmark checks. See the [parser mutation tests](fuzz/README.md) for replay instructions.
+
 ## Before your first pull request
 
 **You keep your rights and receive credit. La2o can sell licenses containing your changes and keep all fees and royalties. Contributions are unpaid.** Read the [community license](LICENSE.md) and [contributor agreement](CLA.md) first. Bug reports, suggestions, questions and benchmark results alone do not require signing.

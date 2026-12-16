@@ -2,6 +2,23 @@
 
 **[QuarkFold 0.9.0](https://github.com/La2o/QuarkFold/releases/tag/v0.9.0)** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
+## 0.10.0 reliability and comparisons · in development
+
+- [x] Carry Internet and Restricted Windows download marks to staged output before writing file data. Test ZIP, 7Z, compressed TAR and QFold, including selected and encrypted cases, empty files and rollback. Keep URLs out of restored files.
+- [x] Report the offending path by default. Add **Skip and report** to creation and ZIP/TAR extraction, with an explicit TAR option for relative symlinks to included regular files. Test a Windows junction and Unix symlinks. Restore safe ZIP/TAR Unix permissions and apply directory timestamps last. [Limits](GUIDE.md#links-and-permissions) include ownership, ACLs and other special entries.
+- [x] Document [v6 stability](QFOLD.md#format-history-and-compatibility). Read the fixed v1–v6 samples. Check new Balanced, Fast, Small, thorough, checkpointed and edited archives with 0.5.0 and 0.9.0 Windows readers. Keep the v7 writer out of the app.
+- [x] Add [seeded parser mutation tests](fuzz/README.md) to normal tests and a scheduled workflow. Seed 20261216 passed 100,000 cases per target on Windows and Ubuntu under WSL. Coverage is limited to member names, the indexed directory and Zarr chunks.
+- [x] Lead the comparison with creation and verification throughput, retain elapsed times on hover and in exports, and show savings per second separately. Refresh both [README](README.md#compare-once-save-your-choice) screenshots on Canterbury. Move the full reference to the [user guide](GUIDE.md) and track [agent instructions](AGENTS.md).
+- [x] Compare v6 Small with [7-Zip PPMd and LZMA2](benchmarks/reliability-010/README.md) using a single Silesia archive per method, one thread and verified full extractions.
+- [x] Run Windows workspace tests in release mode (224 passed, 8 ignored), v6 and v7 examples (44 passed), formatting and Clippy including the Android and Zarr crates. Separately run both optional 7-Zip interoperability tests for passwords and solid archives against 26.06. Both passed.
+- [ ] Confirm hosted Windows, macOS, Linux and Zarr checks, plus the first hosted mutation run. Check installer upgrade, updater signature and Android preview before shipping.
+- [ ] Expand fuzz coverage to more readers and test real backups on additional filesystems. Keep archive links and special entries outside the supported subset disabled.
+
+### V7 readiness
+
+- [ ] Require bounded, portable decoding and independent corruption tests before accepting untrusted archives. Complete directory indexing, selective extraction and password protection with compatibility tests.
+- [ ] Recheck the [remaining extraction and memory gaps](benchmarks/v7-parallel/README.md) on a second processor. Evaluate speed, size and peak memory separately. Keep the stable format independent of lab benchmark wins.
+
 ## 0.9.0 release and follow-up
 
 - [x] [Windows, Linux, Apple silicon and Zarr checks](https://github.com/La2o/QuarkFold/actions/runs/49705308066) and [Linux and Intel Mac regressions](https://github.com/La2o/QuarkFold/actions/runs/49705308463) passed. Verified the updater signature, all 12 published asset digests, v1 through v6 reads, 13 writer round trips, AppImage launch and a Windows upgrade from 0.8.0.

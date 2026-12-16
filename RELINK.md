@@ -1,8 +1,8 @@
 # CAB library source and relinking
 
-QuarkFold 0.9.0 uses ms-cabinet 0.1.5 and ms-compress 0.2.1 for Cabinet archives. The LZX and Quantum implementations include LGPL 2.1 code. The [third-party terms](CAB-NOTICES.txt) and the permissions in [LICENSE.md](LICENSE.md) apply. You can modify the linked work for your own use and reverse engineer it to debug those modifications.
+QuarkFold 0.10.0 uses ms-cabinet 0.1.5 and ms-compress 0.2.1 for Cabinet archives. The LZX and Quantum implementations include LGPL 2.1 code. The [third-party terms](CAB-NOTICES.txt) and the permissions in [LICENSE.md](LICENSE.md) apply. You can modify the linked work for your own use and reverse engineer it to debug those modifications.
 
-Download [the matching application and CAB library sources](https://github.com/La2o/QuarkFold/releases/download/v0.9.0/QuarkFold-0.9.0-relink-source.zip) beside the binaries on the release page. The ZIP includes the application source, the exact Cargo lock files, build scripts, and the two unmodified CAB library crates with their notices. Other dependencies are fetched by Cargo. No purchase or account is required.
+On the [releases page](https://github.com/La2o/QuarkFold/releases), choose the matching release and download its `QuarkFold-<version>-relink-source.zip` beside the binaries. The ZIP includes the application source, the exact Cargo lock files, build scripts, and the two unmodified CAB library crates with their notices. Other dependencies are fetched by Cargo. No purchase or account is required.
 
 1. Extract the ZIP. Open a terminal at the project root and install the [build tools](CONTRIBUTING.md#build-and-test).
 2. Edit the library in `relink/ms-compress-0.2.1`. To use those local sources, append this section to the root `Cargo.toml`.

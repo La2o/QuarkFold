@@ -8,9 +8,13 @@ See the [QFold v5 correctness proof and size bounds](QFOLD-PROOF.md) for the ass
 
 ## Format history and compatibility
 
+**Compatibility policy.** Keep v6 as the stable writer across application updates. Changes to compression heuristics must produce archives that existing v6 readers can restore. Keep the [v1–v6 examples](crates/engine/tests/fixtures/qfold) readable, and run the [compatibility checks](scripts/qfold_compat.py) with older readers before releases. Opening an older archive never upgrades it in place. Editing creates a separate v6 archive.
+
+New record types that break v6 decoding require a separately documented format and explicit migration plan. V7 trials use separate lab files. They cannot be written from the desktop or the normal CLI.
+
 The version inside a `.qfold` file is separate from the app version. QuarkFold 0.1.0 reads v1 through v3. QuarkFold 0.2.0 reads v1 through v5. QuarkFold 0.5.0 reads v1 through v6. Opening an existing archive leaves it unchanged.
 
-| Format | What changed | 0.9.0 app support |
+| Format | What changed | 0.10.0 app support |
 |---|---|---|
 | [v1](https://github.com/La2o/QuarkFold/tree/6bd4e9d) | Up to 256 KiB per block. Numeric prediction for structured rows, Zstandard or raw bytes, with checksums. | Read only |
 | [v2](https://github.com/La2o/QuarkFold/tree/f6b5d24) | Up to 2 MiB per block, parallel compression and reversible binary filters. | Read only |
