@@ -65,6 +65,10 @@ impl App {
             ui.checkbox(&mut self.thorough, "Thorough QFold matching")
                 .on_hover_text("Scan all eligible files for shared sections.");
             self.cpu_option(ui, None, c);
+            let mut skip = self.links == LinkPolicy::Skip;
+            if ui.checkbox(&mut skip, "Skip links and report omissions").changed() {
+                self.links = if skip { LinkPolicy::Skip } else { LinkPolicy::Reject };
+            }
             ui.checkbox(&mut self.extended, "Include 7Z, XZ and Bzip2");
             if self.extended {
                 let mode = if self.benchmark_preset == Preset::Small { "solid 7Z" } else { "non-solid 7Z" };
@@ -86,6 +90,9 @@ impl App {
         });
         if response.should_close() {
             self.benchmark_inputs.clear();
+        }
+        if self.benchmark_inputs.is_empty() {
+            self.links = LinkPolicy::Reject;
         }
     }
 

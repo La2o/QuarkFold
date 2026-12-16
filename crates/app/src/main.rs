@@ -13,7 +13,7 @@ mod updates;
 mod view;
 
 use eframe::egui::*;
-use quarkfold_engine::{Entry, Format, Job, Measurement, Preset, Recommendation};
+use quarkfold_engine::{Entry, Format, Job, LinkPolicy, Measurement, Preset, Recommendation};
 use rfd::FileDialog;
 use std::{
     collections::BTreeSet,
@@ -132,6 +132,8 @@ struct App {
     queue: view::Queue,
     pending: Vec<PathBuf>,
     extract_prompt: Option<PathBuf>,
+    links: LinkPolicy,
+    skipped: Vec<PathBuf>,
     format: Option<Format>,
     thorough: bool,
     memory_mib: usize,
@@ -200,6 +202,8 @@ impl App {
             queue: Default::default(),
             pending: vec![],
             extract_prompt: None,
+            links: LinkPolicy::Reject,
+            skipped: Vec::new(),
             format: Some(Format::Qf),
             thorough: false,
             memory_mib: 0,
@@ -303,6 +307,14 @@ impl App {
                 Task::Bench(_) => true,
                 _ => false,
             };
+        job.options.links = match task {
+            Task::Create(..)
+            | Task::Preview(..)
+            | Task::Extract(..)
+            | Task::ExtractSelected(..) => self.links,
+            Task::Analyze(_) | Task::Bench(_) if self.links == LinkPolicy::Skip => LinkPolicy::Skip,
+            _ => LinkPolicy::Reject,
+        };
         job.options.memory_mib = self.memory_mib;
         job
     }
@@ -365,6 +377,13 @@ impl App {
         let duration = format!("{:.2} s", r.elapsed().as_secs_f32());
         let protected = r.job.has_password();
         let cancelled = r.job.cancelled.load(std::sync::atomic::Ordering::Relaxed);
+        let links = r.job.options.links;
+        if matches!(
+            result,
+            Ok(Done::Created(..) | Done::Extracted(..) | Done::Bench(..))
+        ) {
+            self.skipped = r.job.skipped_links();
+        }
         let finished = self.running.take().unwrap();
         if finished.creating
             && let Err(e) = &result
@@ -376,7 +395,8 @@ impl App {
                 if cancelled {
                     self.message = "Cancelled".into();
                 } else {
-                    let job = self.job_for(&task);
+                    let mut job = self.job_for(&task);
+                    job.options.links = links;
                     self.password_prompt = Some(view::PasswordPrompt::new(task, job, retry));
                 }
             }
@@ -548,6 +568,7 @@ impl App {
             && !self.about
             && self.passed.is_none()
             && self.error.is_none()
+            && self.skipped.is_empty()
             && self.results.is_empty()
     }
 

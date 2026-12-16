@@ -200,7 +200,22 @@ impl Queue {
                     ratio(s.packed, s.bytes),
                     elapsed
                 );
-                self.record(path.clone(), Outcome::Created, stats);
+                let skipped = r.job.skipped_links();
+                let detail = if skipped.is_empty() {
+                    stats
+                } else {
+                    // Keep background history bounded even on very large trees.
+                    let mut report = format!("Skipped {} links · {stats}", skipped.len());
+                    for path in skipped.iter().take(20) {
+                        report.push('\n');
+                        report.push_str(&path.to_string_lossy());
+                    }
+                    if skipped.len() > 20 {
+                        report.push_str("\nShowing the first 20 skipped links.");
+                    }
+                    report
+                };
+                self.record(path.clone(), Outcome::Created, detail);
                 return Some(path);
             }
             Err(e) => format!("{e:#}"),

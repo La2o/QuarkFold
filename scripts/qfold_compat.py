@@ -108,7 +108,7 @@ def main():
             (work / path).write_bytes(data)
         check_legacy(cli, previous, work)
         for name, flags in [
-            ("default", []), ("small", ["--preset", "small"]), ("thorough", ["--thorough"]),
+            ("default", []), ("fast", ["--preset", "fast"]), ("small", ["--preset", "small"]), ("thorough", ["--thorough"]),
         ]:
             archive = name + ".qfold"
             run(cli, work, "create", archive, "sample", *flags)
@@ -116,6 +116,8 @@ def main():
             run(cli, work, "test", archive)
             check_restore(cli, work, archive, name, files)
             check_restore(cli, work, archive, name + "-selected", {member: shared}, member)
+            if reader != cli:
+                check_restore(reader, work, archive, name + "-old-reader", files)
             if name == "default":
                 # Indexed previews share the v6 payload layout and use a distinct magic.
                 preview = "preview.q6lab"
@@ -150,7 +152,8 @@ def main():
         for flag in ("--v5", "--indexed", "--legacy", "--deduplicate", "--deep-deduplicate"):
             run(cli, work, "create", "invalid.qfold", "sample", flag, reject=True)
             run(cli, work, "bench", "sample", flag, reject=True)
-        run(cli, work, "create", "invalid.q6lab", "sample", reject=True)
+        for suffix in ("q6lab", "q7lab"):
+            run(cli, work, "create", "invalid." + suffix, "sample", reject=True)
         if any(work.glob("invalid.*")):
             raise ValueError("Rejected creation left an archive")
 

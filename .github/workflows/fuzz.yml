@@ -1,0 +1,33 @@
+name: Parser mutation tests
+on:
+  schedule:
+    - cron: '29 3 * * *'
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: First case seed (unsigned decimal). Leave empty to use a fresh seed.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the engine tests
+        run: cargo test --locked -p quarkfold-engine --lib --no-run
+      - name: Run bounded mutation campaigns
+        env:
+          QFOLD_FUZZ_SEED: ${{ inputs.seed || github.run_id }}
+          QFOLD_FUZZ_CASES: '100000'
+        run: |
+          echo "First seed $QFOLD_FUZZ_SEED, $QFOLD_FUZZ_CASES cases per target"
+          ulimit -v 2097152
+          timeout --kill-after=15s 3m cargo test --offline --locked -p quarkfold-engine --lib parser_fuzz:: -- --nocapture --test-threads=1

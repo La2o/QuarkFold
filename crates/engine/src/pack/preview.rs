@@ -18,6 +18,11 @@ pub fn preview(inputs: &[PathBuf], format: Format, job: &Job) -> Result<Preview>
         (1..=64).contains(&job.options.threads),
         "Invalid thread count"
     );
+    job.reset_links();
+    ensure!(
+        job.options.links != LinkPolicy::Preserve || format.supports_links(),
+        "Preserving symbolic links requires TAR or compressed TAR"
+    );
     job.begin("Scanning", format);
     let start = Instant::now();
     let (sources, index) = collect(inputs, None, job)?;

@@ -23,8 +23,16 @@ impl Recommendation {
 
 /// Inspect the same validated inputs accepted by create, without writing a file.
 pub fn recommend(inputs: &[PathBuf], job: &Job) -> Result<Recommendation> {
+    job.reset_links();
     job.phase("Scanning", 0);
     let (sources, index) = collect(inputs, None, job)?;
+    if job.options.links == LinkPolicy::Preserve {
+        return Ok(Recommendation {
+            format: Zstd,
+            sampled: 0,
+            reason: "TAR preserves relative file symlinks.",
+        });
+    }
     if index.bytes == 0 || (index.bytes < 16 * 1024 && sources.len() <= 16) {
         return Ok(Recommendation {
             format: Zip,

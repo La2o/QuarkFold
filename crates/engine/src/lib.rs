@@ -13,12 +13,17 @@ use unicode_normalization::UnicodeNormalization;
 
 mod protection;
 pub use protection::{PasswordRejected, PasswordRequired};
+mod links;
+pub use links::LinkPolicy;
 mod pack;
 mod progress;
 mod stage;
 pub use progress::Progress;
 pub mod chunk;
 mod indexed;
+#[cfg(test)]
+#[path = "../../../fuzz/parsers.rs"]
+mod parser_fuzz;
 mod qf;
 pub use indexed::is_indexed;
 #[cfg(feature = "v7-lab")]
@@ -259,6 +264,7 @@ pub enum QfoldMode {
 
 #[derive(Clone, Copy)]
 pub struct Options {
+    pub links: LinkPolicy,
     /// Include 7Z, XZ and Bzip2 in comparisons. These can take much longer.
     pub extended_benchmark: bool,
     pub qfold_mode: QfoldMode,
@@ -279,6 +285,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            links: LinkPolicy::Reject,
             extended_benchmark: false,
             qfold_mode: QfoldMode::Auto,
             thorough: false,
@@ -337,6 +344,7 @@ fn qfold_budget_only_reduces_workers() {
 
 #[derive(Default)]
 pub struct Job {
+    skipped: std::sync::Mutex<Vec<PathBuf>>,
     #[cfg(test)]
     cancel_after_staging: bool,
     password: Option<age::secrecy::SecretString>,
