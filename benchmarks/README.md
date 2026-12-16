@@ -4,6 +4,8 @@
 
 For the one-thread comparison, see [QFold Small and 7-Zip with PPMd and LZMA2](reliability-010/README.md). This test extracts a single archive containing the full Silesia directory. The [space saved per second](efficiency/RESULTS.md) report measures creation efficiency separately.
 
+[Compact and Intel Mac retests](readers-010/README.md) compare identical Compact archives on two processors and separate v5 and v6 reader changes on Intel macOS.
+
 [Silesia extraction follow-up](decode-010/README.md) compares v6 Balanced before and after the filter changes, plus v7 Compact, Fast and 7-Zip on individual files.
 
 [V6 Balanced reader changes](restore-010/README.md) compare full extraction, verification, elapsed time and peak memory using identical archives on both builds.
