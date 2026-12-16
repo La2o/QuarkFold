@@ -13,18 +13,23 @@
 
 - [x] Check the released [AppImage CLI](packaging/linux/README.md#large-files-and-storage-failures) on a second Linux distribution. In an isolated Debian 13.8 userspace under WSL 2, the extraction fallback restored 4,097 MiB byte for byte. Creation and extraction both recovered after space ran out on a bounded 8 MiB volume. The low-space checks passed on Ubuntu too.
 - [x] Add Android cancellation, a free-space check before staging, extraction limits and cleanup of abandoned private job folders. The [Android 15 emulator](android/README.md#android-15-emulator-results) passed cancellation, process interruption, oversized input rejection and retry. Windows restored all 192 MiB from the new Android QFold archive. These changes are in development and the published 0.8.0 preview remains unchanged.
-- [ ] Exercise large archives and storage limits on a physical ARM64 phone. Test real storage exhaustion and interruption during provider export before promoting Android. A provider can leave empty or partial files. Interrupted jobs must be restarted.
+- [x] [Detect delayed Android write failures](android/README.md#full-sd-card-and-interrupted-export). A 256 MiB virtual SD card reproduced a false success on a truncated archive. The updated app rejected the failed write, then successfully exported all 128 MiB after space was freed. A separate interrupted 4,097 MiB extraction recovered to a fresh directory and matched every byte on Android 15 x86-64.
+- [ ] Repeat large-file and low-storage tests on a physical ARM64 phone. Test interruptions with cloud document providers before promoting the preview. A provider can leave empty or partial files. Interrupted jobs must be restarted.
 - [ ] Check the mounted AppImage and desktop graphics on a native second distribution.
 
 ### Decoder profile
 
-[Eight samples](benchmarks/ppmd-080/README.md) covered XML and seven source archives. All 168 decodes matched. More than 99% of current model time went into decoding and final validation. Reusing a 16 MiB model helped in a steady-state test but holds that memory between jobs. The production decoder is unchanged. The second-machine comparison stays open.
+[Eight samples](benchmarks/ppmd-080/README.md) covered XML and seven source archives. All 168 decodes matched. More than 99% of current model time went into decoding and final validation. Reusing a 16 MiB model helped in a steady-state test but holds that memory between jobs. That run left the reader unchanged. A second-machine comparison is still open.
+
+- [x] [Measure PPMd reuse inside a single extraction](benchmarks/ppmd-reuse/README.md). Keep a decoder only for adjacent serial PPMd frames or one dedicated compact-batch worker. Clear it at codec and job boundaries. Preserve stream termination, output size and CRC checks. All 756 restores passed. In the final run the one-thread bundle took 3.0% less time. Eight-thread Calgary used 2.44 MiB more memory and took 1.3% longer. Single-frame extraction remains behind 7-Zip.
+- [ ] Repeat compact PPMd extraction on another host. Compare time and peak memory on identical archives before widening reuse.
 
 ### Additional workloads
 
 - [x] Compare SQLite 3.49.1 C source with the same file in a Deflate ZIP. Record [source and tool hashes](benchmarks/workloads-080/manifest.json). QFold led the source savings rate at 298.25 MiB/s. All 15 methods expanded the ZIP.
 - [x] [Measure 1,021 small files and January 2024 NYC yellow taxi Parquet](benchmarks/workloads-080/RESULTS.md) separately from the four public corpora. All 240 trials passed path and byte checks, including 60 warmups. QFold led small-file savings rate and full extraction. TAR + Zstd led Parquet savings rate. Standalone 7-Zip produced the smallest archives on both.
-- [ ] Investigate peak memory on Parquet. QFold used 106.45 MiB to create and 47.96 MiB to restore, saving 0.31%. Compare against the same 0.8.0 archive and include a compressible control before changing the reader.
+- [x] [Release unreachable v6 patch history](benchmarks/history-080/README.md). On the same archive with eight threads, automatic Parquet extraction fell from 47.93 to 31.89 MiB and 28.63 to 27.36 ms. Repeated with a locally rebuilt baseline, two compressible controls and deterministic noise. All 336 restores matched, including 48 warmups. One-thread times varied.
+- [ ] Reduce creation memory on high-entropy data without changing the default format. Parquet used 106.45 MiB to create while saving only 0.31%.
 
 ## 0.7.0 release
 
@@ -167,7 +172,8 @@ Keep prototypes isolated from the archive writer and from private research. Chec
 - [x] Reduce extra restore time and base scratch writes with a bounded v7 cache. [Results](QFOLD-V7.md#recovering-two-versions-with-a-bounded-cache).
 - [x] [Measure the cost of rereading large bases](QFOLD-V7.md#scheduled-recovery-from-a-single-base-pass). Eligible patches avoid a separate raw base file and still verify both digests.
 - [x] [Reduce the cost of scattered output in v7](QFOLD-V7.md#reading-nearby-references-in-target-order). Retest the 96 MiB permutation alongside ten real patches and standalone v6.
-- [ ] Reduce the remaining output reread on wide permutations without adding another full-size scratch file. The 96 MiB case still rereads 92,247,429 bytes.
+- [x] [Resume output verification after gaps close](QFOLD-V7.md#hashing-completed-output-ranges) without adding another full-size scratch file. In [486 timed restores](benchmarks/v7-prefix/RESULTS.md), the 96 MiB permutation needed 88,064,207 reread bytes, down 4.53%. The grouped 64 MiB move needed 22.47% fewer. The 36 MiB case was unchanged. Standalone v6 still restored nine of ten real patch targets faster on repeat.
+- [ ] Investigate why the 36 MiB move still rereads 33,552,694 bytes. Keep v7 isolated until real targets recover competitively.
 
 ## 0.5.0 history
 

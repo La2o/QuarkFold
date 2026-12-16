@@ -52,6 +52,30 @@ public final class MainActivity {
     require(output.size() == data.length);
   }
 
+  private static void exportChecks() throws IOException {
+    byte[] data = new byte[(1 << 20) + 3];
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    AtomicBoolean token = new AtomicBoolean();
+    SyncFailedException full = new SyncFailedException("full");
+    try {
+      JobStorage.export(new ByteArrayInputStream(data), output, token, () -> {
+        require(output.size() == data.length);
+        throw full;
+      });
+      throw new AssertionError("false success after delayed write failure");
+    } catch (IOException e) {
+      require(e.getCause() == full && e.getMessage().contains("destination space"));
+    }
+    output.reset();
+    AtomicBoolean synced = new AtomicBoolean();
+    JobStorage.export(new ByteArrayInputStream(data), output, token, () -> synced.set(true));
+    require(synced.get() && output.size() == data.length);
+    // Provider pipes cannot use FileDescriptor.sync().
+    output.reset();
+    JobStorage.export(new ByteArrayInputStream(data), output, token, null);
+    require(output.size() == data.length);
+  }
+
   private static void recoverChecks(Path cache) throws IOException {
     Path keep = Files.createDirectory(cache.resolve("job-backup"));
     Path original = Files.createFile(keep.resolve("original"));
@@ -115,6 +139,7 @@ public final class MainActivity {
     System.loadLibrary("quarkfold_android");
     Path root = Paths.get(args[0]);
     streamChecks();
+    exportChecks();
     recoverChecks(Files.createDirectory(root.resolve("cache")));
     nativeChecks(root);
     System.out.println("Storage, recovery, JNI cancellation and retry checks passed");

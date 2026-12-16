@@ -155,7 +155,13 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>) -> io::Result<u8> {
     Ok(kind)
 }
 
-pub(super) fn decode(kind: u8, mut data: &[u8], n: usize, out: &mut Vec<u8>) -> io::Result<()> {
+pub(super) fn decode(
+    kind: u8,
+    mut data: &[u8],
+    n: usize,
+    out: &mut Vec<u8>,
+    ppm: &mut Option<SevenZDecoder>,
+) -> io::Result<()> {
     if !(1..=super::LARGE).contains(&n) {
         return Err(invalid());
     }
@@ -165,7 +171,14 @@ pub(super) fn decode(kind: u8, mut data: &[u8], n: usize, out: &mut Vec<u8>) -> 
     out.resize(n, 0);
     if kind == PPMD {
         let params = Params::new(ORDER, MODEL).map_err(|_| invalid())?;
-        let mut reader = SevenZDecoder::new(params, Some(n as u64)).map_err(|_| invalid())?;
+        // Reset all coding state between frames. Only the allocation survives.
+        let size = Some(n as u64);
+        let reader = if let Some(reader) = ppm {
+            reader.reset(params, size).map_err(|_| invalid())?;
+            reader
+        } else {
+            ppm.insert(SevenZDecoder::new(params, size).map_err(|_| invalid())?)
+        };
         // QFold frames have a known size and no PPMd end marker. Require
         // a finished range coder as well as exact input and output lengths.
         reader.set_finish_stream(true);
@@ -213,6 +226,10 @@ pub(super) fn decode(kind: u8, mut data: &[u8], n: usize, out: &mut Vec<u8>) -> 
 mod tests {
     use super::*;
     use ppmd_rust::Ppmd7Encoder;
+
+    fn decode(kind: u8, data: &[u8], n: usize, out: &mut Vec<u8>) -> io::Result<()> {
+        super::decode(kind, data, n, out, &mut None)
+    }
 
     fn lz(data: &[u8]) -> io::Result<Vec<u8>> {
         let mut opts = LzmaOptions::with_preset(6);
@@ -264,6 +281,26 @@ mod tests {
         decode(PPMD, &reference, raw.len(), &mut out)?;
         assert!(out == raw);
         assert!(decode(PPMD, &reference, raw.len() - 1, &mut out).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn ppm_reset_validates_each_independent_stream() -> io::Result<()> {
+        let mut cache = None;
+        let mut out = Vec::new();
+        for raw in [b"QFold".repeat(256), b"Archive".repeat(5000)] {
+            let data = ppm(&raw)?;
+            let n = raw.len();
+            let mut invalid_end = data.clone();
+            *invalid_end.last_mut().unwrap() ^= 1;
+            let mut trailing = data.clone();
+            trailing.push(0);
+            for bad in [&data[..data.len() - 1], &invalid_end, &trailing] {
+                assert!(super::decode(PPMD, bad, n, &mut out, &mut cache).is_err());
+                super::decode(PPMD, &data, n, &mut out, &mut cache)?;
+                assert_eq!(out, raw);
+            }
+        }
         Ok(())
     }
 

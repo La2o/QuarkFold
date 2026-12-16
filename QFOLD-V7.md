@@ -454,3 +454,32 @@ python -B benchmarks/v7-recovery/run.py --stream --cache-reader cache/v7_researc
 The [combined development build](https://github.com/La2o/QuarkFold/commit/c90e5ea83e001f0f70c57c9744cf377195396aa9) repeated the trial with the final v6 codecs and delta filter. The [234 timed restores](benchmarks/v7-recovery/deferred-repeat.csv) used every ordering of the prior reader, new reader and full v6 once after warmup. All restored bytes matched. Source hashes and retained sizes matched the four-way trial above.
 
 All ten real patches recovered faster again. Median per-pair time fell **17.8%** and median peak working set fell **11.1%** against the prior reader. Eight used less memory. Full v6 still restored nine faster. The 96 MiB permutation took 120.42 ms and 42.74 MiB, down from 128.78 ms and 46.33 MiB. To repeat this series, omit the cache reader argument and its path from the command above.
+
+### Hashing completed output ranges
+
+[Reader](crates/engine/examples/v7_research/stream.rs) · [Tables and raw trials](benchmarks/v7-prefix/RESULTS.md) · [Runner](benchmarks/v7-recovery/run.py)
+
+The new lab reader reduced logical output reads **4.53% on the 96 MiB permutation** and **22.47% on the added 64 MiB grouped moves**. On the grouped moves it also reduced median recovery time by 7.12%. The 36 MiB move still needed the same reread. A single gap that closes only at the very end leaves no later writes to hash directly.
+
+| Repeat | Patch bytes | Prior reread bytes | New reread bytes | Prior ms | New ms | Full v6 ms | Prior MiB | New MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 36 MiB move | 6,344 | 33,552,694 | 33,552,694 | 43.99 | 44.82 | ✅ 24.14 | 31.07 | 31.08 |
+| 96 MiB permutation | 850,079 | 92,247,429 | 88,064,207 | 129.66 | 128.58 | ✅ 49.02 | 42.81 | 42.82 |
+| 64 MiB grouped moves | 816,007 | 65,035,263 | 50,424,436 | 73.88 | 68.62 | ✅ 34.21 | 31.88 | 31.95 |
+
+Each patch still requires its compressed base. Across both series, 486 timed restores and 81 warmups matched all input bytes. The ten real patches already avoided output rereads. Their median per-pair change in time on repeat was a 0.28% increase. Standalone v6 remained faster than the new patch reader on nine real patches and all three synthetic cases. The 96 MiB timing ranges overlap, so the reliable improvement there is fewer bytes reread. Peak working sets are in MiB. The two versions differ by less than 0.1 MiB on each synthetic case. File cache hits can make a logical reread cheaper than a physical disk read.
+
+A wide permutation can exceed the 512 KiB queue. The previous scatter path hashed a contiguous prefix during recovery and reread the entire remaining suffix at the end. The new scatter writer resumes hashing every time a write closes a gap. The revision 3 bytes and the archive selection rule are unchanged.
+
+The parser assigns disjoint output ranges that cover every byte exactly once. After any scheduled write, the smallest destination among the remaining spans is the first unwritten byte. A reverse pass records that boundary for each span, using the output length for the last one. Coalescing adjacent writes retains the last boundary. If a write begins at the next byte needed for SHA-256, the writer hashes its buffer and reads any previously written range up to that boundary. Otherwise the completed prefix cannot advance. Only the writer accesses the staging file while it works. Each byte enters the target hash in order exactly once.
+
+Storage stays bounded. Each of at most 16,384 spans gains one 64-bit boundary. The two existing 1 MiB write buffers double as read buffers. There is no second output or raw base file. The reader still checks the patch CRC, all base data, the output length and both SHA-256 digests before publication. The new regression test covers two separate gaps with consecutive writes, including a gap larger than a single buffer.
+
+Windows x64, Ryzen 7 9800X3D, Rust 1.100.1. Both builds used the same development engine library and release flags. The prior example came from `c1bb92a`. The updated example used Cargo’s captured Rust compiler arguments and identical linked dependencies in a separate output folder. Reproduce by building the example twice with the same engine, changing only the lab reader. The runner creates archives with the prior executable, verifies every restored byte and checks for leftover files. It discards one warmup per method and runs all six method orders once per pair. The first series overlapped other builds. The repeat adds a deterministic 64 MiB control moving the last 2 MiB to the front of each 8 MiB group.
+
+```sh
+python -B benchmarks/v7-recovery/run.py --stream --record-rereads --grouped previous/v7_research.exe target/release/examples/v7_research.exe path/to/crate-cache artifacts/release-a25b05b artifacts/release-dcb5ca4 > local-prefix.csv
+python -B benchmarks/v7-prefix/report.py
+```
+
+Omit `--grouped` to rerun the first input list. The report script reads the committed CSV files and verifies their common source hashes and archive lengths against the previous combined build before regenerating the tables.
