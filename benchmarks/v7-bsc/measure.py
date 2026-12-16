@@ -85,7 +85,10 @@ def frames(path, size, sha, revision, trusted=()):
                     raise ValueError(f"Short BSC header in {path}")
                 codec = ("Wrap" if tag == 18 else "") + f"BSC{(data[8] >> 5) & 7}"
                 fingerprints.append(hashlib.sha256(data).hexdigest())
-            elif revision == 6 and tag in (19, 20):
+            elif revision >= 7 and tag == 21:
+                codec = "Mixed"
+                fingerprints.append(hashlib.sha256(data).hexdigest())
+            elif revision >= 6 and tag in (19, 20):
                 codec = "Pairs" if tag == 19 else "Lanes"
             elif revision >= 5 and tag == 16:
                 codec = "Predictor"
@@ -113,11 +116,12 @@ def prepare(a, old, new):
 def restore(a, src, method, path, trust):
     with tempfile.TemporaryDirectory(dir=a.work) as directory:
         dest = Path(directory) / "output"
-        if method == "v6-fast":
-            cmd = [a.cli, "extract", path, dest, "--threads", "1"]
+        threads = 8 if method.endswith("-parallel") else 1
+        if method in ("v6-fast", "v6-fast-parallel"):
+            cmd = [a.cli, "extract", path, dest, "--threads", str(threads)]
             result = dest / src.name
-        elif method == "7z":
-            cmd = [a.seven, "x", "-mmt=1", path, f"-o{dest}"]
+        elif method in ("7z", "7z-parallel"):
+            cmd = [a.seven, "x", f"-mmt={threads}", path, f"-o{dest}"]
             result = dest / src.name
         else:
             lab = a.previous_lab if method.startswith("previous") else a.lab
@@ -151,6 +155,8 @@ def run(a, writer=None, out=None):
                   "compact": frames(new, size, sha, a.revision, trust)}
         serial = METHODS
         parallel = PARALLEL.copy()
+        if a.parallel_controls:
+            parallel.update({"v6-fast-parallel": "v6-fast", "7z-parallel": "7z"})
         fingerprints = {"compact": ",".join(trust)}
         baseline = "v7-small"
         if a.previous_lab:
@@ -160,7 +166,7 @@ def run(a, writer=None, out=None):
             hashes[baseline] = digest(previous)
             if hashes[baseline] != expected or hashes[baseline] != a.reference[group, name]:
                 raise ValueError(f"Previous archive differs from the published measurements for {name}")
-            blocks[baseline] = frames(previous, size, sha, 5, keys)
+            blocks[baseline] = frames(previous, size, sha, a.previous_revision, keys)
             fingerprints[baseline] = ",".join(keys)
             serial = METHODS + ("previous",)
             parallel["previous-parallel"] = baseline
@@ -191,7 +197,10 @@ def run(a, writer=None, out=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--revision", type=int, choices=(5, 6), default=5)
+    parser.add_argument("--parallel-controls", action="store_true",
+                        help="Include v6 Fast and 7-Zip with eight threads requested on full files")
+    parser.add_argument("--revision", type=int, choices=(5, 6, 7), default=5)
+    parser.add_argument("--previous-revision", type=int, choices=(5, 6), default=5)
     parser.add_argument("--previous-csv", type=Path, default=BASE.parent / "v7-bsc" / "creation.csv")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare-only", action="store_true")

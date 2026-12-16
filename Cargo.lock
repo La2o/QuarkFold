@@ -3326,6 +3326,7 @@ dependencies = [
  "age",
  "anyhow",
  "brotli",
+ "brotli-decompressor",
  "bzip2",
  "crc32fast",
  "fastcdc",

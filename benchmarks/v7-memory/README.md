@@ -17,6 +17,8 @@ On the 23 one-frame inputs, serial Compact went from 687.67 to 628.25 ms and sav
 
 Most of the time savings came from SAO. Serial extraction dropped from 99.96 to 18.45 ms, close to Fast at 16.55 ms. Webster drove the parallel memory reduction and went from 146.64 to 137.19 ms in parallel, but serial extraction rose from 393.36 to 400.15 ms. Mozilla's parallel peak rose from 50.38 to 52.21 MiB with little change in time. The highest serial peak across the full suite barely changed.
 
+See the [revision 7 follow-up](../v7-mixed/README.md) for the Calgary and Mozilla retest and additional parallel controls.
+
 ## Where the changes helped
 
 - The [field encoder](../../crates/engine/src/qf/v7_lanes.rs) detected 28-byte records in SAO. It tried whole words and separated bytes for each four-byte field. Two frames replaced LZMA with independent Zstandard streams, reducing the full archive by 113,127 bytes.

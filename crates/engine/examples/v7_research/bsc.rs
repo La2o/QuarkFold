@@ -1,6 +1,7 @@
 //! Benchmark-only native codec. Accept only locally generated, independently
 //! fingerprinted payloads. The external entropy decoder assumes trusted input.
 use super::*;
+use std::borrow::Cow;
 use std::sync::{Condvar, Mutex, OnceLock};
 
 const HEADER: usize = 28;
@@ -85,7 +86,7 @@ pub(super) fn choose(raw: &[u8], limit: usize) -> Result<Option<(u8, Vec<u8>)>> 
     Ok(encode(raw, limit, &[1, 2])?.map(|data| (BSC, data)))
 }
 
-fn encode(raw: &[u8], limit: usize, coders: &[i32]) -> Result<Option<Vec<u8>>> {
+pub(super) fn encode(raw: &[u8], limit: usize, coders: &[i32]) -> Result<Option<Vec<u8>>> {
     if !(4096..=FRAME).contains(&raw.len()) || limit <= HEADER {
         return Ok(None);
     }
@@ -155,7 +156,8 @@ impl Drop for BwtSlot {
 
 // Mirrors the pinned libbsc block checks. Call only after the independent
 // encoder fingerprint, mode, header checksum, lengths and index table pass.
-fn decode_block(data: &[u8], raw: i32, mode: u32) -> Result<Vec<u8>> {
+fn decode_block(buffer: Cow<'_, [u8]>, packed: usize, raw: i32, mode: u32) -> Result<Vec<u8>> {
+    let data = &buffer[..packed];
     let payload = &data[HEADER..];
     let plain_adler = u32::from_le_bytes(data[16..20].try_into()?);
     let packed_adler = u32::from_le_bytes(data[20..24].try_into()?);
@@ -185,6 +187,9 @@ fn decode_block(data: &[u8], raw: i32, mode: u32) -> Result<Vec<u8>> {
         (1..=raw).contains(&size) && (1..=size).contains(&primary),
         "Invalid entropy output"
     );
+    // The entropy pass consumed the compressed bytes. Release an owned
+    // frame before waiting for the much larger inverse-sort workspace.
+    drop(buffer);
     {
         let _slot = BwtSlot::acquire();
         // SAFETY: Entropy output fits out, and count cannot exceed 255.
@@ -228,7 +233,15 @@ fn decode_block(data: &[u8], raw: i32, mode: u32) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-pub(super) fn decode(kind: u8, data: &[u8], n: usize, crc: u32, trusted: &str) -> Result<Vec<u8>> {
+pub(super) fn decode<'a>(
+    kind: u8,
+    buffer: impl Into<Cow<'a, [u8]>>,
+    n: usize,
+    crc: u32,
+    trusted: &str,
+) -> Result<Vec<u8>> {
+    let buffer = buffer.into();
+    let data = buffer.as_ref();
     ensure!(
         (4096..=FRAME).contains(&n) && (HEADER + 2..=n).contains(&data.len()),
         "Invalid block length"
@@ -272,7 +285,7 @@ pub(super) fn decode(kind: u8, data: &[u8], n: usize, crc: u32, trusted: &str) -
             && (width.is_some() || raw as usize == n),
         "Block header mismatch"
     );
-    let mut out = decode_block(data, raw, mode)?;
+    let mut out = decode_block(buffer, packed as usize, raw, mode)?;
     if let Some(width) = width {
         out = wrap::decode(&out, width, n).context("Invalid line wrapping")?;
     }
@@ -286,6 +299,19 @@ pub(super) fn decode(kind: u8, data: &[u8], n: usize, crc: u32, trusted: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inverse_sort_handles_blocks_without_auxiliary_indexes() -> Result<()> {
+        let raw = b"short block with repeated text".repeat(700);
+        let data = encode(&raw, raw.len(), &[3])?.unwrap();
+        assert_eq!(data.last(), Some(&0));
+        let trusted = fingerprint(&data);
+        assert_eq!(
+            decode(BSC, &data, raw.len(), crc32fast::hash(&raw), &trusted)?,
+            raw
+        );
+        Ok(())
+    }
 
     #[test]
     fn requires_encoder_provenance_and_exact_lengths() -> Result<()> {

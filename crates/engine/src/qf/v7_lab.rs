@@ -187,6 +187,70 @@ pub fn decode(tag: u8, data: Vec<u8>, len: usize, crc: u32) -> io::Result<Vec<u8
     Decoder::default().decode(tag, data, len, crc)
 }
 
+// A lab frame normally fits a single Brotli window. Ask for decoder-owned
+// output first. Only transfer ownership once the decoder confirms the end
+// of the stream. Smaller windows can wrap and need a separate destination.
+fn decode_brotli(data: &[u8], len: usize) -> io::Result<Vec<u8>> {
+    use brotli::{BrotliDecompressStream, BrotliResult, BrotliState, HeapAlloc};
+    use brotli_decompressor::BrotliDecoderTakeOutput;
+    let mut reader = BrotliState::new_strict(
+        HeapAlloc::default(),
+        HeapAlloc::default(),
+        HeapAlloc::default(),
+    );
+    let (mut left, mut consumed, mut total) = (data.len(), 0, 0);
+    let result = BrotliDecompressStream(
+        &mut left,
+        &mut consumed,
+        data,
+        &mut 0,
+        &mut 0,
+        &mut [],
+        &mut total,
+        &mut reader,
+    );
+    if !matches!(result, BrotliResult::NeedsMoreOutput) {
+        return Err(invalid());
+    }
+    let first = BrotliDecoderTakeOutput(&mut reader, &mut (len + 1));
+    if first.is_empty() || first.len() > len {
+        return Err(invalid());
+    }
+    let first_ptr = first.as_ptr();
+    let produced = first.len();
+    let mut space = len - produced;
+    let mut output = if space == 0 {
+        Vec::new()
+    } else {
+        let mut out = vec![0; len];
+        out[..produced].copy_from_slice(first);
+        out
+    };
+    let mut offset = if output.is_empty() { 0 } else { produced };
+    let result = BrotliDecompressStream(
+        &mut left,
+        &mut consumed,
+        data,
+        &mut space,
+        &mut offset,
+        &mut output,
+        &mut total,
+        &mut reader,
+    );
+    if !matches!(result, BrotliResult::ResultSuccess) || consumed != data.len() || space != 0 {
+        return Err(invalid());
+    }
+    if output.is_empty() {
+        let ring: Box<[u8]> = std::mem::take(&mut reader.ringbuffer).into();
+        if ring.as_ptr() != first_ptr || ring.len() < len {
+            return Err(invalid());
+        }
+        output = ring.into_vec();
+        output.truncate(len);
+    }
+    Ok(output)
+}
+
 fn decode_other(tag: u8, data: Vec<u8>, len: usize, crc: u32) -> io::Result<Vec<u8>> {
     let raw = match tag {
         RAW if data.len() == len => data,
@@ -194,30 +258,7 @@ fn decode_other(tag: u8, data: Vec<u8>, len: usize, crc: u32) -> io::Result<Vec<
         LANES => lanes::decode(&data, len)?,
         PREDICT => predict::decode(&data, len)?,
         BROTLI | BRANCH_BROTLI => {
-            let mut reader = brotli::BrotliState::new_strict(
-                brotli::HeapAlloc::default(),
-                brotli::HeapAlloc::default(),
-                brotli::HeapAlloc::default(),
-            );
-            let mut bytes = vec![0; len];
-            let (mut left, mut consumed, mut space, mut produced, mut total) =
-                (data.len(), 0, len, 0, 0);
-            let result = brotli::BrotliDecompressStream(
-                &mut left,
-                &mut consumed,
-                &data,
-                &mut space,
-                &mut produced,
-                &mut bytes,
-                &mut total,
-                &mut reader,
-            );
-            if !matches!(result, brotli::BrotliResult::ResultSuccess)
-                || consumed != data.len()
-                || produced != len
-            {
-                return Err(invalid());
-            }
+            let mut bytes = decode_brotli(&data, len)?;
             if tag == BRANCH_BROTLI {
                 branch::transform(&mut bytes, true);
             }
@@ -254,6 +295,26 @@ mod tests {
             extra.push(0);
             assert!(decode(tag, extra, n, crc).is_err());
             assert!(decode(tag, payload[..payload.len() - 1].to_vec(), n, crc).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn brotli_handles_full_frames_and_wrapping_windows() -> io::Result<()> {
+        let raw = b"abcd0123".repeat(FRAME / 8);
+        for lgwin in [16, 22] {
+            let params = brotli::enc::BrotliEncoderParams {
+                quality: 4,
+                lgwin,
+                size_hint: raw.len(),
+                ..Default::default()
+            };
+            let mut data = Vec::new();
+            brotli::BrotliCompress(&mut raw.as_slice(), &mut data, &params)?;
+            assert_eq!(decode_brotli(&data, FRAME)?, raw);
+            assert!(decode_brotli(&data, FRAME - 1).is_err());
+            data.push(0);
+            assert!(decode_brotli(&data, FRAME).is_err());
         }
         Ok(())
     }
