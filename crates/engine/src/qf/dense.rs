@@ -11,7 +11,7 @@ pub(super) const PPMD: u8 = 10;
 const ADDRESS: u8 = 11;
 const DELTA: u8 = 12;
 pub(super) const SHUFFLED: u8 = 13;
-const ORDER: u32 = 8;
+pub(super) const ORDER: u32 = 8;
 pub(super) const MODEL: u32 = 16 << 20;
 
 fn dictionary(n: usize) -> u32 {

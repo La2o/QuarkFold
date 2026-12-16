@@ -6,9 +6,13 @@ This [Rust example](crates/engine/examples/v7_research.rs) reads one regular fil
 
 Before allocating record buffers or starting workers, the reader checks that the file length is possible for its declared output. For Compact, a file with `N` output bytes has `F = ceil(N / 4194304)` frames and must occupy between `57 + 14F` and `57 + 13F + N` bytes. Each frame carries 13 header bytes and at least one payload byte. The 57 bytes cover the file header and trailer. These checks supplement frame lengths, checksums and the final end-of-file check. Native entropy decoding still requires fingerprints from a trusted local encoder.
 
+## Reading PPMd frames
+
+The serial v7 Small reader streams tag 10 to a private file in chunks of up to 128 KiB. It can reuse a 16 MiB allocation across adjacent frames. Each frame starts a fresh order-8 model. Exact input consumption, declared output length, final coder state, frame CRC and archive integrity checks still apply before publishing output. The wire format and encoder are unchanged. Tag 19 retains its separate byte-pair expansion step. See the [paired extraction results](benchmarks/v7-ppmd/README.md).
+
 ## Compact and parallel extraction
 
-The [latest reader measurements](benchmarks/readers-010/README.md) use the same revision 8 bytes. Rust now expands LZP matches with checked input and output lengths and can process independent partitions concurrently. The native entropy stage still requires trusted local encoder fingerprints. The prediction filter processes eight samples at a time and reuses its low-byte plane.
+The [earlier reader measurements](benchmarks/readers-010/README.md) use the same revision 8 bytes. Rust now expands LZP matches with checked input and output lengths and can process independent partitions concurrently. The native entropy stage still requires trusted local encoder fingerprints. The prediction filter processes eight samples at a time and reuses its low-byte plane.
 
 The [latest extraction comparison](benchmarks/decode-010/README.md) and [earlier memory study](benchmarks/v7-parallel/README.md) use readers of Compact revision 8. The [earlier measurements](benchmarks/v7-entropy/README.md) compare revisions 7 and 8. **These are research files with the .q7lab extension.** Production QFold v6 uses a separate format. This lab writes Compact revision 8 and continues to read earlier revisions with the corresponding codec support. Older lab readers reject revision 8 before writing output.
 

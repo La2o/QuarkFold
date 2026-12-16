@@ -338,6 +338,8 @@ fn records(
         } else if kind == 9 {
             // Output remains private until the frame and file checks pass.
             serial.stream_lzma(&data, n, crc, &mut write)?;
+        } else if kind == 10 {
+            serial.stream_ppmd(&data, n, crc, &mut write)?;
         } else {
             write(&decode(&mut serial, kind, data, n, crc)?)?;
         }
@@ -446,6 +448,47 @@ mod tests {
         assert!(run("unpack", &src, &dst, None).is_err());
         assert!(!dst.exists());
         assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn adjacent_ppmd_streams_reject_a_late_crc_without_publishing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("mixed.q7lab");
+        let dst = dir.path().join("output");
+        let raw = [vec![3; FRAME], vec![71; FRAME], vec![33; (256 << 10) + 23]];
+        let size = raw.iter().map(|frame| frame.len() as u64).sum();
+        let mut writer = Candidate::new(dir.path(), size, None, &[], MAGIC)?;
+        emit(&mut writer, &raw[0], 2, &zstd::bulk::compress(&raw[0], 1)?)?;
+        let mut last_crc = 0;
+        for frame in &raw[1..] {
+            // Reference encoder, fresh order-8 model for each frame.
+            let mut enc = ppmd_rust::Ppmd7Encoder::new(Vec::new(), 8, 16 << 20)
+                .map_err(std::io::Error::other)?;
+            enc.write_all(frame)?;
+            last_crc = writer.out.stream_position()? as usize + 9;
+            emit(&mut writer, frame, 10, &enc.finish(false)?)?;
+        }
+        let expected = raw.concat();
+        writer
+            .finish(&Sha256::digest(&expected).into())?
+            .persist(&src)?;
+        for mode in ["unpack", "unpack-parallel"] {
+            run(mode, &src, &dst, None)?;
+            assert_eq!(fs::read(&dst)?, expected);
+            fs::remove_file(&dst)?;
+        }
+        let mut wire = fs::read(&src)?;
+        wire[last_crc] ^= 1;
+        let end = wire.len() - 4;
+        let crc = crc32fast::hash(&wire[..end]);
+        wire[end..].copy_from_slice(&crc.to_le_bytes());
+        fs::write(&src, wire)?;
+        for mode in ["unpack", "unpack-parallel"] {
+            assert!(run(mode, &src, &dst, None).is_err());
+            assert!(!dst.exists());
+            assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        }
         Ok(())
     }
 
