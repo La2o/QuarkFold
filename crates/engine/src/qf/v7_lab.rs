@@ -3,6 +3,18 @@
 use super::{LARGE, RAW, ZSTD, branch, decoder, dense, invalid};
 use std::io;
 
+#[path = "v7_predict.rs"]
+mod predict;
+
+pub const PREDICT: u8 = 16;
+
+pub fn predict_frame(raw: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
+    if raw.len() > FRAME {
+        return Err(invalid());
+    }
+    predict::encode(raw, limit)
+}
+
 const BROTLI: u8 = 14;
 const BRANCH_BROTLI: u8 = 15;
 pub const FRAME: usize = LARGE;
@@ -71,6 +83,7 @@ pub fn decode(tag: u8, data: Vec<u8>, len: usize, crc: u32) -> io::Result<Vec<u8
     }
     let raw = match tag {
         RAW if data.len() == len => data,
+        PREDICT => predict::decode(&data, len)?,
         BROTLI | BRANCH_BROTLI => {
             let mut reader = brotli::BrotliState::new_strict(
                 brotli::HeapAlloc::default(),

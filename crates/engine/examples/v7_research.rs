@@ -376,9 +376,9 @@ fn unpack_with(file: File, out: &mut File, mut base: Option<Base<impl Read + See
     };
     let magic = input.field::<8>()?;
     #[cfg(feature = "v7-lab")]
-    if &magic == dense::MAGIC {
+    if dense::recognizes(&magic) {
         ensure!(base.is_none(), "Standalone archive cannot use a base");
-        return dense::unpack(input, out);
+        return dense::restore(input, out, false, &magic);
     }
     ensure!(
         &magic == MAGIC || &magic == INITIAL || &magic == INCREMENTAL,
@@ -477,13 +477,13 @@ fn run(op: &str, src: &Path, dst: &Path, base: Option<&Path>) -> Result<Stats> {
     let base = base.map(File::open).transpose()?;
     let (file, stats) = match op {
         #[cfg(feature = "v7-lab")]
-        "small" => {
+        "small" | "compact" | "refine" => {
             ensure!(base.is_none(), "Standalone archive cannot use a base");
             ensure!(
                 dst.extension().is_some_and(|s| s == "q7lab"),
                 "Use .q7lab for research files"
             );
-            (dense::pack(src, dir)?, Stats::default())
+            (dense::pack(src, dir, op)?, Stats::default())
         }
         "pack" | "train" | "control" | "baseline" => {
             ensure!(
@@ -491,6 +491,22 @@ fn run(op: &str, src: &Path, dst: &Path, base: Option<&Path>) -> Result<Stats> {
                 "Use .q7lab for research files"
             );
             pack(src, dir, base, op)?
+        }
+        #[cfg(feature = "v7-lab")]
+        "unpack-parallel" => {
+            ensure!(base.is_none(), "Standalone archive cannot use a base");
+            let mut input = Reader {
+                stream: BufReader::new(File::open(src)?),
+                checksum: crc32fast::Hasher::new(),
+            };
+            let magic = input.field()?;
+            ensure!(
+                dense::recognizes(&magic),
+                "Expected standalone Small or Compact"
+            );
+            let mut out = NamedTempFile::new_in(dir)?;
+            dense::restore(input, out.as_file_mut(), true, &magic)?;
+            (out, Stats::default())
         }
         "unpack" => {
             let mut out = NamedTempFile::new_in(dir)?;
@@ -507,7 +523,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().collect();
     ensure!(
         (4..=5).contains(&args.len()),
-        "Usage: v7_research <pack|train|control|baseline|small (v7-lab)|unpack> INPUT OUTPUT [RAW_BASE]\n       v7_research retain INPUT OUTPUT_STEM [BASE.qfold]\n       v7_research recover INPUT OUTPUT [BASE.qfold]"
+        "Usage: v7_research <pack|train|control|baseline|unpack|small|compact|refine|unpack-parallel (v7-lab)> INPUT OUTPUT [RAW_BASE]\n       v7_research retain INPUT OUTPUT_STEM [BASE.qfold]\n       v7_research recover INPUT OUTPUT [BASE.qfold]"
     );
     let op = args[1].to_str().context("Bad operation")?;
     let src = Path::new(&args[2]);
@@ -519,7 +535,7 @@ fn main() -> Result<()> {
         _ => (),
     }
     let stats = run(op, src, dst, base)?;
-    if op != "unpack" {
+    if !matches!(op, "unpack" | "unpack-parallel") {
         println!(
             "history_bytes={} longest_distance={} base_bytes={} delta_bytes={} dictionary_bytes={} index_entries={}",
             stats.history_bytes,

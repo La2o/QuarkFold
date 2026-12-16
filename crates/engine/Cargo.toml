@@ -41,3 +41,6 @@ rustix = { version = "1", features = ["fs"] }
 [dev-dependencies]
 # Independent reference encoder for v6 compatibility checks.
 ppmd-rust = "1.6"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(qfold_bsc)'] }

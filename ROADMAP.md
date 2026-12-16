@@ -11,7 +11,10 @@
 - [x] [Compare v7 standalone Small](benchmarks/v7-small/README.md) on all 23 inputs, including the extra-space v6 control. All 1,495 restores passed. Seven payloads shrank. Twelve still used PPMd.
 - [x] [Overlap output writes and hashing](benchmarks/v7-ordered-next/RESULTS.md). Recovery improved on nine of ten patches and all three synthetic moves. All 588 restores passed.
 - [x] Test a signed preview upgrade on the Android 15 x86-64 emulator. Updating 0.8.0-preview1 to 0.9.0-preview1 preserved the signing identity and launched successfully.
-- [ ] Find a faster lossless alternative for the remaining PPMd frames without increasing their payload sizes. Measure creation time before considering promotion.
+- [x] [Compare v7 Compact with v7 Small, v7 pack, v6 Fast and 7-Zip](benchmarks/v7-bsc/README.md). The lab replaced 11 of 12 PPMd frames in the one-frame suite and 20 of 22 in the full suite. No payload grew. All 35 direct encodes matched the refined archives and all 1,362 restores passed. Serial extraction improved from 1,504 to 555 ms and 4,102 to 1,422 ms respectively. V6 Fast still won every serial timing.
+- [x] Test parallel decoding of independent Small and Compact frames. Compact took 640 ms on complete Silesia with four workers, at 90.61 MiB highest median peak versus 27.04 MiB serial.
+- [ ] Profile Webster block sorting and Mozilla LZMA decoding, reduce worker memory, and check the three remaining PPMd cases. Rerun on held-out data and a second machine. Measure isolated creation cost before selecting a writer.
+- [ ] Keep native decoding restricted to trusted local trials. Require bounded decoding of arbitrary input, independent malformed-input tests and portable builds before considering it for production.
 - [ ] Add indexed directories and selective extraction to the standalone v7 lab. Keep lab records outside stable archives until the complete feature set and compatibility tests pass.
 
 ## 0.8.0 release

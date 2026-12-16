@@ -4,6 +4,22 @@
 
 This [Rust example](crates/engine/examples/v7_research.rs) reads one regular file and restores its bytes. Its test extension is `.q7lab`. The desktop app and production CLI do not use this format. Keep originals. The example has no encryption, file names, timestamps, directory tree, recovery records or selective extraction. Use stable, non-sensitive input copies and a separate empty output path. The format can change.
 
+## Compact and parallel extraction
+
+[Benchmark results and build instructions](benchmarks/v7-bsc/README.md) cover 23 one-frame cases and all 12 complete Silesia files. Revision 5 keeps revision 4's header length, 4 MiB boundaries, per-frame checks and final digest. Each candidate must fit the **actual revision 4 payload for that frame**, including its transform parameters. The original bytes remain available if none fits. The size bound applies to archive bytes. Native test builds also need separate local verification data.
+
+With the regular `v7-lab` build, `compact` runs the complete Small encoder before trying a reversible spatial predictor on dense records. Tag 16 represents little-endian 16-bit samples. A sample of candidate strides identifies a likely row width. The encoder predicts each value from nearby samples, separates the signed residuals into byte planes and compresses them using Zstandard. The decoder reads the chosen stride and predictor from a three-byte prefix. An unpaired final byte passes through unchanged.
+
+```sh
+cargo build --release --locked -p quarkfold-engine --example v7_research --features v7-lab
+target/release/examples/v7_research compact input.bin compact.q7lab
+target/release/examples/v7_research unpack-parallel compact.q7lab output.bin
+```
+
+For development, `refine small.q7lab compact.q7lab` runs the same candidate selection on an existing revision 4 archive. It verifies every original frame and the final digest before publishing the new file. The optional native benchmark adds tag 17 for libbsc blocks and tag 18 for a block followed by a predicted wrap width. Where CRLF text has a dominant column width, the encoder predicts a line break from the next word, records prediction exceptions and preserves hard breaks. The decoder reconstructs the original bytes before checking CRC32. The native build requires independent local encoder fingerprints for both tags. Keep those builds isolated from incoming files.
+
+`unpack` remains serial. For either revision, `unpack-parallel` uses up to four frame decoders plus the calling thread for ordered writes and SHA-256. At most one extra frame waits beyond the worker count. Single-frame files stay on the serial path. Parallel extraction can increase peak memory considerably.
+
 ## Standalone Small at a fixed payload limit
 
 The optional revision 4 writer spends more creation time to find fast encodings that fit the equivalent v6 Small frame. The [single-file measurements](benchmarks/v7-small/README.md) include all 23 cases. Seven changed codec. Twelve still needed PPMd. V7 Small beat 7-Zip on restore time for 11 of 23, compared with 22 for the v6 option that permits extra space.
