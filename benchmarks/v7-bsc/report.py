@@ -14,7 +14,7 @@ def cell(x, best, precision):
     return ("✅ " if x == best else "") + f"{x:,.{precision}f}"
 
 
-def report(group, inputs, out):
+def report(group, inputs, out, include_memory=False):
     paired = any(r["method"] == "previous" for rows in inputs.values() for r in rows)
     serial = ["v6-fast", "v7-pack", "v7-small", *(["previous"] if paired else []), "compact", "7z"]
     parallel = ["small-parallel", *(["previous-parallel"] if paired else []), "compact-parallel"]
@@ -57,13 +57,13 @@ def report(group, inputs, out):
             count = "—" if m == "7z" or m.endswith("parallel") else f"{wins}/{len(inputs)}"
             out.append(" | ".join(["| " + NAMES[m], *cells, count + " |"]))
         out.append("")
-    for i, title in enumerate(("Archive bytes", "Median restore time in milliseconds")):
+    for i, title in enumerate(("Archive bytes", "Median restore time in milliseconds", "Median peak working set in MiB")[:3 if include_memory else 2]):
         selection = methods if i else methods[:split]
         out.extend(["### " + title, "", "| Input | " + " | ".join(NAMES[m] for m in selection) + " |",
                     "| --- |" + " ---: |" * len(selection)])
         for name in inputs:
             values = [results[name, m][i] for m in selection]
-            cells = [cell(x, min(values[:split] if j < split else values[split:]), 2 * i)
+            cells = [cell(x, min(values[:split] if j < split else values[split:]), 2 if i else 0)
                      for j, x in enumerate(values)]
             out.append("| " + " | ".join([name, *cells]) + " |")
         out.append("")
@@ -73,6 +73,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--csv", type=Path, default=HERE / "read.csv")
     parser.add_argument("--output", type=Path, default=HERE / "RESULTS.md")
+    parser.add_argument("--memory", action="store_true", help="Include median peak working set per input")
     args = parser.parse_args()
     data = defaultdict(lambda: defaultdict(list))
     with args.csv.open(newline="", encoding="utf8") as f:
@@ -84,5 +85,5 @@ if __name__ == "__main__":
              "✅ marks the highest throughput and the lowest size, time and memory values, including exact ties. Serial and parallel results are ranked separately. "
              "Parallel reads use the same archives as their serial counterparts. Timings include startup and output writes. Restore MiB/s divides total original MiB by summed median seconds.", ""]
     for key in ("single", "full"):
-        report(key, data[key], lines)
+        report(key, data[key], lines, args.memory)
     args.output.write_text("\n".join(lines), encoding="utf8", newline="\n")

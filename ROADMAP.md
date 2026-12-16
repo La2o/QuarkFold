@@ -15,7 +15,8 @@
 - [x] Test parallel decoding of independent Small and Compact frames. Compact took 640 ms on complete Silesia with four workers, at 90.61 MiB highest median peak versus 27.04 MiB serial.
 - [x] [Profile and optimize Webster and Mozilla](benchmarks/v7-restore/README.md). Webster fell from 492 to 404 ms serially. Mozilla fell from 114 to 88 ms in parallel with 5.94 MiB more peak memory. Its serial timing was nearly unchanged. All 2,046 benchmark restores and 70 cross-revision restores matched. None of the 80 frame payloads grew.
 - [x] Show Create MiB/s and Test MiB/s next to elapsed times, export both rates and keep Saved MiB/s separate. Check the minimum window at 100% and 150% scaling.
-- [ ] Reduce parallel worker memory, investigate the three remaining PPMd cases and repeat the comparisons on held-out data and a second machine. Measure isolated creation cost before selecting a writer.
+- [x] [Reduce Compact extraction memory and retest the three remaining PPMd frames](benchmarks/v7-memory/README.md). Full Silesia parallel peak fell from 90.56 to 67.78 MiB and time fell from 727 to 662 ms. All 2,130 benchmark restores matched, including Calgary and Canterbury. No frame grew. The new reader restored 35 previous archives and the old reader cleanly rejected all 35 new ones.
+- [ ] Close the gap to Fast (308 ms on full Silesia). Target Calgary's remaining PPMd slowdown and serial memory first. Check Webster serial time and Mozilla parallel memory. Repeat on independent data and a second machine, then measure isolated creation cost before selecting a writer.
 - [ ] Keep native decoding restricted to trusted local trials. Require bounded decoding of arbitrary input, independent malformed-input tests and portable builds before considering it for production.
 - [ ] Add indexed directories and selective extraction to the standalone v7 lab. Keep lab records outside stable archives until the complete feature set and compatibility tests pass.
 

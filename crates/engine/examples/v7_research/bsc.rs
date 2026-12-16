@@ -1,7 +1,7 @@
 //! Benchmark-only native codec. Accept only locally generated, independently
 //! fingerprinted payloads. The external entropy decoder assumes trusted input.
 use super::*;
-use std::sync::OnceLock;
+use std::sync::{Condvar, Mutex, OnceLock};
 
 const HEADER: usize = 28;
 const FEATURES: i32 = 1; // Fast mode, no internal parallelism.
@@ -29,6 +29,26 @@ unsafe extern "C" {
         raw: *mut i32,
         features: i32,
     ) -> i32;
+    fn bsc_adler32(src: *const u8, n: i32, features: i32) -> u32;
+    fn bsc_coder_decompress(src: *const u8, dst: *mut u8, coder: i32, features: i32) -> i32;
+    fn bsc_bwt_decode(
+        buf: *mut u8,
+        n: i32,
+        index: i32,
+        count: u8,
+        indexes: *mut i32,
+        features: i32,
+    ) -> i32;
+    fn bsc_lzp_decompress(
+        src: *const u8,
+        dst: *mut u8,
+        n: i32,
+        hash: i32,
+        min: i32,
+        checksum: *mut u32,
+        features: i32,
+    ) -> i32;
+    #[cfg(test)]
     fn bsc_decompress(src: *const u8, n: i32, dst: *mut u8, raw: i32, features: i32) -> i32;
 }
 
@@ -109,6 +129,105 @@ fn encode(raw: &[u8], limit: usize, coders: &[i32]) -> Result<Option<Vec<u8>>> {
     Ok(best)
 }
 
+// The inverse BWT needs four bytes of scratch per output byte. Limit that
+// stage to two slots while allowing other workers to run the entropy decoder.
+static BWT_AVAILABLE: Mutex<u8> = Mutex::new(2);
+static BWT_READY: Condvar = Condvar::new();
+
+struct BwtSlot;
+
+impl BwtSlot {
+    fn acquire() -> Self {
+        let mut slots = BWT_READY
+            .wait_while(BWT_AVAILABLE.lock().unwrap(), |n| *n == 0)
+            .unwrap();
+        *slots -= 1;
+        Self
+    }
+}
+
+impl Drop for BwtSlot {
+    fn drop(&mut self) {
+        *BWT_AVAILABLE.lock().unwrap() += 1;
+        BWT_READY.notify_one();
+    }
+}
+
+// Mirrors the pinned libbsc block checks. Call only after the independent
+// encoder fingerprint, mode, header checksum, lengths and index table pass.
+fn decode_block(data: &[u8], raw: i32, mode: u32) -> Result<Vec<u8>> {
+    let payload = &data[HEADER..];
+    let plain_adler = u32::from_le_bytes(data[16..20].try_into()?);
+    let packed_adler = u32::from_le_bytes(data[20..24].try_into()?);
+    // SAFETY: The payload is at most FRAME bytes.
+    let check = unsafe { bsc_adler32(payload.as_ptr(), payload.len() as i32, FEATURES) };
+    ensure!(check == packed_adler, "Packed block checksum mismatch");
+    let count = data[data.len() - 1];
+    let table_end = data.len() - 1;
+    let table = &data[table_end - 4 * usize::from(count)..table_end];
+    let mut indexes = [0i32; 256];
+    for (index, bytes) in indexes.iter_mut().zip(table.as_chunks::<4>().0) {
+        *index = i32::from_le_bytes(*bytes);
+    }
+    let primary = i32::from_le_bytes(data[12..16].try_into()?);
+    let mut out = vec![0; raw as usize];
+    // SAFETY: The locally fingerprinted block is encoder output. This native
+    // API requires valid entropy data and a disjoint raw-sized output buffer.
+    let size = unsafe {
+        bsc_coder_decompress(
+            payload.as_ptr(),
+            out.as_mut_ptr(),
+            ((mode >> 5) & 7) as i32,
+            FEATURES,
+        )
+    };
+    ensure!(
+        (1..=raw).contains(&size) && (1..=size).contains(&primary),
+        "Invalid entropy output"
+    );
+    {
+        let _slot = BwtSlot::acquire();
+        // SAFETY: Entropy output fits out, and count cannot exceed 255.
+        let status = unsafe {
+            bsc_bwt_decode(
+                out.as_mut_ptr(),
+                size,
+                primary,
+                count,
+                indexes.as_mut_ptr(),
+                FEATURES,
+            )
+        };
+        ensure!(status == 0, "Inverse BWT failed");
+    }
+    let check = if mode >> 8 == 0 {
+        ensure!(size == raw, "Raw length mismatch");
+        // SAFETY: out holds raw bytes.
+        unsafe { bsc_adler32(out.as_ptr(), raw, FEATURES) }
+    } else {
+        let mut restored = vec![0; raw as usize];
+        let mut adler = 0;
+        // SAFETY: The prior mode check allows only these LZP settings. The
+        // trusted block expands to the header length in a disjoint buffer.
+        let written = unsafe {
+            bsc_lzp_decompress(
+                out.as_ptr(),
+                restored.as_mut_ptr(),
+                size,
+                15,
+                72,
+                &mut adler,
+                FEATURES,
+            )
+        };
+        ensure!(written == raw, "LZP length mismatch");
+        out = restored;
+        adler
+    };
+    ensure!(check == plain_adler, "Raw block checksum mismatch");
+    Ok(out)
+}
+
 pub(super) fn decode(kind: u8, data: &[u8], n: usize, crc: u32, trusted: &str) -> Result<Vec<u8>> {
     ensure!(
         (4096..=FRAME).contains(&n) && (HEADER + 2..=n).contains(&data.len()),
@@ -153,11 +272,7 @@ pub(super) fn decode(kind: u8, data: &[u8], n: usize, crc: u32, trusted: &str) -
             && (width.is_some() || raw as usize == n),
         "Block header mismatch"
     );
-    let mut out = vec![0; raw as usize];
-    // SAFETY: The in-memory block matches a trusted encoder record. The output
-    // allocation matches its checked header size. Neither pointer escapes.
-    let status = unsafe { bsc_decompress(data.as_ptr(), packed, out.as_mut_ptr(), raw, FEATURES) };
-    ensure!(status == 0, "Native decode failed");
+    let mut out = decode_block(data, raw, mode)?;
     if let Some(width) = width {
         out = wrap::decode(&out, width, n).context("Invalid line wrapping")?;
     }
@@ -179,7 +294,20 @@ mod tests {
         let trusted = fingerprint(&data);
         let n = raw.len();
         let crc = crc32fast::hash(&raw);
-        assert_eq!(decode(BSC, &data, n, crc, &trusted)?, raw);
+        let mut reference = vec![0; n];
+        // SAFETY: The encoder just produced data from n bytes, buffers are disjoint.
+        let status = unsafe {
+            bsc_decompress(
+                data.as_ptr(),
+                data.len() as i32,
+                reference.as_mut_ptr(),
+                n as i32,
+                FEATURES,
+            )
+        };
+        assert_eq!(status, 0);
+        assert_eq!(decode(BSC, &data, n, crc, &trusted)?, reference);
+        assert_eq!(reference, raw);
         assert!(decode(BSC, &data, n, crc, "").is_err());
         assert!(decode(BSC, &data, n - 1, crc, &trusted).is_err());
         assert!(decode(BSC, &data, n, crc ^ 1, &trusted).is_err());

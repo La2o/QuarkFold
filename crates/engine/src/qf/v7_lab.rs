@@ -7,6 +7,22 @@ use std::io;
 #[path = "v7_predict.rs"]
 mod predict;
 
+#[path = "v7_pairs.rs"]
+mod pairs;
+pub const PAIRS: u8 = 19;
+
+pub fn pairs_frame(raw: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
+    pairs::encode(raw, limit)
+}
+
+#[path = "v7_lanes.rs"]
+mod lanes;
+pub const LANES: u8 = 20;
+
+pub fn lanes_frame(raw: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
+    lanes::encode(raw, limit)
+}
+
 pub const PREDICT: u8 = 16;
 
 pub fn predict_frame(raw: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
@@ -86,6 +102,63 @@ pub struct Decoder {
 }
 
 impl Decoder {
+    fn start_lzma(&mut self, data: &[u8], len: usize) -> io::Result<&mut LzmaDecoder> {
+        if !(1..=FRAME).contains(&len) || data.is_empty() || data.len() >= len {
+            return Err(invalid());
+        }
+        let props = LzmaProps::new(3, 0, 2, len.max(4096) as u32).map_err(|_| invalid())?;
+        match &mut self.lzma {
+            Some(current) if current.props() == props => {
+                current.reset();
+            }
+            slot => {
+                *slot = None;
+                *slot = Some(LzmaDecoder::new(props).map_err(|_| invalid())?);
+            }
+        };
+        Ok(self.lzma.as_mut().unwrap())
+    }
+
+    /// Stream a plain LZMA record into a private staging file. On any error
+    /// discard all staged bytes, including those written before CRC validation.
+    pub fn stream_lzma(
+        &mut self,
+        mut data: &[u8],
+        len: usize,
+        crc: u32,
+        mut write: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let reader = self.start_lzma(data, len)?;
+        let mut chunk = vec![0; len.min(256 << 10)];
+        let mut left = len;
+        let mut checksum = crc32fast::Hasher::new();
+        while left != 0 {
+            let count = left.min(chunk.len());
+            let mode = if count == left {
+                FinishMode::End
+            } else {
+                FinishMode::Any
+            };
+            let step = reader
+                .decode(data, &mut chunk[..count], mode)
+                .map_err(|_| invalid())?;
+            if step.written != count {
+                return Err(invalid());
+            }
+            data = &data[step.read..];
+            left -= count;
+            if left == 0 && (!data.is_empty() || step.status != Status::MaybeFinishedWithoutMark) {
+                return Err(invalid());
+            }
+            checksum.update(&chunk[..count]);
+            write(&chunk[..count])?;
+        }
+        if checksum.finalize() != crc {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
     pub fn decode(&mut self, tag: u8, data: Vec<u8>, len: usize, crc: u32) -> io::Result<Vec<u8>> {
         if !(1..=FRAME).contains(&len) || data.is_empty() || data.len() > len {
             return Err(invalid());
@@ -94,21 +167,7 @@ impl Decoder {
             self.lzma = None;
             return decode_other(tag, data, len, crc);
         }
-        if data.len() >= len {
-            return Err(invalid());
-        }
-        let props = LzmaProps::new(3, 0, 2, len.max(4096) as u32).map_err(|_| invalid())?;
-        let decoder = match &mut self.lzma {
-            Some(current) if current.props() == props => {
-                current.reset();
-                current
-            }
-            slot => {
-                *slot = None;
-                slot.insert(LzmaDecoder::new(props).map_err(|_| invalid())?)
-            }
-        };
-        // Pass the owned payload directly. The restart-cache path copies it.
+        let decoder = self.start_lzma(&data, len)?;
         let mut out = vec![0; len];
         let step = decoder
             .decode(&data, &mut out, FinishMode::End)
@@ -131,6 +190,8 @@ pub fn decode(tag: u8, data: Vec<u8>, len: usize, crc: u32) -> io::Result<Vec<u8
 fn decode_other(tag: u8, data: Vec<u8>, len: usize, crc: u32) -> io::Result<Vec<u8>> {
     let raw = match tag {
         RAW if data.len() == len => data,
+        PAIRS => pairs::decode(&data, len)?,
+        LANES => lanes::decode(&data, len)?,
         PREDICT => predict::decode(&data, len)?,
         BROTLI | BRANCH_BROTLI => {
             let mut reader = brotli::BrotliState::new_strict(
@@ -249,6 +310,40 @@ mod tests {
         }
         assert!(encode(&[]).is_err());
         assert!(decode(255, vec![0], 1, 0).is_err());
+        Ok(())
+    }
+    #[test]
+    fn stream_lzma_stages_chunks_with_exact_length_and_final_crc() -> io::Result<()> {
+        use lzma_rust2::{LzmaOptions, LzmaWriter};
+        use std::io::Write;
+        let raw = b"shared dictionary, separate records\n".repeat(16000);
+        let n = raw.len();
+        let mut opts = LzmaOptions::with_preset(6);
+        opts.dict_size = n as u32;
+        let mut encoder = LzmaWriter::new_no_header(Vec::new(), &opts, false)?;
+        encoder.write_all(&raw)?;
+        let data = encoder.finish()?;
+        let crc = crc32fast::hash(&raw);
+        let mut reader = Decoder::default();
+        let mut extra = data.clone();
+        extra.push(0);
+        for (src, len, check) in [
+            (&data[..], n, crc ^ 1),
+            (&extra[..], n, crc),
+            (&data[..data.len() - 1], n, crc),
+            (&data[..], n + 1, crc),
+            (&data[..], n - 1, crc),
+        ] {
+            assert!(reader.stream_lzma(src, len, check, |_| Ok(())).is_err());
+        }
+        let result = reader.stream_lzma(&data, n, crc, |_| Err(io::Error::other("write failed")));
+        assert_eq!(result.unwrap_err().to_string(), "write failed");
+        let mut restored = Vec::new();
+        reader.stream_lzma(&data, n, crc, |bytes| {
+            assert!(bytes.len() <= 256 << 10);
+            restored.write_all(bytes)
+        })?;
+        assert_eq!(restored, raw);
         Ok(())
     }
 }

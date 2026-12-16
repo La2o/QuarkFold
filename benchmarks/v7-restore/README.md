@@ -1,6 +1,6 @@
 # Faster v7 Compact extraction on Webster and Mozilla
 
-[Results by file](RESULTS.md) · [Raw extraction trials](read.csv) · [Direct creation checks](creation.csv) · [Previous study](../v7-bsc/README.md)
+[New memory and throughput results](../v7-memory/README.md) · [Results by file](RESULTS.md) · [Raw extraction trials](read.csv) · [Direct creation checks](creation.csv) · [Previous study](../v7-bsc/README.md)
 
 **Compact reduced full-suite extraction time by 6.2% serially and 7.0% in parallel.** The 12 archives totaled 45,509,328 bytes, 3,064 fewer than the previous Compact run. Serial Compact led 7-Zip on six files. The 7-Zip total was still lower at 1,402 ms versus 1,593 ms. V6 Fast finished in 315 ms with 68,017,916 archive bytes.
 

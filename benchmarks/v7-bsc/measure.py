@@ -80,12 +80,14 @@ def frames(path, size, sha, revision, trusted=()):
             data = f.read(packed)
             if len(data) != packed:
                 raise ValueError(f"Truncated frame in {path}")
-            if revision == 5 and tag in (17, 18):
+            if revision >= 5 and tag in (17, 18):
                 if packed < 28:
                     raise ValueError(f"Short BSC header in {path}")
                 codec = ("Wrap" if tag == 18 else "") + f"BSC{(data[8] >> 5) & 7}"
                 fingerprints.append(hashlib.sha256(data).hexdigest())
-            elif revision == 5 and tag == 16:
+            elif revision == 6 and tag in (19, 20):
+                codec = "Pairs" if tag == 19 else "Lanes"
+            elif revision >= 5 and tag == 16:
                 codec = "Predictor"
             else:
                 codec = CODECS[tag]
@@ -146,7 +148,7 @@ def run(a, writer=None, out=None):
         if hashes["compact"] != expected or any(not re.fullmatch("[0-9a-fA-F]{64}", s) for s in trust):
             raise ValueError(f"Changed archive or invalid trust file for {new}")
         blocks = {"v7-small": frames(paths["v7-small"], size, sha, 4),
-                  "compact": frames(new, size, sha, 5, trust)}
+                  "compact": frames(new, size, sha, a.revision, trust)}
         serial = METHODS
         parallel = PARALLEL.copy()
         fingerprints = {"compact": ",".join(trust)}
@@ -189,6 +191,8 @@ def run(a, writer=None, out=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--revision", type=int, choices=(5, 6), default=5)
+    parser.add_argument("--previous-csv", type=Path, default=BASE.parent / "v7-bsc" / "creation.csv")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare-only", action="store_true")
     mode.add_argument("--read-only", action="store_true")
@@ -198,7 +202,7 @@ if __name__ == "__main__":
     if bool(args.previous_work) != bool(args.previous_lab):
         parser.error("The paired comparison requires --previous-lab and --previous-work together")
     if args.previous_lab:
-        with (BASE.parent / "v7-bsc" / "creation.csv").open(newline="", encoding="utf8") as f:
+        with args.previous_csv.open(newline="", encoding="utf8") as f:
             args.reference = {(r["group"], r["input"]): r["archive_sha256"] for r in csv.DictReader(f)}
     if not args.prepare_only and (args.csv is None or args.seven is None):
         parser.error("Restores require --seven and --csv")
