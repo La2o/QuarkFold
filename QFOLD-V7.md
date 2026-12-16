@@ -12,6 +12,8 @@ The serial v7 Small reader streams tag 10 to a private file in chunks of up to 1
 
 ## Compact and parallel extraction
 
+The [serial extraction comparison](benchmarks/v7-compact-serial/README.md) uses fixed revision 8 archives. Adjacent block-sorted frames can share the output buffer and a temporary table of up to 4,194,305 rows. After inverse sorting, the reader can use the same storage for the input to LZP expansion. Changing codecs or finishing the file releases this workspace. Independent local fingerprints remain mandatory for native decoding. The [Windows entropy experiment](benchmarks/v7-bsc/entropy/README.md) is an optional build.
+
 The [earlier reader measurements](benchmarks/readers-010/README.md) use the same revision 8 bytes. Rust now expands LZP matches with checked input and output lengths and can process independent partitions concurrently. The native entropy stage still requires trusted local encoder fingerprints. The prediction filter processes eight samples at a time and reuses its low-byte plane.
 
 The [latest extraction comparison](benchmarks/decode-010/README.md) and [earlier memory study](benchmarks/v7-parallel/README.md) use readers of Compact revision 8. The [earlier measurements](benchmarks/v7-entropy/README.md) compare revisions 7 and 8. **These are research files with the .q7lab extension.** Production QFold v6 uses a separate format. This lab writes Compact revision 8 and continues to read earlier revisions with the corresponding codec support. Older lab readers reject revision 8 before writing output.

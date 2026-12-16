@@ -1,0 +1,56 @@
+--- a/libbsc/coder/qlfc/qlfc.cpp
++++ b/libbsc/coder/qlfc/qlfc.cpp
+@@ -2233 +2233,2 @@
+-    unsigned char ALIGNED(64) MTFTable[ALPHABET_SIZE];
++    // QuarkFold v7 lab modification. Initialize unused lanes for short alphabets.
++    unsigned char ALIGNED(64) MTFTable[ALPHABET_SIZE] = {};
+@@ -2285,0 +2287,4 @@
++#if LIBBSC_CPU_FEATURE >= LIBBSC_CPU_FEATURE_SSE41
++    // Keep ranks 0..15 in a register throughout. Only ranks >=16 use the array.
++    __m128i front = _mm_load_si128((__m128i *)MTFTable);
++#endif
+@@ -2290 +2295,6 @@
+-        unsigned int currentChar = nextChar; nextChar = MTFTable[1];
++        unsigned int currentChar = nextChar;
++#if LIBBSC_CPU_FEATURE >= LIBBSC_CPU_FEATURE_SSE41
++        nextChar = _mm_extract_epi8(front, 1);
++#else
++        nextChar = MTFTable[1];
++#endif
+@@ -2337,6 +2347,14 @@
+-                    __m128i * MTFTable_p = (__m128i *)&MTFTable[rank & (-16)];
+-                    __m128i r = _mm_load_si128(MTFTable_p); _mm_store_si128(MTFTable_p, _mm_shuffle_epi8(_mm_insert_epi8(r, currentChar, 0), _mm_load_si128((const __m128i *)&rank16_shuffle[rank & 15][0])));
+-
+-                    while ((--MTFTable_p) >= (__m128i *)MTFTable)
+-                    {
+-                        __m128i t = _mm_load_si128(MTFTable_p); _mm_store_si128(MTFTable_p, _mm_alignr_epi8(r, t, 1)); r = t;
++                    if (rank < 16)
++                    {
++                        front = _mm_shuffle_epi8(front, _mm_load_si128((const __m128i *)&rank16_shuffle[rank][0]));
++                    }
++                    else
++                    {
++                        __m128i * p = (__m128i *)&MTFTable[rank & (-16)];
++                        __m128i r = _mm_load_si128(p);
++                        _mm_store_si128(p, _mm_shuffle_epi8(_mm_insert_epi8(r, currentChar, 0), _mm_load_si128((const __m128i *)&rank16_shuffle[rank & 15][0])));
++                        while ((--p) > (__m128i *)MTFTable)
++                        {
++                            __m128i t = _mm_load_si128(p); _mm_store_si128(p, _mm_alignr_epi8(r, t, 1)); r = t;
++                        }
++                        front = _mm_alignr_epi8(r, front, 1);
+@@ -2364 +2382,6 @@
+-                MTFTable[0] = MTFTable[1]; MTFTable[1] = currentChar; ProbabilityCounter::UpdateBit<4>(predictor[0], 8016); coder.DecodeBit0<13>(p);
++#if LIBBSC_CPU_FEATURE >= LIBBSC_CPU_FEATURE_SSE41
++                front = _mm_shuffle_epi8(front, _mm_load_si128((const __m128i *)&rank16_shuffle[1][0]));
++#else
++                MTFTable[0] = MTFTable[1]; MTFTable[1] = currentChar;
++#endif
++                ProbabilityCounter::UpdateBit<4>(predictor[0], 8016); coder.DecodeBit0<13>(p);
+--- a/libbsc/coder/common/rangecoder.h
++++ b/libbsc/coder/common/rangecoder.h
+@@ -323,2 +323,3 @@
+-        ari_code  = ari_code - (range & mask);
+-        ari_range = range + ((ari_range - range - range) & mask);
++        // QuarkFold v7 lab modification. Let the compiler select both interval endpoints.
++        ari_code  = mask ? ari_code - range : ari_code;
++        ari_range = mask ? ari_range - range : range;

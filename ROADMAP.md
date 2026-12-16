@@ -49,6 +49,8 @@
 
 ### V7 readiness
 
+- [x] [Compare serial Compact against 7-Zip](benchmarks/v7-compact-serial/README.md) on the same inputs with fixed archives per format. Reuse the inverse-sort workspace, improve LZP expansion and test a separate Windows entropy build. Pooled Silesia throughput rose from 163.68 to 169.52 MiB/s, or 170.91 with the optional patch, against 170.02 for 7-Zip. Compact retained 45,395,111 bytes. All 2,844 final restores matched byte for byte. Both native builds passed 56 tests each.
+- [ ] Confirm a repeatable serial lead on multiple CPUs. The Windows result is within run variation. Focus on Webster and OSDB, recheck regular parallel throughput and retain the unchanged archive size and integrity checks.
 - [x] Stream plain PPMd into private staging in 128 KiB chunks and reuse the model allocation between independent frames in v7 Small. [Paired Windows benchmarks](benchmarks/v7-ppmd/README.md) on seven full Silesia files measured 4.2% less serial extraction time and 1.9% less on repeat. Peak memory fell about 12% both times. All 4,086 restores matched byte for byte on fixed archives and all 54 native tests passed. Keep profile-guided builds optional. Compact still needs separate work.
 - [x] Reject impossible archive lengths before decoding. Test hand-built records for revisions 1–8, including 104 corrupt cases with recomputed outer checksums and no published output. All 49 native lab tests passed on Windows.
 - [ ] Replace or independently validate the native entropy decoder for bounded, portable use with untrusted input. Retain local-only verification until then. Complete directory indexing, selective extraction and password protection with compatibility tests.
