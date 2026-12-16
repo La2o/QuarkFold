@@ -438,6 +438,17 @@ pub(super) struct Workspace {
 }
 
 impl Workspace {
+    // Between serial frames the inverse table is idle. Lend its allocation
+    // to the reader until entropy decoding has consumed the entire payload.
+    pub(super) fn input(&mut self, packed: usize) -> Vec<u8> {
+        if self.scratch.capacity() < packed {
+            return vec![0; packed];
+        }
+        let mut bytes = std::mem::take(&mut self.scratch);
+        bytes.resize(packed, 0);
+        bytes
+    }
+
     fn inverse(
         &mut self,
         data: &mut [u8],
@@ -517,8 +528,9 @@ fn decode_block(
     }
     let primary = i32::from_le_bytes(data[12..16].try_into()?);
     let mut out = std::mem::take(&mut work.output);
-    out.clear();
-    out.try_reserve_exact(if mode >> 8 == 0 { n } else { raw as usize })?;
+    // Entropy decoding replaces every byte of the valid prefix.
+    let capacity = if mode >> 8 == 0 { n } else { raw as usize };
+    out.try_reserve_exact(capacity.saturating_sub(out.len()))?;
     out.resize(raw as usize, 0);
     let coder = ((mode >> 5) & 7) as i32;
     let size = if payload[0] > 1 && rayon::current_thread_index().is_some() {
@@ -532,9 +544,14 @@ fn decode_block(
         (1..=raw).contains(&size) && (1..=size).contains(&primary),
         "Invalid entropy output"
     );
-    // The entropy pass consumed the compressed bytes. Release an owned
-    // frame before allocating the larger inverse-sort workspace.
-    drop(buffer);
+    // Return a borrowed allocation before the inverse sort. Drop an
+    // ordinary compressed frame rather than growing it into a row table.
+    if let Cow::Owned(mut bytes) = buffer
+        && bytes.capacity() >= 4 * (size as usize + 1) + 3
+    {
+        bytes.clear();
+        work.scratch = bytes;
+    }
     let stride = 1usize << ((size as usize / 8).max(1)).ilog2();
     if size >= 512 << 10
         && usize::from(count) == (size as usize - 1) / stride
@@ -912,7 +929,14 @@ mod tests {
                 assert_ne!(&data[9..12], &[0; 3]);
             }
             let trusted = fingerprint(&data);
-            let decoded = decode_cached(&mut work, BSC, data, n, crc32fast::hash(&raw), &trusted)?;
+            let prior = work.scratch.as_ptr();
+            let reused = work.scratch.capacity() >= data.len();
+            let mut input = work.input(data.len());
+            if reused {
+                assert_eq!(input.as_ptr(), prior);
+            }
+            input.copy_from_slice(&data);
+            let decoded = decode_cached(&mut work, BSC, input, n, crc32fast::hash(&raw), &trusted)?;
             assert_eq!(decoded, raw);
             assert!(work.scratch.capacity() >= 4 * (512 << 10));
             work.output = decoded;

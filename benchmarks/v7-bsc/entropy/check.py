@@ -1,4 +1,5 @@
 """Run from an x64 VS developer prompt, using only test data encoded in this process."""
+import argparse
 import ctypes as C
 from pathlib import Path
 import random
@@ -55,10 +56,18 @@ def check(libs):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 1:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--select", action="store_true", help="verify the direct mantissa build")
+    parser.add_argument("--marks", action="store_true", help="verify the combined inverse BWT build")
+    parser.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.worker is None:
         # Windows retains loaded DLL files until the worker exits.
         with tempfile.TemporaryDirectory() as directory:
-            subprocess.run([sys.executable, "-B", __file__, directory], check=True)
+            subprocess.run([sys.executable, "-B", __file__, "--worker", directory, *sys.argv[1:]],
+                           check=True)
     else:
-        check([load(name, Path(sys.argv[1]), ROOT / "artifacts" / name / "native/libbsc.lib")
-               for name in ("v7text", "compact-entropy")])
+        variant = "qlfc-next" if args.select else "compact-entropy"
+        variants = ("v7text", "qlfc-marks" if args.marks else variant)
+        check([load(name, args.worker, ROOT / "artifacts" / name / "native/libbsc.lib")
+               for name in variants])

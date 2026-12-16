@@ -63,6 +63,41 @@ pub(super) fn encode(raw: &[u8]) -> Option<(u8, Vec<u8>)> {
     (out.len() < raw.len()).then_some((width as u8, out))
 }
 
+#[inline]
+fn marker(data: &[u8]) -> usize {
+    // Most printable text only contains a few control bytes. Find CR,
+    // LF and the wrap exception together. Fall back to an exact search
+    // at other controls, e.g. a tab in a table.
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+    let pos = 0;
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    let pos = {
+        let mut pos = 0;
+        while let Some(block) = data[pos..].first_chunk::<32>() {
+            use std::arch::x86_64::*;
+            // SAFETY: SSE2 is enabled for this target. The checked 32-byte
+            // block contains two complete, possibly unaligned vectors.
+            let mask = unsafe {
+                let a = _mm_loadu_si128(block.as_ptr().cast());
+                let b = _mm_loadu_si128(block.as_ptr().add(16).cast());
+                let control =
+                    |x| _mm_cmpeq_epi8(_mm_subs_epu8(x, _mm_set1_epi8(13)), _mm_setzero_si128());
+                _mm_movemask_epi8(control(a)) | (_mm_movemask_epi8(control(b)) << 16)
+            };
+            if mask != 0 {
+                pos += mask.trailing_zeros() as usize;
+                if matches!(data[pos], EXCEPTION | b'\r' | b'\n') {
+                    return pos;
+                }
+                break;
+            }
+            pos += 32;
+        }
+        pos
+    };
+    pos + memchr::memchr3(b'\r', b'\n', EXCEPTION, &data[pos..]).unwrap_or(data.len() - pos)
+}
+
 pub(super) fn decode_owned(mut data: Vec<u8>, width: u8, n: usize) -> Option<Vec<u8>> {
     if width < 32 || n > LIMIT || data.len() >= n || 2 * data.len() < n {
         return None;
@@ -76,10 +111,12 @@ pub(super) fn decode_owned(mut data: Vec<u8>, width: u8, n: usize) -> Option<Vec
     data.copy_within(..n - gap, gap);
     let mut edge = gap + width;
     let mut begin = gap;
+    // Hard breaks and corrected exceptions can be copied together.
+    // Move the pending span only when inserting a soft line break.
+    let mut pending = gap;
     let mut out = 0;
     loop {
-        let end =
-            begin + memchr::memchr3(b'\r', b'\n', EXCEPTION, &data[begin..]).unwrap_or(n - begin);
+        let end = begin + marker(&data[begin..]);
         // Only the final space on or before the edge can soft-wrap.
         // For an overlong word, take its first following space instead.
         while end > edge {
@@ -91,19 +128,20 @@ pub(super) fn decode_owned(mut data: Vec<u8>, width: u8, n: usize) -> Option<Vec
             } else {
                 break;
             };
-            if out >= begin {
+            if out >= pending {
                 return None;
             }
-            data.copy_within(begin..split, out);
-            out += split - begin;
+            data.copy_within(pending..split, out);
+            out += split - pending;
             data[out..out + 2].copy_from_slice(b"\r\n");
             out += 2;
             begin = split + 1;
+            pending = begin;
             edge = begin + width;
         }
         if end == n {
             // Once the gap has closed, the literal tail is already in place.
-            if out != begin {
+            if out != pending {
                 return None;
             }
             return Some(data);
@@ -124,8 +162,6 @@ pub(super) fn decode_owned(mut data: Vec<u8>, width: u8, n: usize) -> Option<Vec
             }
             edge = after + width;
         }
-        data.copy_within(begin..after, out);
-        out += after - begin;
         begin = after;
     }
 }
@@ -136,6 +172,24 @@ mod wrap_tests {
 
     fn decode(data: &[u8], width: u8, n: usize) -> Option<Vec<u8>> {
         decode_owned(data.to_vec(), width, n)
+    }
+
+    #[test]
+    fn markers_match_exact_search_at_all_vector_offsets() {
+        for byte in 0..=255u8 {
+            for offset in 0..=66 {
+                let mut data = [b'x'; 97];
+                data[offset] = byte;
+                data[90] = EXCEPTION;
+                for end in [offset + 1, 97] {
+                    let bytes = &data[..end];
+                    assert_eq!(
+                        marker(bytes),
+                        memchr::memchr3(b'\r', b'\n', EXCEPTION, bytes).unwrap_or(end)
+                    );
+                }
+            }
+        }
     }
 
     #[test]

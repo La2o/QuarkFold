@@ -1,0 +1,6 @@
+--- a/libbsc/bwt/libsais/libsais.c
++++ b/libbsc/bwt/libsais/libsais.c
+@@ -72 +72,2 @@
+-#define UNBWT_CHAIN_MARKS               (4096)
++/* QuarkFold v7 lab modification: reduce auxiliary chain marks. */
++#define UNBWT_CHAIN_MARKS               (512)
