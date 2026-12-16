@@ -12,6 +12,8 @@ The serial v7 Small reader streams tag 10 to a private file in chunks of up to 1
 
 ## Compact and parallel extraction
 
+The [OSDB comparison](benchmarks/v7-osdb/README.md) tests two symbol-list widths and a change to how decoder state is passed between functions. The [fixed-CPU follow-up](benchmarks/v7-osdb/PINNED.md) measures complete restores separately from just decoding the fast QLFC frames. The archive hashes stay fixed. These changes are optional Windows lab builds.
+
 The [rank and run profile](benchmarks/v7-rank-run/README.md) counts binary decisions in the single-stream fast QLFC decoder. It separates the cost of changing the compiler target from changing the probability update. The counters are disabled in timed builds.
 
 The [paired-stream comparison](benchmarks/v7-interleave/README.md) measures interleaving two fast QLFC streams on one CPU thread. It includes a two-model sequential control. Both builds require an optional Windows patch and remain outside the release reader.

@@ -1,0 +1,96 @@
+--- a/libbsc/coder/qlfc/qlfc.cpp
++++ b/libbsc/coder/qlfc/qlfc.cpp
+@@ -2282,0 +2283,54 @@
++// QuarkFold Windows x64 lab. The pinned library already targets the build
++// CPU. Use the extra VBMI instructions only if the OS and CPU support them.
++static bool qf_has_vbmi()
++{
++    int regs[4];
++    __cpuid(regs, 0);
++    if (regs[0] < 7) return false;
++    __cpuid(regs, 1);
++    if (!(regs[2] & (1 << 27)) || (_xgetbv(0) & 0xe6) != 0xe6) return false;
++    __cpuidex(regs, 7, 0);
++    const unsigned int required = (1u << 16) | (1u << 30); // AVX512F and BW
++    return (regs[1] & required) == required && (regs[2] & 2); // VBMI
++}
++
++// Each row removes the first byte, shifts the prefix left and inserts
++// byte 64 at the chosen rank. For a one-vector permutation 64 wraps to
++// byte zero. For two vectors it selects the first byte of the second.
++struct alignas(64) QfMoves
++{
++    unsigned char row[64][64];
++    constexpr QfMoves() : row{}
++    {
++        for (int r = 0; r < 64; ++r)
++            for (int i = 0; i < 64; ++i)
++                row[r][i] = static_cast<unsigned char>(i < r ? i + 1 : i == r ? 64 : i);
++    }
++};
++
++static constexpr QfMoves qfMoves{};
++
++static INLINE __m512i qf_move(__m512i front, unsigned char *table, unsigned int rank)
++{
++    const __m512i row = _mm512_load_si512(qfMoves.row[rank & 63]);
++    if (rank < 64) return _mm512_permutexvar_epi8(row, front);
++
++    // A full-vector shift takes its last byte from the next vector.
++    const __m512i step = _mm512_load_si512(qfMoves.row[63]);
++    unsigned int offset = rank & ~63u;
++    __m512i carry = _mm512_load_si512(table + offset);
++    _mm512_store_si512(table + offset, _mm512_permutex2var_epi8(carry, row, front));
++    while (offset > 64)
++    {
++        offset -= 64;
++        __m512i current = _mm512_load_si512(table + offset);
++        _mm512_store_si512(table + offset, _mm512_permutex2var_epi8(current, step, carry));
++        carry = current;
++    }
++    return _mm512_permutex2var_epi8(front, step, carry);
++}
++
++template<bool Wide>
++static int qf_restore(FastRange coder, QlfcStatisticalModel3 *model, unsigned char *MTFTable,
++                      unsigned char *output, int n);
++
+@@ -2297,0 +2352 @@
++    int alphabet = ALPHABET_SIZE;
+@@ -2330,0 +2386 @@
++            alphabet = rank;
+@@ -2336,0 +2393,12 @@
++    // Pick once per independent stream. A large alphabet makes long
++    // moves possible. A narrow one favors the original short shuffle.
++    static const bool wideSupported = qf_has_vbmi();
++    if (alphabet >= 128 && wideSupported)
++        return qf_restore<true>(coder, model, MTFTable, output, n);
++    return qf_restore<false>(coder, model, MTFTable, output, n);
++}
++
++template<bool Wide>
++static int qf_restore(FastRange coder, QlfcStatisticalModel3 *model, unsigned char *MTFTable,
++                      unsigned char *output, int n)
++{
+@@ -2340,2 +2408,4 @@
+-    // Keep ranks 0..15 in a register throughout. Only ranks >=16 use the array.
+-    __m128i front = _mm_load_si128((__m128i *)MTFTable);
++    __m128i front;
++    __m512i wide;
++    if constexpr (Wide) wide = _mm512_load_si512(MTFTable);
++    else front = _mm_load_si128((__m128i *)MTFTable);
+@@ -2349 +2419,2 @@
+-        nextChar = _mm_extract_epi8(front, 1);
++        if constexpr (Wide) nextChar = _mm_extract_epi8(_mm512_castsi512_si128(wide), 1);
++        else nextChar = _mm_extract_epi8(front, 1);
+@@ -2381 +2452,5 @@
+-                    if (rank < 16)
++                    if constexpr (Wide)
++                    {
++                        wide = qf_move(wide, MTFTable, rank);
++                    }
++                    else if (rank < 16)
+@@ -2417 +2492,2 @@
+-                front = _mm_shuffle_epi8(front, _mm_load_si128((const __m128i *)&rank16_shuffle[1][0]));
++                if constexpr (Wide) wide = qf_move(wide, MTFTable, 1);
++                else front = _mm_shuffle_epi8(front, _mm_load_si128((const __m128i *)&rank16_shuffle[1][0]));

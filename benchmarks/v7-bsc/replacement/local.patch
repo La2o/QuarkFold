@@ -1,0 +1,17 @@
+--- a/libbsc/coder/qlfc/qlfc.cpp
++++ b/libbsc/coder/qlfc/qlfc.cpp
+@@ -2334 +2334,2 @@
+-static int qf_restore(FastRange coder, QlfcStatisticalModel3 *model, unsigned char *MTFTable,
++static int qf_restore(const unsigned char *ptr, unsigned code, unsigned range,
++                      QlfcStatisticalModel3 *model, unsigned char *MTFTable,
+@@ -2397,2 +2398,2 @@
+-        return qf_restore<true>(coder, model, MTFTable, output, n);
+-    return qf_restore<false>(coder, model, MTFTable, output, n);
++        return qf_restore<true>(coder.ptr, coder.code, coder.range, model, MTFTable, output, n);
++    return qf_restore<false>(coder.ptr, coder.code, coder.range, model, MTFTable, output, n);
+@@ -2402 +2403,2 @@
+-static int qf_restore(FastRange coder, QlfcStatisticalModel3 *model, unsigned char *MTFTable,
++static int qf_restore(const unsigned char *ptr, unsigned code, unsigned range,
++                      QlfcStatisticalModel3 *model, unsigned char *MTFTable,
+@@ -2404,0 +2407 @@
++    FastRange coder{ptr, code, range};
