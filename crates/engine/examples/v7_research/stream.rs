@@ -150,6 +150,7 @@ impl Plan {
         if input.number()? != 0 {
             return Ok(None);
         }
+        input.check_records(size, true, 0)?;
         let mut spans = Vec::new();
         let (mut dst, mut stored, mut last) = (0, 0, 0);
         while dst < size {

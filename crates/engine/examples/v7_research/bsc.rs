@@ -207,32 +207,50 @@ fn inverse_parallel(data: &mut [u8], primary: usize, indexes: &[i32], stride: us
             }
         });
 
-    // Interleave two independent walks per worker to overlap table lookups.
-    data.par_chunks_mut(stride * 2)
+    // Each rank lookup depends on the previous lookup in that chain.
+    // Interleave four walks for near-full partitions, leaving four tasks
+    // per frame when two inverse sorts share the eight-worker pool.
+    // Fewer runs benefit from more tasks, so keep pairs on smaller tails.
+    if indexes.len() >= 14 {
+        walk_chains::<4>(data, &rows, &start, primary, stride)
+    } else {
+        walk_chains::<2>(data, &rows, &start, primary, stride)
+    }
+}
+
+fn walk_chains<const LANES: usize>(
+    data: &mut [u8],
+    rows: &[u32],
+    start: &[usize; 16],
+    primary: usize,
+    stride: usize,
+) -> Result<()> {
+    use rayon::prelude::*;
+    data.par_chunks_mut(stride * LANES)
         .enumerate()
         .try_for_each(|(k, out)| -> Result<()> {
-            let mut a = start[k * 2];
-            let mut z = start[k * 2 + 1];
-            let (u, v) = out.split_at_mut(stride.min(out.len()));
-            let (head, tail) = u.split_at_mut(u.len() - v.len());
-            for (l, r) in tail.iter_mut().zip(v.iter_mut()).rev() {
-                let x = rows[a];
-                let y = rows[z];
-                *l = x as u8;
-                *r = y as u8;
-                a = (x >> 8) as usize;
-                z = (y >> 8) as usize;
+            let base = k * LANES;
+            let mut cursors: [usize; LANES] = std::array::from_fn(|i| start[base + i]);
+            let mut chunks = out.chunks_mut(stride);
+            let mut runs: [&mut [u8]; LANES] =
+                std::array::from_fn(|_| chunks.next().unwrap_or_default());
+            for i in (0..runs[0].len()).rev() {
+                for (run, pos) in runs.iter_mut().zip(&mut cursors) {
+                    if let Some(byte) = run.get_mut(i) {
+                        let x = rows[*pos];
+                        *byte = x as u8;
+                        *pos = (x >> 8) as usize;
+                    }
+                }
             }
-            for t in head.iter_mut().rev() {
-                let x = rows[a];
-                *t = x as u8;
-                a = (x >> 8) as usize;
+            for (j, &cursor) in cursors.iter().enumerate() {
+                let row = base + j;
+                let expected = if row == 0 { primary } else { start[row - 1] };
+                ensure!(
+                    runs[j].is_empty() || cursor == expected,
+                    "Inverse chain mismatch"
+                );
             }
-            let expected = if k == 0 { primary } else { start[k * 2 - 1] };
-            ensure!(
-                a == expected && (v.is_empty() || z == start[k * 2]),
-                "Inverse chain mismatch"
-            );
             Ok(())
         })
 }
@@ -486,6 +504,12 @@ mod tests {
             b"banana".as_slice(),
             b"rrrrrrr",
             b"mississippi",
+            // Stride two gives 14, 15 and 16 runs at the group boundary.
+            // Cover a partial final group, a short last run and no tail.
+            b"abcdefghijklmnopqrstuvwxyz01",
+            b"abcdefghijklmnopqrstuvwxyz012",
+            b"abcdefghijklmnopqrstuvwxyz01234",
+            b"abcdefghijklmnopqrstuvwxyz012345",
             b"the quick brown fox jumped over the lazy dog",
             b"\xff\0\xfe\xff\x01\x02a\0",
         ] {
@@ -511,6 +535,12 @@ mod tests {
                 assert_eq!(decoded, text);
             }
         }
+        // A mismatched boundary in the final four-way group must fail
+        // even if every row still lies inside the table.
+        let mut indexes: [i32; 15] = std::array::from_fn(|i| 29 - 2 * i as i32);
+        inverse_parallel(&mut [b'a'; 32], 32, &indexes, 2)?;
+        indexes[14] += 1;
+        assert!(inverse_parallel(&mut [b'a'; 32], 32, &indexes, 2).is_err());
         let mut column = *b"annbaa";
         for indexes in [[-1, 0], [0, 6], [0, 0]] {
             assert!(inverse_parallel(&mut column, 4, &indexes, 2).is_err());

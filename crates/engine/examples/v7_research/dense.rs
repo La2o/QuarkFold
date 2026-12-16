@@ -79,6 +79,9 @@ fn header(input: &mut Reader) -> Result<u64> {
         input.field::<5>()? == [0; 5],
         "Unexpected base or dictionary"
     );
+    // Exactly one 13-byte frame header and at least one payload byte per frame.
+    let frames = left.div_ceil(FRAME as u64);
+    input.check_body(0, 14 * frames, 13 * frames + left)?;
     Ok(left)
 }
 

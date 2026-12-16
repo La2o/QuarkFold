@@ -140,7 +140,9 @@ impl Block {
                     return Err(invalid());
                 }
                 if self.kind == DELTA16 {
-                    delta::inverse(&mut self.bytes);
+                    // The compressed payload is spent. Reuse its storage for
+                    // the low byte plane instead of holding a third buffer.
+                    delta::inverse_with_scratch(&mut self.bytes, &mut self.payload);
                 } else if self.kind == SHUFFLE {
                     self.bytes = shuffle::inverse(&self.bytes, stride);
                 } else if self.kind == super::hybrid::BRANCH {
@@ -793,6 +795,29 @@ impl<R: Read> Decoder<R> {
             return Err(invalid());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod parser_fuzz {
+    use super::{delta, shuffle};
+
+    #[test]
+    fn inverse_filters_preserve_every_mutated_byte() {
+        // Both transforms are bijections even for incomplete records. Start
+        // from the decoded Zstd payload so mutations reach the filters.
+        let seed: Vec<_> = (0..151).map(|i| (i * 137) as u8).collect();
+        crate::parser_fuzz::mutate_bytes(&seed, |bytes| {
+            let mut samples = bytes.to_vec();
+            let mut scratch = vec![0x55; bytes.len() / 3];
+            delta::inverse_with_scratch(&mut samples, &mut scratch);
+            assert_eq!(delta::forward(&samples), bytes);
+            if bytes.len() >= 2 {
+                let stride = 2 + crc32fast::hash(bytes) as usize % (bytes.len().min(64) - 1);
+                let rows = shuffle::inverse(bytes, stride);
+                assert_eq!(shuffle::forward(&rows, stride), bytes);
+            }
+        });
     }
 }
 

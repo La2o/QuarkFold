@@ -1,0 +1,71 @@
+name: Paired Silesia readers
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: daa96347a17c96e180e77029db4bc2b18ab488cf
+          path: baseline
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v7
+        with:
+          repository: MiloszKrajewski/SilesiaCorpus
+          ref: 3f3fa2cdbbb3795c903b74e774acb309e1360337
+          path: corpus
+          persist-credentials: false
+      - name: Prepare identical mixed inputs
+        run: |
+          python - <<'PY'
+          import shutil, sys, zipfile
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from archive_trials import identity
+          root = Path("silesia")
+          root.mkdir()
+          for item in sorted(Path("corpus").glob("*.zip")):
+              with zipfile.ZipFile(item) as z:
+                  entry, = z.namelist()
+                  with z.open(entry) as src, (root / Path(entry).name).open("xb") as dst:
+                      shutil.copyfileobj(src, dst)
+          if identity(root) != (211938580, "04768cc4e377268514c9d1a67459ce57fb754c4e92b692b943e9ddb0f6bac825"):
+              raise ValueError("Silesia input mismatch")
+          PY
+      - name: Build two independent sets of readers
+        run: |
+          mkdir results
+          seven=$(command -v 7zz || command -v 7z)
+          { grep -m1 'model name' /proc/cpuinfo; nproc; rustc -V; python -V; "$seven" | sed -n '1,3p'; } > results/machine.txt
+          bash benchmarks/v7-bsc/build-bsc.sh
+          native="$PWD/artifacts/v7text/native"
+          for manifest in baseline/Cargo.toml Cargo.toml; do
+            cargo build --manifest-path "$manifest" --release --locked -p quarkfold
+            cargo rustc --manifest-path "$manifest" --release --locked -p quarkfold-engine --example v7_research --features v7-lab -- --cfg qfold_bsc -L "native=$native"
+          done
+      - name: Compare v6 Balanced readers on identical archives
+        run: |
+          opts=(--silesia silesia --before baseline/target/release/quarkfold --after target/release/quarkfold)
+          python -B benchmarks/restore-010/compare.py "${opts[@]}" --csv results/linux.csv
+          python -B benchmarks/restore-010/compare.py "${opts[@]}" --repeat-silesia --csv results/linux-repeat.csv
+      - name: Compare v7 Compact readers with Fast and 7-Zip
+        run: |
+          python -B benchmarks/decode-010/compact.py --silesia silesia --csv results/linux-compact.csv --cli target/release/quarkfold --seven "$(command -v 7zz || command -v 7z)" --lab target/release/examples/v7_research --previous-lab baseline/target/release/examples/v7_research
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: paired-silesia
+          path: |
+            results/*.csv
+            results/machine.txt
+          if-no-files-found: error
