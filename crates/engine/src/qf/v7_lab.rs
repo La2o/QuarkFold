@@ -1,6 +1,7 @@
 //! Independent, size-capped records for the optional v7 single-file lab.
 //! None of the additional record types are accepted by the stable v6 reader.
 use super::{LARGE, RAW, ZSTD, branch, decoder, dense, invalid};
+use lzma_turbo::{FinishMode, LzmaDecoder, LzmaProps, Status};
 use std::io;
 
 #[path = "v7_predict.rs"]
@@ -77,10 +78,57 @@ fn brotli_frame(mut raw: &[u8]) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-pub fn decode(tag: u8, data: Vec<u8>, len: usize, crc: u32) -> io::Result<Vec<u8>> {
-    if !(1..=FRAME).contains(&len) || data.is_empty() || data.len() > len {
-        return Err(invalid());
+/// Keep a single LZMA workspace across consecutive independent records.
+/// Every frame resets the range coder, probability model and dictionary position.
+#[derive(Default)]
+pub struct Decoder {
+    lzma: Option<LzmaDecoder>,
+}
+
+impl Decoder {
+    pub fn decode(&mut self, tag: u8, data: Vec<u8>, len: usize, crc: u32) -> io::Result<Vec<u8>> {
+        if !(1..=FRAME).contains(&len) || data.is_empty() || data.len() > len {
+            return Err(invalid());
+        }
+        if tag != dense::LZMA {
+            self.lzma = None;
+            return decode_other(tag, data, len, crc);
+        }
+        if data.len() >= len {
+            return Err(invalid());
+        }
+        let props = LzmaProps::new(3, 0, 2, len.max(4096) as u32).map_err(|_| invalid())?;
+        let decoder = match &mut self.lzma {
+            Some(current) if current.props() == props => {
+                current.reset();
+                current
+            }
+            slot => {
+                *slot = None;
+                slot.insert(LzmaDecoder::new(props).map_err(|_| invalid())?)
+            }
+        };
+        // Pass the owned payload directly. The restart-cache path copies it.
+        let mut out = vec![0; len];
+        let step = decoder
+            .decode(&data, &mut out, FinishMode::End)
+            .map_err(|_| invalid())?;
+        if step.read != data.len()
+            || step.written != len
+            || step.status != Status::MaybeFinishedWithoutMark
+            || crc32fast::hash(&out) != crc
+        {
+            return Err(invalid());
+        }
+        Ok(out)
     }
+}
+
+pub fn decode(tag: u8, data: Vec<u8>, len: usize, crc: u32) -> io::Result<Vec<u8>> {
+    Decoder::default().decode(tag, data, len, crc)
+}
+
+fn decode_other(tag: u8, data: Vec<u8>, len: usize, crc: u32) -> io::Result<Vec<u8>> {
     let raw = match tag {
         RAW if data.len() == len => data,
         PREDICT => predict::decode(&data, len)?,
@@ -145,6 +193,38 @@ mod tests {
             extra.push(0);
             assert!(decode(tag, extra, n, crc).is_err());
             assert!(decode(tag, payload[..payload.len() - 1].to_vec(), n, crc).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn lzma_frames_are_independent_after_reuse_and_failure() -> io::Result<()> {
+        use lzma_rust2::{LzmaOptions, LzmaWriter};
+        use std::io::Write;
+        let mut decoder = Decoder::default();
+        for (value, n) in [(17, 65536), (35, 65536), (47, 8192)] {
+            let raw = vec![value; n];
+            let mut opts = LzmaOptions::with_preset(6);
+            opts.dict_size = n as u32;
+            let mut enc = LzmaWriter::new_no_header(Vec::new(), &opts, false)?;
+            enc.write_all(&raw)?;
+            let data = enc.finish()?;
+            let crc = crc32fast::hash(&raw);
+            assert_eq!(decoder.decode(dense::LZMA, data.clone(), n, crc)?, raw);
+            assert!(
+                decoder
+                    .decode(dense::LZMA, data.clone(), n, crc ^ 1)
+                    .is_err()
+            );
+            let mut extra = data.clone();
+            extra.push(0);
+            assert!(decoder.decode(dense::LZMA, extra, n, crc).is_err());
+            assert!(
+                decoder
+                    .decode(dense::LZMA, data[..data.len() - 1].to_vec(), n, crc)
+                    .is_err()
+            );
+            assert_eq!(decoder.decode(dense::LZMA, data, n, crc)?, raw);
         }
         Ok(())
     }

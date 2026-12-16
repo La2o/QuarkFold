@@ -1,6 +1,6 @@
 # Can v7 match Fast extraction at Small's size?
 
-[Per-file results](RESULTS.md) · [Raw restores](read.csv) · [Creation checks](creation.csv) · [Format](../../QFOLD-V7.md) · [Native build and notices](BUILD.md)
+[Webster and Mozilla follow-up](../v7-restore/README.md) · [Per-file results](RESULTS.md) · [Raw restores](read.csv) · [Creation checks](creation.csv) · [Format](../../QFOLD-V7.md) · [Native build and notices](BUILD.md)
 
 **Compact took 555 ms to extract the 23 one-frame inputs, down from 1,504 ms for v7 Small.** It also saved 165,404 archive bytes. The released Fast preset still led at 197 ms. Compact beat 7-Zip on time for 12 of 23 inputs and on both size and time for 10.
 
