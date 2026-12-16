@@ -24,6 +24,18 @@ def verify_pair(args, src, size, sha, old, new):
     if args.previous_revision >= 7:
         # Revision 8 can use parallelism within a single old native frame.
         restore(args, src, "compact-parallel", old, ",".join(keys))
+    with new.open("rb") as stream:
+        header = stream.read(8)
+    if header == b"Q7LAB\r\n" + bytes([args.previous_revision]):
+        # Unchanged format. Test the other direction too, with fingerprints
+        # from this run's local encoder, never from the archive itself.
+        expected, *keys = new.with_suffix(".txt").read_text(encoding="ascii").splitlines()
+        if expected != digest(new):
+            raise ValueError(f"Changed archive for {new.name}")
+        frames(new, size, sha, args.previous_revision, keys)
+        restore(args, src, "previous", new, ",".join(keys))
+        restore(args, src, "previous-parallel", new, ",".join(keys))
+        return
     # The previous reader has no support for the new revision. Check clean rejection
     # even on records that happen to use a shared codec.
     with tempfile.TemporaryDirectory(dir=args.work) as d:
@@ -68,7 +80,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("lab", "work", "previous-lab", "previous-work"):
         parser.add_argument("--" + key, type=lambda s: Path(s).resolve(), required=True)
-    parser.add_argument("--previous-revision", type=int, choices=(5, 6, 7), default=5)
+    parser.add_argument("--previous-revision", type=int, choices=(5, 6, 7, 8), default=5)
     parser.add_argument("--previous-results", type=Path, default=HERE.parent / "v7-restore")
     parser.add_argument("--extra-work", type=lambda s: Path(s).resolve(), help="Also verify the eight whole TARs")
     parser.add_argument("--results", type=Path, default=HERE)

@@ -50,7 +50,7 @@ def compare(args, name, sha, writer, out):
         subprocess.run(cmd, cwd=args.work, check=True, stdout=subprocess.DEVNULL)
     records = {"v7-small": frames(paths["v7-small"], size, sha, 4)}
     trust = {}
-    for key, lab, rev in (("previous", args.previous_lab, args.revision - 1), ("compact", args.lab, args.revision)):
+    for key, lab, rev in (("previous", args.previous_lab, args.previous_revision), ("compact", args.lab, args.revision)):
         target = paths[key]
         prepare(argparse.Namespace(lab=lab, work=args.work), paths["v7-small"], target)
         expected, *ids = target.with_suffix(".txt").read_text(encoding="ascii").splitlines()
@@ -76,8 +76,11 @@ if __name__ == "__main__":
         parser.add_argument("--" + arg, type=lambda s: Path(s).resolve(), required=True)
     parser.add_argument("--parallel-frames", action="store_true")
     parser.add_argument("--revision", type=int, choices=(6, 7, 8), default=6)
+    parser.add_argument("--previous-revision", type=int, choices=(5, 6, 7, 8))
     parser.add_argument("--crates", type=Path, help="Cargo registry cache directory with .crate files")
     args = parser.parse_args()
+    if args.previous_revision is None:
+        args.previous_revision = args.revision - 1
     os.environ.pop(TRUST, None)
     args.work.mkdir(parents=True)
     with args.csv.open("x", newline="", encoding="utf8") as f:

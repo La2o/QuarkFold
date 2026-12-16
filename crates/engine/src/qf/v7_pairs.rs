@@ -132,10 +132,16 @@ pub(super) fn decode(payload: &[u8], n: usize) -> io::Result<Vec<u8>> {
     let params = Params::new(payload[0] as u32, MODEL).map_err(|_| invalid())?;
     let mut coder = SevenZDecoder::new(params, Some(length as u64)).map_err(|_| invalid())?;
     coder.set_finish_stream(true);
-    let mut tokens = vec![0; length];
-    let step = coder
-        .decode(data, true, &mut tokens)
-        .map_err(|_| invalid())?;
+    // At most 5% of raw bytes can expand from one byte to three.
+    // Keep the tokens in the same allocation as the output. Eight bytes
+    // of slack let us issue a fixed-width store for common short words.
+    const WIDTH: usize = 8;
+    // Reserve once but only touch the token prefix while the PPMd
+    // model is live. Grow into the slack after releasing the model.
+    let bound = n + n / 10 + WIDTH;
+    let mut out = Vec::with_capacity(bound);
+    out.resize(length, 0);
+    let step = coder.decode(data, true, &mut out).map_err(|_| invalid())?;
     if step.consumed != data.len()
         || step.produced != length
         || step.status != SevenZStatus::ReachedSize
@@ -143,26 +149,40 @@ pub(super) fn decode(payload: &[u8], n: usize) -> io::Result<Vec<u8>> {
         return Err(invalid());
     }
     drop(coder);
-    // At most 5% of raw bytes can expand from one byte to three.
-    let bound = n + n / 10;
-    let mut out = Vec::with_capacity(bound);
-    for b in tokens {
-        if b < 128 {
-            if out.len() == bound {
-                return Err(invalid());
-            }
-            out.push(b);
+    let mut short = [([0; WIDTH], 0); 256];
+    for (code, (bytes, len)) in short.iter_mut().enumerate() {
+        if code < 128 {
+            bytes[WIDTH - 1] = code as u8;
+            *len = 1;
         } else {
-            let word = &table[b as usize];
-            if word.is_empty() || word.len() > bound - out.len() {
-                return Err(invalid());
+            let word = &table[code];
+            *len = word.len();
+            if *len <= WIDTH {
+                bytes[WIDTH - *len..].copy_from_slice(word);
             }
-            out.extend_from_slice(word);
         }
     }
-    let mut i = 0;
+    out.resize(bound, 0);
+    let mut start = bound;
+    for pos in (0..length).rev() {
+        let code = usize::from(out[pos]);
+        let (bytes, len) = short[code];
+        // Expand backwards. Each unread token needs at least one byte.
+        // Leave those bytes and the fixed-width store padding intact.
+        if len == 0 || pos + len + WIDTH > start {
+            return Err(invalid());
+        }
+        if len <= WIDTH {
+            out[start - WIDTH..start].copy_from_slice(&bytes);
+        } else {
+            out[start - len..start].copy_from_slice(&table[code]);
+        }
+        start -= len;
+    }
+    // Close the remaining gap as part of the existing unescape pass.
+    let mut i = start;
     let mut j = 0;
-    while let Some(k) = out[i..].iter().position(|&b| b == ESC) {
+    while let Some(k) = memchr::memchr(ESC, &out[i..]) {
         if i + k + 2 >= out.len() || out[i + k + 2] > 1 {
             return Err(invalid());
         }
@@ -206,6 +226,39 @@ mod tests {
         }
         assert!(encode(&raw, HEADER)?.is_none());
         assert!(encode(&[255; 8192], 8192)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn expand_up_to_escape_limit_without_overwriting_unread_tokens() -> io::Result<()> {
+        // Build a record with exactly 5% escapes followed by 9,500 ASCII
+        // bytes. Long words consume the initial gap, leaving only the
+        // fixed-width store padding between read and write positions.
+        let mut header = vec![b'a'; HEADER];
+        header[0] = 5;
+        for (i, code) in [255, 254, 253].into_iter().enumerate() {
+            header[7 + i * 2..9 + i * 2].fill(code);
+        }
+        let mut tokens = [ESC, 0, 1].repeat(500);
+        tokens.extend([253, 254]);
+        tokens.extend([252; 593]);
+        header[1..5].copy_from_slice(&(tokens.len() as u32).to_le_bytes());
+        let params = Params::new(5, MODEL).map_err(io::Error::other)?;
+        let mut encoder = SevenZEncoder::new(params).map_err(io::Error::other)?;
+        let mut bytes = vec![0; tokens.len()];
+        let step = encoder
+            .encode(&tokens, &mut bytes)
+            .map_err(io::Error::other)?;
+        assert_eq!(step.consumed, tokens.len());
+        let end = encoder
+            .finish(&mut bytes[step.produced..], false)
+            .map_err(io::Error::other)?;
+        assert!(end.done);
+        header.extend_from_slice(&bytes[..step.produced + end.produced]);
+        let mut expected = vec![128; 500];
+        expected.resize(10_000, b'a');
+        assert_eq!(decode(&header, expected.len())?, expected);
+        assert!(decode(&header, expected.len() - 1).is_err());
         Ok(())
     }
 

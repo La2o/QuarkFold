@@ -191,8 +191,33 @@ impl WriterBits {
             }
         }
     }
+
+    // Scan symbols use at most 16 Huffman bits and 11 amplitude bits.
+    // Keeping at most 31 pending bits leaves room for one whole symbol.
+    fn put_scan(&mut self, v: u32, n: u8) {
+        debug_assert!(n <= 27 && self.held < 32);
+        self.bits = (self.bits << n) | u64::from(v);
+        self.held += n;
+        if self.held >= 32 {
+            self.held -= 32;
+            let chunk = (self.bits >> self.held) as u32;
+            // A zero byte in !chunk means a marker byte needs stuffing.
+            // The common case writes four bytes without per-byte branches.
+            if (!chunk).wrapping_sub(0x0101_0101) & chunk & 0x8080_8080 == 0 {
+                self.bytes.extend_from_slice(&chunk.to_be_bytes());
+            } else {
+                for byte in chunk.to_be_bytes() {
+                    self.bytes.push(byte);
+                    if byte == 255 {
+                        self.bytes.push(0);
+                    }
+                }
+            }
+        }
+    }
+
     fn finish(mut self, stuff: bool) -> Vec<u8> {
-        let n = (8 - self.held) & 7;
+        let n = (8 - (self.held & 7)) & 7;
         self.put((1 << n) - 1, n, stuff);
         self.bytes
     }
@@ -345,7 +370,13 @@ fn unpack(mut src: &[u8], n: usize) -> Option<Vec<u8>> {
     if zstd::zstd_safe::find_frame_compressed_size(side) != Ok(side.len()) {
         return None;
     }
-    let envelope = zstd::bulk::decompress(side, n).ok()?;
+    // Reuse this allocation for the restored scan, retaining the prefix
+    // in place. Leave room for four stuffed bytes before the length check.
+    let mut envelope = Vec::with_capacity(n + 8);
+    zstd::bulk::Decompressor::new()
+        .ok()?
+        .decompress_to_buffer(side, &mut envelope)
+        .ok()?;
     let expected = n.checked_sub(envelope.len())?;
     if expected < MIN_SCAN {
         return None;
@@ -390,12 +421,12 @@ fn unpack(mut src: &[u8], n: usize) -> Option<Vec<u8>> {
     if !(LOW..LOW << 8).contains(&state) {
         return None;
     }
-    // Leave room for one stuffed 27-bit code before checking the limit.
+    let suffix = envelope.split_off(scan.start);
     let mut out = WriterBits {
-        bytes: Vec::with_capacity(n + 8),
+        bytes: envelope,
         ..Default::default()
     };
-    out.bytes.extend_from_slice(&envelope[..scan.start]);
+
     let end = scan.start + expected;
     let mut remaining = 2 * n;
     scan.visit(|ctx, table| {
@@ -416,7 +447,7 @@ fn unpack(mut src: &[u8], n: usize) -> Option<Vec<u8>> {
             return None;
         }
         let word = (u32::from(code.bits) << lower) | amps.read(lower)?;
-        out.put(word, code.width + lower, true);
+        out.put_scan(word, code.width + lower);
         if out.bytes.len() > end {
             return None;
         }
@@ -429,7 +460,7 @@ fn unpack(mut src: &[u8], n: usize) -> Option<Vec<u8>> {
     if output.len() != end {
         return None;
     }
-    output.extend_from_slice(&envelope[scan.start..]);
+    output.extend_from_slice(&suffix);
     Some(output)
 }
 
@@ -478,6 +509,22 @@ mod tests {
         raw.extend([255, 217]);
         raw.extend(b"suffix");
         raw
+    }
+
+    #[test]
+    fn buffered_scan_matches_byte_writer_for_stuffing_and_padding() {
+        for tail in 0..32 {
+            let mut direct = WriterBits::default();
+            let mut buffered = WriterBits::default();
+            for width in (1..=27).chain(std::iter::repeat_n(1, tail)) {
+                let ones = (1 << width) - 1;
+                for word in [ones, 0, ones & 0x55aa_ffff] {
+                    direct.put(word, width, true);
+                    buffered.put_scan(word, width);
+                }
+            }
+            assert_eq!(buffered.finish(true), direct.finish(true));
+        }
     }
 
     #[test]

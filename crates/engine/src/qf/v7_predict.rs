@@ -128,34 +128,78 @@ pub(super) fn decode(data: &[u8], n: usize) -> io::Result<Vec<u8>> {
     {
         return Err(invalid());
     }
-    let planes = zstd::bulk::decompress(compressed, n)?;
+    let mut planes = zstd::bulk::decompress(compressed, n)?;
     if planes.len() != n {
         return Err(invalid());
     }
-    let mut out = vec![0; n];
-    let pairs = n / 2;
+
+    restore(&mut planes, stride, *mode == 1);
+    Ok(planes)
+}
+
+fn restore(planes: &mut [u8], stride: usize, mean: bool) {
+    let pairs = planes.len() / 2;
+    // Keep only the low-byte plane as scratch. At sample i the high byte
+    // is at pairs + i, at or beyond output byte 2*i + 1. Read it before
+    // writing the sample. The odd literal tail never moves.
+    let low = planes[..pairs].to_vec();
+    if mean {
+        restore_words::<true>(planes, &low, stride);
+    } else {
+        restore_words::<false>(planes, &low, stride);
+    }
+}
+
+fn restore_words<const MEAN: bool>(out: &mut [u8], low: &[u8], stride: usize) {
+    let pairs = low.len();
+    assert!(out.len() >= 2 * pairs);
     let (mut left, mut diagonal) = (0, 0);
-    for i in 0..pairs {
+    for (i, &lo) in low.iter().enumerate() {
         let above = if i >= stride {
-            word(&out, i - stride)
+            word(out, i - stride)
         } else {
             0
         };
-        let code = u16::from_le_bytes([planes[i], planes[i + pairs]]);
+        let code = u16::from_le_bytes([lo, out[pairs + i]]);
         let delta = (code >> 1) ^ 0u16.wrapping_sub(code & 1);
-        let sample = predict(left, above, diagonal, *mode == 1).wrapping_add(delta);
+        let sample = if MEAN {
+            predict(left, above, diagonal, true).wrapping_add(delta)
+        } else {
+            // sum - median(left, above, diagonal) is the median edge
+            // predictor. Clamp left between the two previous-row samples
+            // so the bounds do not depend on the previous iteration.
+            let (l, a, d) = (i32::from(left), i32::from(above), i32::from(diagonal));
+            let median = l.clamp(a.min(d), a.max(d));
+            (l + a + i32::from(delta) - median) as u16
+        };
         [out[2 * i], out[2 * i + 1]] = sample.to_le_bytes();
         (left, diagonal) = (sample, above);
     }
-    if !n.is_multiple_of(2) {
-        out[n - 1] = planes[n - 1];
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn in_place_predictor_matches_encoder_across_strides_and_tails() {
+        let mut seed = 71u32;
+        let bytes: Vec<_> = (0..2 * MIN_WORDS + 1)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 24) as u8
+            })
+            .collect();
+        for raw in [&bytes[..bytes.len() - 1], bytes.as_slice()] {
+            for stride in [8, 31, MAX_STRIDE] {
+                for mean in [false, true] {
+                    let mut planes = transform(raw, stride, mean);
+                    restore(&mut planes, stride, mean);
+                    assert_eq!(planes, raw);
+                }
+            }
+        }
+    }
 
     #[test]
     fn predicts_arbitrary_width_and_respects_limit() -> io::Result<()> {
