@@ -475,18 +475,20 @@ fn run(action: Action, job: &Job) -> anyhow::Result<()> {
         }
         Action::Bench { inputs, .. } => {
             println!(
-                "{:<12} {:>14} {:>10} {:>13} {:>13}",
-                "Format", "Bytes", "Packed %", "Pack MiB/s", "Test MiB/s"
+                "{:<12} {:>14} {:>10} {:>13} {:>13} {:>13}",
+                "Format", "Bytes", "Packed %", "Pack MiB/s", "Test MiB/s", "Saved MiB/s"
             );
             return engine::benchmark(&inputs, job, |m| {
                 let mib = m.summary.bytes as f64 / 1048576.0;
                 println!(
-                    "{:<12} {:>14} {:>10.1} {:>13.1} {:>13.1}",
+                    "{:<12} {:>14} {:>10.1} {:>13.1} {:>13.1} {:>13}",
                     m.format.ext(),
                     m.summary.packed,
                     m.summary.packed as f64 * 100.0 / m.summary.bytes.max(1) as f64,
                     mib / m.packing.as_secs_f64(),
-                    mib / m.testing.as_secs_f64()
+                    mib / m.testing.as_secs_f64(),
+                    m.saved_mib_per_sec()
+                        .map_or_else(|| "-".into(), |r| format!("{r:.2}"))
                 );
             });
         }

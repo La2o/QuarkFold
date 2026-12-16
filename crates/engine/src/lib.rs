@@ -496,6 +496,37 @@ pub struct Measurement {
     pub packing: Duration,
     pub testing: Duration,
 }
+impl Measurement {
+    /// Net space saved per second of creation, including archive overhead.
+    /// Expansion is negative. An unmeasurable duration has no rate.
+    pub fn saved_mib_per_sec(&self) -> Option<f64> {
+        if self.packing.is_zero() {
+            return None;
+        }
+        let saved = i128::from(self.summary.bytes) - i128::from(self.summary.packed);
+        Some(saved as f64 / 1_048_576. / self.packing.as_secs_f64())
+    }
+}
+
+#[test]
+fn savings_rate_includes_overhead_and_expansion() {
+    let mut row = Measurement {
+        format: Format::Qf,
+        summary: Summary {
+            count: 1,
+            bytes: 4 << 20,
+            packed: 1 << 20,
+        },
+        packing: Duration::from_millis(500),
+        testing: Duration::from_secs(10),
+    };
+    assert_eq!(row.saved_mib_per_sec(), Some(6.));
+    row.summary.packed = 5 << 20;
+    assert_eq!(row.saved_mib_per_sec(), Some(-2.));
+    row.packing = Duration::ZERO;
+    assert_eq!(row.saved_mib_per_sec(), None);
+}
+
 pub fn benchmark(paths: &[PathBuf], job: &Job, mut report: impl FnMut(Measurement)) -> Result<()> {
     run_trials(paths, job, false, &mut report).map(|_| ())
 }

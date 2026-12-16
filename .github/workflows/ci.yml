@@ -17,6 +17,11 @@ jobs:
         run: |
           python -B .github/test_consent.py
           cmp LICENSE.md zarr/LICENSE.md
+          python -B benchmarks/efficiency/test_report.py
+          python -B benchmarks/efficiency/report.py
+          git diff --exit-code -- benchmarks/efficiency
+      - run: cargo fmt --manifest-path android/native/Cargo.toml --check
+      - run: cargo clippy --manifest-path android/native/Cargo.toml --locked --all-targets -- -D warnings
       - run: cargo fmt --manifest-path zarr/Cargo.toml --check
       - run: cargo clippy --manifest-path zarr/Cargo.toml --locked --all-targets -- -D warnings
       - run: python -m pip install ./zarr pytest
@@ -26,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
