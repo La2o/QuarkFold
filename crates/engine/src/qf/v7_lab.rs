@@ -256,7 +256,7 @@ fn decode_other(tag: u8, data: Vec<u8>, len: usize, crc: u32) -> io::Result<Vec<
         RAW if data.len() == len => data,
         PAIRS => pairs::decode(&data, len)?,
         LANES => lanes::decode(&data, len)?,
-        PREDICT => predict::decode(&data, len)?,
+        PREDICT => predict::decode(data, len)?,
         BROTLI | BRANCH_BROTLI => {
             let mut bytes = decode_brotli(&data, len)?;
             if tag == BRANCH_BROTLI {
@@ -264,7 +264,7 @@ fn decode_other(tag: u8, data: Vec<u8>, len: usize, crc: u32) -> io::Result<Vec<
             }
             bytes
         }
-        _ => return decoder::decode_cached(tag, &data, len, crc),
+        _ => return decoder::decode_independent(tag, data.into(), len, crc),
     };
     if crc32fast::hash(&raw) != crc {
         return Err(invalid());
@@ -275,6 +275,21 @@ fn decode_other(tag: u8, data: Vec<u8>, len: usize, crc: u32) -> io::Result<Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owned_payloads_check_lengths_and_crc_before_returning_bytes() -> io::Result<()> {
+        let raw = b"standalone sample".repeat(4096);
+        let packed = zstd::bulk::compress(&raw, 1)?;
+        let crc = crc32fast::hash(&raw);
+        let n = raw.len();
+        assert_eq!(decode(ZSTD, packed.clone(), n, crc)?, raw);
+        for (len, checksum) in [(n - 1, crc), (n + 1, crc), (n, crc ^ 1)] {
+            assert!(decode(ZSTD, packed.clone(), len, checksum).is_err());
+        }
+        assert!(decode(ZSTD, packed[..packed.len() - 1].to_vec(), n, crc).is_err());
+        assert!(decode(super::super::hybrid::PATCH, packed, n, crc).is_err());
+        Ok(())
+    }
 
     #[test]
     fn brotli_requires_exact_stream_size_and_checksum() -> io::Result<()> {

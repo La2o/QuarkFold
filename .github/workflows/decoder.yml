@@ -1,5 +1,13 @@
 name: Paired Silesia readers
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Reader baseline
+        type: choice
+        options:
+          - df480daa13b7036bf38427e39550da342eadef44
+          - daa96347a17c96e180e77029db4bc2b18ab488cf
 permissions:
   contents: read
 jobs:
@@ -14,7 +22,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: daa96347a17c96e180e77029db4bc2b18ab488cf
+          ref: ${{ inputs.baseline }}
           path: baseline
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
