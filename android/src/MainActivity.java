@@ -2,6 +2,7 @@ package io.github.la2o.quarkfold;
 
 import android.app.Activity;
 import android.content.*;
+import android.content.res.AssetFileDescriptor;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.*;
@@ -9,6 +10,9 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.*;
 import android.provider.*;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
@@ -290,8 +294,18 @@ public final class MainActivity extends Activity {
   private void writeDocument(File file, Uri uri, AtomicBoolean token) throws IOException {
     JobStorage.check(token);
     try (InputStream in = new FileInputStream(file);
-         OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
-      JobStorage.copy(in, out, token, null);
+         AssetFileDescriptor doc = getContentResolver().openAssetFileDescriptor(uri, "wt")) {
+      if (doc == null)
+        throw new IOException("Provider unavailable");
+      try (FileOutputStream out = doc.createOutputStream()) {
+        // A cached read can still match when the backing volume has already
+        // run out of space. Ask the filesystem to finish writes before success.
+        FileDescriptor fd = out.getFD();
+        boolean regular = OsConstants.S_ISREG(Os.fstat(fd).st_mode);
+        JobStorage.export(in, out, token, regular ? fd::sync : null);
+      }
+    } catch (ErrnoException e) {
+      throw new IOException("Cannot inspect the destination", e);
     }
   }
   private void export(File dir, Uri parent, AtomicBoolean token) throws IOException {

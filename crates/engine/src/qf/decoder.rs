@@ -78,7 +78,11 @@ impl Block {
             && self.crc == frame.crc
     }
 
-    fn decode(mut self) -> io::Result<Self> {
+    fn decode(self) -> io::Result<Self> {
+        self.decode_with_ppm(&mut None)
+    }
+
+    fn decode_with_ppm(mut self, ppm: &mut Option<ppmd_turbo::SevenZDecoder>) -> io::Result<Self> {
         // Reusing an almost-large-enough slot must not double its allocation.
         if matches!(self.kind, ZSTD | SHUFFLE | DELTA16) && self.bytes.capacity() < self.len {
             self.bytes = Vec::with_capacity(self.len.next_multiple_of(64 << 10));
@@ -111,7 +115,7 @@ impl Block {
                 }
             }
             super::dense::LZMA..=super::dense::SHUFFLED => {
-                super::dense::decode(self.kind, &self.payload, self.len, &mut self.bytes)?;
+                super::dense::decode(self.kind, &self.payload, self.len, &mut self.bytes, ppm)?;
                 // Dense frames take much longer than buffer allocation. Do not
                 // pin compressed data while waiting for earlier frames to finish.
                 if self.len >= (1 << 20) {
@@ -357,6 +361,8 @@ pub(crate) struct Decoder<R> {
     pool: Option<rayon::ThreadPool>,
     pending: VecDeque<Pending>,
     current: Option<Block>,
+    // Only the synchronous path holds a model between consecutive PPMd frames.
+    serial_ppm: Option<ppmd_turbo::SevenZDecoder>,
     pos: usize,
     checksum: crc32fast::Hasher,
     bytes: u64,
@@ -434,6 +440,7 @@ impl<R: Read> Decoder<R> {
             pool,
             pending: VecDeque::new(),
             current: None,
+            serial_ppm: None,
             pos: 0,
             checksum: crc32fast::Hasher::new(),
             bytes: 0,
@@ -525,11 +532,14 @@ impl<R: Read> Decoder<R> {
             let jobs = jobs.clone();
             let tx = self.finished.0.clone();
             pool.spawn_fifo(move || {
+                // This batch is exclusively PPMd. Each lane owns one model,
+                // released as soon as the lane exhausts its queue.
+                let mut ppm = None;
                 loop {
                     let Some((id, block)) = jobs.lock().unwrap().pop() else {
                         break;
                     };
-                    if tx.send((id, block.decode())).is_err() {
+                    if tx.send((id, block.decode_with_ppm(&mut ppm))).is_err() {
                         break;
                     }
                 }
@@ -556,7 +566,18 @@ impl<R: Read> Decoder<R> {
             } else {
                 Vec::new()
             });
-            if self.history.len() > super::hybrid::WINDOW {
+            // Only PATCH frames can look back. If the next k queued tags are
+            // independent, the earliest possible reference is k + 1 frames
+            // away. Drop only the unreachable prefix. Reverse distances to
+            // the remaining slots (including empty ones) stay unchanged.
+            let independent = self
+                .pending
+                .iter()
+                .take(super::hybrid::WINDOW)
+                .take_while(|slot| slot.kind != super::hybrid::PATCH)
+                .count();
+            let keep = super::hybrid::WINDOW - independent;
+            while self.history.len() > keep {
                 let old = self.history.pop_front().unwrap();
                 if old.capacity() > b.bytes.capacity() {
                     b.bytes = old;
@@ -568,6 +589,9 @@ impl<R: Read> Decoder<R> {
                 Some(tag) => tag,
                 None => take::<1>(&mut self.input)?[0],
             };
+            if kind & !super::hybrid::RETAIN != super::dense::PPMD {
+                self.serial_ppm = None;
+            }
             if kind == END {
                 if self
                     .expected
@@ -634,7 +658,14 @@ impl<R: Read> Decoder<R> {
                 });
                 self.pending.push_back(Pending { kind, ready: None });
             } else {
-                self.current = Some(block.decode()?);
+                // Do not start caching for a single remaining frame or a
+                // two-frame tail. A short final frame pays little setup cost.
+                let remaining = self.expected.as_ref().map_or(0, ExactSizeIterator::len);
+                let keep = remaining >= 2 || (remaining == 1 && self.serial_ppm.is_some());
+                self.current = Some(block.decode_with_ppm(&mut self.serial_ppm)?);
+                if !keep {
+                    self.serial_ppm = None;
+                }
                 break;
             }
         }
@@ -818,6 +849,62 @@ fn compact_workers_only_reduce_when_the_tail_fits() -> io::Result<()> {
     }
     assert_eq!(compact_workers(8, &jobs), 5);
     assert_eq!(compact_workers(4, &jobs), 4);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn queued_tags_release_only_unreachable_history() -> io::Result<()> {
+    use super::hybrid::{PATCH, RETAIN, WINDOW};
+
+    // Frame 10 is needed by the patch at 18, exactly at the window boundary.
+    // Frame 17 is deliberately not retained, but must count toward distance.
+    let mut wire = crate::indexed::V6.to_vec();
+    let mut index = Vec::new();
+    let mut expected = Vec::new();
+    let mut distance = 0;
+    for i in 0..21 {
+        let raw = vec![if i == 18 { 10 } else { i }; 4096];
+        let (tag, packed) = if i == 18 {
+            let mut patch = vec![1, 0, WINDOW as u8];
+            patch.extend([0; 8]);
+            patch.extend((raw.len() as u32).to_le_bytes());
+            patch.push(0);
+            distance = wire.len() + 13 + 2;
+            (PATCH, patch)
+        } else {
+            (if i == 17 { RAW } else { RAW | RETAIN }, raw.clone())
+        };
+        let frame = Frame {
+            raw: raw.len() as u32,
+            packed: packed.len() as u32,
+            crc: crc32fast::hash(&raw),
+        };
+        wire.push(tag);
+        for n in [frame.raw, frame.packed, frame.crc] {
+            wire.extend(n.to_le_bytes());
+        }
+        wire.extend(packed);
+        index.push(frame);
+        expected.extend(raw);
+    }
+    wire.push(END);
+    wire.extend((expected.len() as u64).to_le_bytes());
+    wire.extend(crc32fast::hash(&expected).to_le_bytes());
+    for workers in [1, 2, 4, 8] {
+        let mut reader = Decoder::open(&wire[..], workers, Some(index.clone()), 64)?;
+        let mut out = vec![0; 4096 * 10];
+        reader.read_exact(&mut out)?;
+        if workers == WINDOW {
+            // Eight already queued independent frames exclude all history.
+            assert!(reader.history.is_empty());
+        }
+        reader.read_to_end(&mut out)?;
+        assert_eq!(out, expected);
+    }
+    wire[distance] += 1;
+    let mut invalid = Decoder::open(&wire[..], 8, Some(index), 64)?;
+    assert!(invalid.read_to_end(&mut Vec::new()).is_err());
     Ok(())
 }
 
@@ -1021,6 +1108,55 @@ fn a_deferred_model_tag_survives_draining_mixed_frames() -> io::Result<()> {
     assert_eq!(reader.deferred_tag, Some(model));
     reader.read_to_end(&mut restored)?;
     assert_eq!(restored, original);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn serial_ppm_cache_starts_only_for_longer_streams_and_drops_at_boundaries() -> io::Result<()> {
+    use std::io::Write;
+
+    let raw = b"Separate streams in a compact archive. ".repeat(512);
+    let mut encoder = ppmd_rust::Ppmd7Encoder::new(Vec::new(), 8, super::dense::MODEL)
+        .map_err(io::Error::other)?;
+    encoder.write_all(&raw)?;
+    let packed = encoder.finish(false)?;
+    for (count, tail) in [(1, false), (2, false), (3, false), (5, true)] {
+        let mut wire = crate::indexed::V6.to_vec();
+        let mut index = Vec::new();
+        for i in 0..count {
+            let (tag, data) = if tail && i == 2 {
+                (RAW, &raw)
+            } else {
+                (super::dense::PPMD, &packed)
+            };
+            let frame = Frame {
+                raw: raw.len() as u32,
+                packed: data.len() as u32,
+                crc: crc32fast::hash(&raw),
+            };
+            wire.push(tag);
+            for n in [frame.raw, frame.packed, frame.crc] {
+                wire.extend(n.to_le_bytes());
+            }
+            wire.extend(data);
+            index.push(frame);
+        }
+        let original = raw.repeat(count);
+        wire.push(END);
+        wire.extend((original.len() as u64).to_le_bytes());
+        wire.extend(crc32fast::hash(&original).to_le_bytes());
+        let mut serial = Decoder::open(wire.as_slice(), 1, Some(index), 64)?;
+        for i in 0..count {
+            serial.next()?;
+            // The middle RAW frame breaks the run. The two remaining
+            // independent streams must not start another cached model.
+            assert_eq!(serial.serial_ppm.is_some(), count >= 3 && i < 2);
+            assert_eq!(serial.current.as_ref().unwrap().bytes, raw);
+        }
+        serial.next()?;
+        assert!(serial.serial_ppm.is_none());
+    }
     Ok(())
 }
 

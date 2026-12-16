@@ -21,6 +21,7 @@ struct Span {
     end: u64,
     width: usize,
     dst: u64,
+    ready: u64,
     len: usize,
     kind: u8,
     payload: Vec<u8>,
@@ -126,6 +127,7 @@ impl Plan {
                 end,
                 width,
                 dst,
+                ready: 0,
                 len,
                 kind,
                 payload,
@@ -139,6 +141,16 @@ impl Plan {
         spans.sort_unstable_by_key(|s| (s.end, s.dst));
         let needed = spans.last().map_or(0, |s| s.end);
         let scatter = !fits_pending(&spans);
+        if scatter {
+            // Every destination byte belongs to exactly one span. After a
+            // write, the smallest remaining destination marks the end of
+            // the completed prefix, even for repeated base references.
+            let mut ready = size;
+            for span in spans.iter_mut().rev() {
+                span.ready = ready;
+                ready = ready.min(span.dst);
+            }
+        }
         Ok(Some(Self {
             spans,
             needed,
@@ -208,9 +220,11 @@ impl Plan {
             prefix: 0,
         };
         extract_v6_file_to(path, &mut sink, job)?;
-        if let Some(writer) = sink.staged.take() {
-            writer.finish()?;
-        }
+        let result = if let Some(writer) = sink.staged.take() {
+            writer.finish()?
+        } else {
+            (Hash::from(sink.target.finalize()), sink.prefix, 0)
+        };
         ensure!(
             sink.base.finish()? == self.base_hash,
             "Base digest mismatch"
@@ -221,24 +235,12 @@ impl Plan {
                 && sink.out.metadata()?.len() == self.size,
             "Incomplete output"
         );
-        // Already hashed any contiguous prefix as it was written. Out-of-order
-        // writes need one final sequential read of the remainder.
-        if sink.prefix < self.size {
-            sink.out.seek(SeekFrom::Start(sink.prefix))?;
-            let mut remaining = self.size - sink.prefix;
-            sink.window.resize(MAX, 0);
-            while remaining > 0 {
-                let n = remaining.min(MAX as u64) as usize;
-                sink.out.read_exact(&mut sink.window[..n])?;
-                sink.target.update(&sink.window[..n]);
-                remaining -= n as u64;
-            }
-        }
+        let (hash, hashed, reread) = result;
         ensure!(
-            Hash::from(sink.target.finalize()) == self.output_hash,
+            hashed == self.size && hash == self.output_hash,
             "Output digest mismatch"
         );
-        Ok(self.size - sink.prefix)
+        Ok(reread)
     }
 }
 
@@ -272,16 +274,22 @@ impl DigestQueue<'_> {
 const WRITE_BUFFER: usize = 1 << 20;
 // Coalesce adjacent chunks into two reusable buffers. Both channels hold both
 // buffers. Closing either side during error unwinding cannot strand a sender.
+struct Block {
+    offset: u64,
+    ready: u64,
+    bytes: Vec<u8>,
+}
+
 struct Writes<'a> {
-    send: SyncSender<(u64, Vec<u8>)>,
+    send: SyncSender<Block>,
     free: Receiver<Vec<u8>>,
-    worker: thread::ScopedJoinHandle<'a, io::Result<()>>,
-    pending: Option<(u64, Vec<u8>)>,
+    worker: thread::ScopedJoinHandle<'a, io::Result<(Hash, u64, u64)>>,
+    pending: Option<Block>,
 }
 
 impl<'a> Writes<'a> {
     fn new(scope: &'a thread::Scope<'a, '_>, mut file: File) -> Result<Self> {
-        let (send, inbox) = sync_channel::<(u64, Vec<u8>)>(2);
+        let (send, inbox) = sync_channel::<Block>(2);
         let (release, free) = sync_channel(2);
         for _ in 0..2 {
             release.send(Vec::with_capacity(WRITE_BUFFER))?;
@@ -289,19 +297,43 @@ impl<'a> Writes<'a> {
         let worker = thread::Builder::new()
             .name("qfold-output".into())
             .spawn_scoped(scope, move || {
-                let mut pos = 0;
-                for (offset, mut block) in inbox {
+                let mut target = Sha256::new();
+                let (mut pos, mut hashed, mut reread) = (0, 0, 0);
+                for Block {
+                    offset,
+                    ready,
+                    mut bytes,
+                } in inbox
+                {
                     if pos != offset {
                         file.seek(SeekFrom::Start(offset))?;
                     }
-                    file.write_all(&block)?;
-                    pos = offset + block.len() as u64;
-                    block.clear();
-                    if release.send(block).is_err() {
+                    file.write_all(&bytes)?;
+                    pos = offset + bytes.len() as u64;
+                    if offset == hashed {
+                        // This write closed a gap. Hash the current bytes
+                        // directly, then only the adjacent data written
+                        // earlier. Reuse this buffer for the staged read.
+                        target.update(&bytes);
+                        hashed = pos;
+                        while hashed < ready {
+                            let n = (ready - hashed).min(WRITE_BUFFER as u64) as usize;
+                            bytes.resize(n, 0);
+                            file.read_exact(&mut bytes)?;
+                            target.update(&bytes);
+                            hashed += n as u64;
+                            pos = hashed;
+                            reread += n as u64;
+                        }
+                    }
+                    debug_assert_eq!(hashed, ready);
+                    bytes.clear();
+                    if release.send(bytes).is_err() {
                         break;
                     }
                 }
-                file.flush()
+                file.flush()?;
+                Ok((target.finalize().into(), hashed, reread))
             })?;
         Ok(Self {
             send,
@@ -310,12 +342,13 @@ impl<'a> Writes<'a> {
             pending: None,
         })
     }
-    fn write(&mut self, dst: u64, chunk: &[u8]) -> Result<()> {
-        if let Some((offset, block)) = self.pending.as_mut()
-            && *offset + block.len() as u64 == dst
-            && block.len() + chunk.len() <= WRITE_BUFFER
+    fn write(&mut self, dst: u64, ready: u64, chunk: &[u8]) -> Result<()> {
+        if let Some(block) = self.pending.as_mut()
+            && block.offset + block.bytes.len() as u64 == dst
+            && block.bytes.len() + chunk.len() <= WRITE_BUFFER
         {
-            block.extend_from_slice(chunk);
+            block.bytes.extend_from_slice(chunk);
+            block.ready = ready;
             return Ok(());
         }
         if let Some(block) = self.pending.take() {
@@ -323,18 +356,22 @@ impl<'a> Writes<'a> {
         }
         let mut data = self.free.recv()?;
         data.extend_from_slice(chunk);
-        self.pending = Some((dst, data));
+        self.pending = Some(Block {
+            offset: dst,
+            ready,
+            bytes: data,
+        });
         Ok(())
     }
-    fn finish(mut self) -> Result<()> {
+    fn finish(mut self) -> Result<(Hash, u64, u64)> {
         if let Some(block) = self.pending.take() {
             self.send.send(block)?;
         }
         drop(self.send);
-        self.worker
+        Ok(self
+            .worker
             .join()
-            .map_err(|_| anyhow::anyhow!("Output thread stopped"))??;
-        Ok(())
+            .map_err(|_| anyhow::anyhow!("Output thread stopped"))??)
     }
 }
 struct Sink<'a> {
@@ -392,11 +429,7 @@ impl Sink<'_> {
                 &decoded[..]
             };
             if let Some(writer) = &mut self.staged {
-                writer.write(s.dst, chunk)?;
-                if self.prefix == s.dst {
-                    self.target.update(chunk);
-                    self.prefix += chunk.len() as u64;
-                }
+                writer.write(s.dst, s.ready, chunk)?;
             } else if self.prefix == s.dst {
                 self.out.write_all(chunk)?;
                 self.target.update(chunk);
@@ -488,6 +521,36 @@ mod tests {
         assert!(plan.scatter);
         let reread = plan.restore(&arc, &mut out, Job::default())?;
         assert!(reread > 0);
+        out.rewind()?;
+        let mut piece = vec![0; MAX];
+        for pos in offsets {
+            out.read_exact(&mut piece)?;
+            assert!(piece == base[pos..pos + MAX]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scatter_hash_resumes_after_each_closed_gap() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        let base = (0..10 * MAX).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+        let raw = dir.join("raw");
+        fs::write(&raw, &base)?;
+        let arc = dir.join("base.qfold");
+        quarkfold_engine::create(&arc, &[raw], &Job::default())?;
+        // Base order delivers two early runs (three and two blocks). The
+        // second run closes before the final two blocks arrive. Those final
+        // blocks and the middle range are hashed straight from write buffers.
+        let offsets = [3, 0, 1, 2, 4, 7, 5, 6, 8, 9].map(|i| i * MAX);
+        let patch = raw_patch(dir, &base, &offsets)?;
+        let plan = Plan::read(&patch.reopen()?)?.context("Missing plan")?;
+        assert!(plan.scatter);
+        let mut out = tempfile::tempfile_in(dir)?;
+        assert_eq!(
+            plan.restore(&arc, &mut out, Job::default())?,
+            5 * MAX as u64
+        );
         out.rewind()?;
         let mut piece = vec![0; MAX];
         for pos in offsets {

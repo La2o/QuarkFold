@@ -41,6 +41,24 @@ final class JobStorage {
     }
   }
 
+  interface Sync {
+    void finish() throws IOException;
+  }
+
+  static void export(InputStream in, OutputStream out, AtomicBoolean cancelled,
+      Sync sync) throws IOException {
+    copy(in, out, cancelled, null);
+    out.flush();
+    // Pipes have no disk to sync. Their provider handles final persistence.
+    if (sync != null) {
+      try {
+        sync.finish();
+      } catch (IOException failure) {
+        throw new IOException("Cannot finish writing. Check destination space.", failure);
+      }
+    }
+  }
+
   // Run only on the process-wide job executor. Stages from preview 1 used
   // createTempDirectory(cache, "job"). Never traverse links or provider URIs.
   static boolean recover(File cache) throws IOException {

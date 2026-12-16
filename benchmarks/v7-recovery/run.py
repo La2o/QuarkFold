@@ -43,8 +43,22 @@ def source_pairs(root, args):
                 dst.write(b"extra")
         yield "synthetic", new, base
 
+        if args.grouped:
+            # Move a 2 MiB tail to the front of every 8 MiB group. The
+            # completed prefix can advance eight times before the end.
+            base, new = root / "group-base.bin", root / "group-update.bin"
+            data = hashlib.shake_256(b"v7-group-probe").digest(64 << 20)
+            base.write_bytes(data)
+            with new.open("wb") as dst:
+                for start in range(0, len(data), 8 << 20):
+                    cut = start + (6 << 20)
+                    dst.write(data[cut:start + (8 << 20)])
+                    dst.write(data[start:cut])
+            yield "synthetic", new, base
 
-def measure(old, new, platform, current, base, root, writer, stream, cache_reader=None):
+
+def measure(old, new, platform, current, base, root, writer, stream, cache_reader=None,
+            record_rereads=False):
     def retain(src, name, *args):
         subprocess.run([old, "retain", src, root / name, *args], check=True,
                        stdout=subprocess.DEVNULL, cwd=root)
@@ -111,11 +125,11 @@ def measure(old, new, platform, current, base, root, writer, stream, cache_reade
                         if scratch != expected_scratch:
                             raise ValueError("Unexpected spill")
                 extra = []
-                if cache_reader:
+                if cache_reader or record_rereads:
                     # Earlier builds lack the reread counter. Keep those
                     # entries blank rather than assuming no bytes were read.
                     replay = ""
-                    if refs and (method == "new" or b"target_reread_bytes=" in report):
+                    if refs and (record_rereads or method == "new" or b"target_reread_bytes=" in report):
                         match = re.search(rb"target_reread_bytes=(\d+)", report)
                         if not match or int(match[1]) > len(expected):
                             raise ValueError("Missing or invalid output reread count")
@@ -134,7 +148,15 @@ def main():
                    help="Compare the bounded cache to scheduled recovery. Add the 96 MiB seek case.")
     p.add_argument("--cache-reader", type=Path,
                    help="Add the e8d463a reader, use eight four-way rounds and record target rereads.")
+    p.add_argument("--record-rereads", action="store_true",
+                   help="Require logical output reread counts on both patch readers.")
+    p.add_argument("--grouped", action="store_true",
+                   help="Include a 64 MiB file with eight local moves in the stream test.")
     args = p.parse_args()
+    if args.grouped and not args.stream:
+        p.error("--grouped requires --stream")
+    if args.record_rereads and (not args.stream or args.cache_reader):
+        p.error("--record-rereads requires --stream and two readers without --cache-reader")
     if args.cache_reader:
         if not args.stream:
             p.error("--cache-reader requires --stream")
@@ -146,7 +168,7 @@ def main():
     fields = ("platform name base_sha256 new_sha256 base_bytes new_bytes "
               "compressed_base full_bytes selected selected_bytes mode run "
               "position restore_ms peak_kib base_scratch_bytes").split()
-    if args.cache_reader:
+    if args.cache_reader or args.record_rereads:
         fields.append("target_reread_bytes")
     writer.writerow([*fields, "verified"])
     with tempfile.TemporaryDirectory() as folder:
@@ -154,7 +176,7 @@ def main():
         for platform, current, base in source_pairs(root, args):
             with tempfile.TemporaryDirectory(dir=root) as pair:
                 measure(old, new, platform, current, base, Path(pair), writer, args.stream,
-                        args.cache_reader)
+                        args.cache_reader, args.record_rereads)
 
 
 if __name__ == "__main__":

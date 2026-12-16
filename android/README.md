@@ -6,6 +6,9 @@ This preview targets Android 8.0 or newer on ARM64 and x86-64. It uses the deskt
 
 The GitHub preview APK uses a dedicated signing key. The SHA-256 fingerprint of its signing certificate is `432e9d7a278151427480b0357d839b2a0d40b3a2864c8cb2deb9245136959685`.
 
+> [!WARNING]
+> On a nearly full SD card, Android can report a completed save while the archive on disk is incomplete. The development build checks for delayed write errors on regular files. With the published 0.8.0 preview, keep your originals and verify the saved archive after remounting the card before relying on it.
+
 ## Try a round trip
 
 1. Select **QFold v6**, **ZIP** or **7Z** and tap **Choose files**. Pick one or more files with distinct names. Keep the matching file extension when saving.
@@ -19,6 +22,7 @@ These changes follow the published 0.8.0 preview. Build from this checkout to tr
 
 - Tap **Cancel** at the top of the screen while creating, listing, testing or extracting. QuarkFold checks for cancellation between copies and at engine checkpoints. A slow document provider or a busy codec can take time to stop.
 - Each save suggests a timestamped name so a previous attempt is less likely to cause a collision. Keep the extension at the end of the name. Some providers append a number after the extension when a name already exists.
+- For regular files, QuarkFold asks Android to [finish writing to storage](https://developer.android.com/reference/java/io/FileDescriptor#sync()) before reporting success. The app skips that step for pipes. A cloud provider may still need to upload data after QuarkFold finishes copying.
 - If Android stops the process, reopen QuarkFold. The app clears abandoned job folders in its private cache. It leaves documents and folders at the destination alone. Check for a partial or empty result and restart the job with a new destination. Jobs cannot resume partway through.
 - QuarkFold checks the reported size of each input, rechecks free space while copying and sets the extraction limit from available cache space. These checks allow 16 MiB of headroom. This space is not reserved by Android. Archive creation, filesystem overhead, other apps or provider quotas can still exhaust storage. If a job stops, free up space before retrying.
 
@@ -41,7 +45,7 @@ bash android/test-host.sh
 bash android/build.sh
 ```
 
-The host tests need Rust and a JDK. They cover QFold v6, ZIP and 7z creation, listing, integrity testing, byte-exact extraction, truncated archives and over-budget restores. The JVM test uses the real JNI library to cancel compression and check that a late cancellation leaves the next job alone. It also simulates storage exhaustion and verifies cleanup with unrelated files and symbolic links.
+The host tests need Rust and a JDK. They cover QFold v6, ZIP and 7z creation, listing, integrity testing, byte-exact extraction, truncated archives and over-budget restores. The JVM test uses the real JNI library to cancel compression and check that a late cancellation leaves the next job alone. It also simulates storage exhaustion during input and at the final write, exercises the pipe fallback and verifies cleanup with unrelated files and symbolic links.
 
 The build writes `android/target/QuarkFold-Android-preview.apk` and verifies its signature. Local builds use a development key under `~/.android/`. Published previews use a separate signing key. Use a separate emulator for development builds to avoid a signing conflict with an installed preview. For release builds the script expects absolute paths in `QF_ANDROID_KEY`, `QF_ANDROID_PASS_FILE` and `QF_NOTICES`. Keep signing material outside the repository.
 
@@ -65,4 +69,14 @@ On 16 December 2026 the x86-64 development build passed three checks on a fresh 
 
 After the naming change, retries with timestamped names worked. Desktop QuarkFold 0.8.0 restored the 192 MiB input from the Android QFold v6 archive byte for byte. Standalone 7-Zip 26.06 restored a separate 20-byte file from a timestamped Android 7z archive.
 
-The sparse-file check covers the size preflight. Actual disk exhaustion during export, provider-specific interruptions and physical ARM64 tests remain open.
+### Full SD card and interrupted export
+
+A separate Android 15 x86-64 emulator used 12 GiB of internal storage and a disposable 256 MiB virtual SD card. These checks used the local document picker. Only the virtual card ran out of space.
+
+To reproduce, use a fresh emulator with no personal files. Create an empty 256 MiB card image with the Android SDK's `mksdcard` and pass it to the emulator with `-sdcard`. Check that Android lists the separate volume before copying a temporary filler file to it. Leave enough host disk space for both the private copy and the exported files. Keep the original inputs on internal storage.
+
+1. Leave about 82 MiB free on the card, then save a QFold archive of 128 MiB of random input. Before the fix, QuarkFold reported success. The cached file passed an immediate archive test at 134,218,613 bytes. Only 85,987,328 bytes actually reached the card. After reboot the CLI rejected the truncated trailer.
+2. Repeat with the updated export code. The app reported a write failure and warned about the incomplete destination. It removed its private staging files and preserved an unrelated file on the card. After freeing 170 MiB, a retry to a fresh name succeeded. The Linux CLI extracted the copy from the backing volume and `cmp` verified all 134,217,728 bytes.
+3. On internal storage, archive a 4,097 MiB sparse file with distinct markers at both ends. The app created and tested a 159,999-byte archive and listed the full 4,296,015,872-byte member. Force-stopping the app during extraction left 2,259,681,280 bytes at the destination. On restart QuarkFold removed the abandoned private copy, displayed a warning and left the partial destination intact. Retrying extraction to the same parent created a separate folder. On Android, `cmp` verified every restored byte against the original and the private cache was clear of job data.
+
+Physical ARM64 and cloud-provider tests remain open. A successful local write cannot guarantee that a provider finishes a later upload.
