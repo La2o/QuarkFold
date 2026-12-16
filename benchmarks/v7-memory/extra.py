@@ -1,4 +1,4 @@
-"""Two additional whole TARs, measured separately from the tuning inputs."""
+"""Whole TAR controls, optionally including additional Cargo packages."""
 import argparse
 import csv
 import gzip
@@ -17,9 +17,23 @@ CASES = {
 }
 
 
+# Fixed before the v7 mixed-frame extraction trials. Keep the compressed
+# package intact and restore the entire uncompressed TAR byte for byte.
+PACKAGES = {
+    "rar-reader-0.1.0": "8e06b01dd812d2944750243fada280471e1403d72482b6164332480c3b6b3c52",
+    "lzma-turbo-0.12.2": "90ace45702106daa51c2b7a972bf2b8c1c38e700db0656494154a857115836dc",
+    "winit-0.30.13": "dc2e47595644fba13beb3c27f8423684ad6053a8efea961c028569f70dc46443",
+    "epaint_default_fonts-0.33.3": "4a1749b0f239c2cea4cb6a9d34c7d82000b9f5636f8f1d1e89fe24fb1b2967ae",
+    "rust-embed-8.14.0": "8b12fd46c28f45544c1b1521df734c7cac0d3082e5c02ad44bae5f2c3704c59c",
+    "window-vibrancy-0.8.1": "f2be2598c680b964f5e8a012d1b21558a2a1afc271f1f8631e297ccdaf29ba00",
+}
+
+
 def compare(args, name, sha, writer):
     src = args.work / f"{name}.tar"
-    with gzip.open(args.inputs / f"{name}.tar.gz", "rb") as stream:
+    archive = (args.crates / f"{name}.crate" if name in PACKAGES
+               else args.inputs / f"{name}.tar.gz")
+    with gzip.open(archive, "rb") as stream:
         src.write_bytes(stream.read())
     if digest(src) != sha:
         raise ValueError(f"Unexpected TAR bytes for {name}")
@@ -36,7 +50,7 @@ def compare(args, name, sha, writer):
         subprocess.run(cmd, cwd=args.work, check=True, stdout=subprocess.DEVNULL)
     records = {"v7-small": frames(paths["v7-small"], size, sha, 4)}
     trust = {}
-    for key, lab, rev in (("previous", args.previous_lab, 5), ("compact", args.lab, 6)):
+    for key, lab, rev in (("previous", args.previous_lab, args.revision - 1), ("compact", args.lab, args.revision)):
         target = paths[key]
         prepare(argparse.Namespace(lab=lab, work=args.work), paths["v7-small"], target)
         expected, *ids = target.with_suffix(".txt").read_text(encoding="ascii").splitlines()
@@ -65,13 +79,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("lab", "previous-lab", "cli", "seven", "work", "inputs", "csv"):
         parser.add_argument("--" + arg, type=lambda s: Path(s).resolve(), required=True)
+    parser.add_argument("--revision", type=int, choices=(6, 7), default=6)
+    parser.add_argument("--crates", type=Path, help="Cargo registry cache directory with .crate files")
     args = parser.parse_args()
     os.environ.pop(TRUST, None)
     args.work.mkdir(parents=True)
     with args.csv.open("x", newline="", encoding="utf8") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(FIELDS)
-        for name, sha in CASES.items():
+        for name, sha in (CASES | PACKAGES if args.crates else CASES).items():
             print(name, flush=True)
             compare(args, name, sha, writer)
             f.flush()

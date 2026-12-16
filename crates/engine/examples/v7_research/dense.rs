@@ -6,7 +6,9 @@ use std::{collections::VecDeque, sync::mpsc::sync_channel};
 pub(super) const MAGIC: &[u8; 8] = b"Q7LAB\r\n\x04";
 
 const PREVIOUS: &[u8; 8] = b"Q7LAB\r\n\x05";
-const COMPACT: &[u8; 8] = b"Q7LAB\r\n\x06";
+const FIELDS: &[u8; 8] = b"Q7LAB\r\n\x06";
+const COMPACT: &[u8; 8] = b"Q7LAB\r\n\x07";
+const MIXED: u8 = 21;
 const BSC: u8 = 17;
 const WRAPPED: u8 = 18;
 
@@ -14,8 +16,12 @@ const WRAPPED: u8 = 18;
 #[path = "bsc.rs"]
 mod bsc;
 
+#[cfg(qfold_bsc)]
+#[path = "mixed.rs"]
+mod mixed;
+
 pub(super) fn recognizes(magic: &[u8; 8]) -> bool {
-    magic == MAGIC || magic == PREVIOUS || magic == COMPACT
+    magic == MAGIC || magic == PREVIOUS || magic == FIELDS || magic == COMPACT
 }
 
 fn optimize(raw: &[u8], kind: u8, data: Vec<u8>) -> Result<(u8, Vec<u8>)> {
@@ -36,6 +42,13 @@ fn optimize(raw: &[u8], kind: u8, data: Vec<u8>) -> Result<(u8, Vec<u8>)> {
         && let Some(packed) = v7_lab::pairs_frame(raw, data.len())?
     {
         return Ok((v7_lab::PAIRS, packed));
+    }
+    #[cfg(qfold_bsc)]
+    if kind == 10
+        && let Some(packed) = mixed::encode(raw, data.len())?
+    {
+        println!("trust={}", bsc::fingerprint(&packed));
+        return Ok((MIXED, packed));
     }
     if kind == 9
         && let Some(packed) = v7_lab::lanes_frame(raw, data.len())?
@@ -131,16 +144,17 @@ fn decode(
     n: usize,
     crc: u32,
 ) -> Result<Vec<u8>> {
-    if matches!(kind, BSC | WRAPPED) {
+    if matches!(kind, BSC | WRAPPED | MIXED) {
         *decoder = v7_lab::Decoder::default();
         #[cfg(qfold_bsc)]
-        return bsc::decode(
-            kind,
-            &data,
-            n,
-            crc,
-            &env::var("QFOLD_BSC_TRUST").unwrap_or_default(),
-        );
+        {
+            let trusted = env::var("QFOLD_BSC_TRUST").unwrap_or_default();
+            return if kind == MIXED {
+                mixed::decode(&data, n, crc, &trusted)
+            } else {
+                bsc::decode(kind, data, n, crc, &trusted)
+            };
+        }
         #[cfg(not(qfold_bsc))]
         bail!("This lab build does not support native BSC frames");
     }
@@ -155,6 +169,8 @@ pub(super) fn restore(
 ) -> Result<()> {
     let left = header(&mut input)?;
     let max_tag = if magic == COMPACT {
+        MIXED
+    } else if magic == FIELDS {
         v7_lab::LANES
     } else if magic == PREVIOUS {
         WRAPPED
@@ -198,19 +214,28 @@ fn records(
         let n = left.min(FRAME as u64) as usize;
         let (kind, data, crc) = frame(&mut input, n, max_tag)?;
         if let Some((scope, workers)) = parallel {
-            // Charge in fortieths of the queue: at most eight light,
-            // five BSC or four other high-memory frames. BSC separately
-            // bounds the temporary memory of its inverse sort.
+            // Plain LZMA keeps a dictionary alongside its output. Limit it
+            // to seven active frames, reserving room for an ordered write.
+            // BSC separately bounds the temporary memory of its inverse sort.
             let cost = match kind {
-                0 | 2 | 9 => 5,
-                BSC | WRAPPED => 8,
-                _ => 10,
+                0 | 2 => 10,
+                9 => 11,
+                BSC | WRAPPED => 16,
+                _ => 20,
             };
-            let budget = 40;
+            let budget = 80;
+            let mut ready = None;
             while used + cost > budget || pending.len() >= workers {
                 let (released, recv) = pending.pop_front().unwrap();
                 used -= released;
-                write(&recv.recv()??)?;
+                let raw = recv.recv()??;
+                // Start the next LZMA decoder before hashing and writing
+                // the last completed frame. Earlier writes stay in order.
+                if kind == 9 && used + cost <= budget {
+                    ready = Some(raw);
+                } else {
+                    write(&raw)?;
+                }
             }
             let (send, recv) = sync_channel(1);
             used += cost;
@@ -218,6 +243,9 @@ fn records(
             scope.spawn_fifo(move |_| {
                 let _ = send.send(decode(&mut v7_lab::Decoder::default(), kind, data, n, crc));
             });
+            if let Some(raw) = ready {
+                write(&raw)?;
+            }
         } else if kind == 9 {
             // Output remains private until the frame and file checks pass.
             serial.stream_lzma(&data, n, crc, &mut write)?;
@@ -284,7 +312,7 @@ mod tests {
             .collect();
         let (tag, data) = optimize(&raw, 9, raw.clone())?;
         assert_eq!(tag, v7_lab::PREDICT);
-        for magic in [MAGIC, PREVIOUS, COMPACT] {
+        for magic in [MAGIC, PREVIOUS, FIELDS, COMPACT] {
             let mut writer = Candidate::new(dir.path(), raw.len() as u64, None, &[], magic)?;
             emit(&mut writer, &raw, tag, &data)?;
             writer
@@ -334,6 +362,7 @@ mod tests {
 
     #[test]
     fn parallel_restore_orders_frames_and_discards_failed_outputs() -> Result<()> {
+        use lzma_rust2::{LzmaOptions, LzmaWriter};
         let dir = tempfile::tempdir()?;
         let archive = dir.path().join("many.q7lab");
         let dest = dir.path().join("restored");
@@ -342,15 +371,22 @@ mod tests {
         wire.extend([0; 5]);
         let mut hash = Sha256::new();
         let mut last_crc = 0;
-        // Exceed the queue bound, then finish with a short raw frame.
+        // Fill the queue with light records. Admitting the last LZMA
+        // record can release two frames, whose writes must stay ordered.
         for i in 0..10u8 {
             let raw = vec![i; if i == 9 { 73 } else { FRAME }];
-            let packed = if i == 9 {
-                raw.clone()
-            } else {
-                zstd::bulk::compress(&raw, 1)?
+            let (kind, packed) = match i {
+                8 => (0, raw.clone()),
+                9 => {
+                    let mut opts = LzmaOptions::with_preset(6);
+                    opts.dict_size = 4096;
+                    let mut encoder = LzmaWriter::new_no_header(Vec::new(), &opts, false)?;
+                    encoder.write_all(&raw)?;
+                    (9, encoder.finish()?)
+                }
+                _ => (2, zstd::bulk::compress(&raw, 1)?),
             };
-            wire.push(if i == 9 { 0 } else { 2 });
+            wire.push(kind);
             wire.extend((raw.len() as u32).to_le_bytes());
             wire.extend((packed.len() as u32).to_le_bytes());
             last_crc = wire.len();
