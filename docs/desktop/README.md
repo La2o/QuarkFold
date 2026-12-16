@@ -23,7 +23,7 @@ For important data, extract a copy to a new folder and check it against the orig
 
 **Compare formats** takes longer and uses temporary disk space. It creates unencrypted copies, so it is unavailable while password protection is selected. See [how comparison works](../../README.md#compare-once-save-your-choice).
 
-In the 0.10.0 development build, compare **Create MiB/s** and **Test MiB/s** to see how quickly QuarkFold processes the original data. Testing checks the archive without writing a restored folder. **Saved MiB/s** measures the space saved for each second spent on creation. Hover over a speed for its elapsed time or use **Copy results** for a spreadsheet.
+In the 0.10.0 development build, compare **Create MiB/s** and **Test MiB/s** to see how quickly QuarkFold processes the original data. Testing checks the archive without writing a restored folder. **Saved MiB/s** measures the space saved for each second spent on creation. Read elapsed time in **Create ms** and **Test ms** or use **Copy results** for a spreadsheet.
 
 ## Folders with links
 

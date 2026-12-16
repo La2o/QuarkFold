@@ -472,7 +472,9 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
                 for h in [
                     "Format",
                     "Create MiB/s",
+                    "Create ms",
                     "Test MiB/s",
+                    "Test ms",
                     "Relative size",
                     "Archive size",
                     "Saved",
@@ -496,6 +498,7 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
                         value(ui, rate.map_or_else(|| "—".into(), |r| format!("{r:.2}")),
                               rate.is_some() && rate == best && original != 0)
                             .on_hover_text(format!("{action} in {} · Original size divided by elapsed time", time_label(elapsed)));
+                        ui.colored_label(c.muted, format!("{:.2}", elapsed.as_secs_f64() * 1000.));
                     }
                     let (rect, _) = ui.allocate_exact_size(vec2(90., 8.), Sense::hover());
                     ui.painter().rect_filled(rect, 3., c.line);
@@ -762,11 +765,11 @@ fn comparison_speeds_fit_the_compact_viewport() {
         packing: Duration::from_millis(10),
         testing: Duration::from_millis(5),
     };
-    for scale in [1., 1.5] {
+    for (scale, dark) in [(1., false), (1., true), (1.5, false), (1.5, true)] {
         let ctx = Context::default();
         let render = || {
             ctx.run(compact_input(scale), |ctx| {
-                let c = Palette::new(true);
+                let c = Palette::new(dark);
                 dialog(ctx, "bench", c).show(ctx, |ui| {
                     ui.set_width((ctx.content_rect().width() - 56.).clamp(580., 844.));
                     ScrollArea::both()
@@ -783,8 +786,12 @@ fn comparison_speeds_fit_the_compact_viewport() {
         for label in [
             "Create MiB/s",
             "400.00",
+            "Create ms",
+            "10.00",
             "Test MiB/s",
             "800.00",
+            "Test ms",
+            "5.00",
             "Saved MiB/s",
             "300.00",
         ] {

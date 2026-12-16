@@ -4,6 +4,8 @@
 
 For the one-thread comparison, see [QFold Small and 7-Zip with PPMd and LZMA2](reliability-010/README.md). This test extracts a single archive containing the full Silesia directory. The [space saved per second](efficiency/RESULTS.md) report measures creation efficiency separately.
 
+[V6 Balanced reader changes](restore-010/README.md) compare full extraction, verification, elapsed time and peak memory using identical archives on both builds.
+
 ## Pick a workload
 
 | Question | Results | What to compare |

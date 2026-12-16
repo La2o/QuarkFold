@@ -67,7 +67,7 @@ Choose **Benchmark** to create and verify seven archives. Include 7Z, XZ and Bzi
 
 In these two individual runs, **TAR + XZ** was smallest, **Snappy** created fastest and **QFold** verified fastest.
 
-- **Create MiB/s** and **Test MiB/s** divide the original size by the seconds spent creating or verifying. Test skips restoring files to disk. Hover for elapsed time.
+- **Create MiB/s** and **Test MiB/s** divide the original size by the seconds spent creating or verifying. Test skips restoring files to disk. The adjacent columns show elapsed milliseconds.
 - **Saved MiB/s** divides the space saved by creation time. Compressing 100 MiB to 40 MiB in two seconds processes 50 MiB/s and saves 30 MiB/s.
 
 [Desktop guide](docs/desktop/README.md) · [Resume a backup](docs/desktop/README.md#restart-a-large-backup) · [Compare settings](GUIDE.md#compare-once-save-your-choice)

@@ -1,6 +1,6 @@
 # Parser mutation tests
 
-The [engine tests](parsers.rs) randomly edit small, known-good examples in memory. They check archive member names shared across formats, v5/v6 QFold directory records, and Zarr chunks. The directory test rebuilds the outer checksum after each edit so the parser reaches the modified record. No files are extracted.
+The [engine tests](parsers.rs) randomly edit small, known-good examples in memory. They check archive member names shared across formats, v5/v6 QFold directory records, Zarr chunks and [v6 patch references](../crates/engine/src/qf/hybrid.rs). The patch test checks that the scheduler identifies exactly the source frames used during reconstruction. The directory test rebuilds the outer checksum after each edit so the parser reaches the modified record. No files are extracted.
 
 ```sh
 cargo test --locked -p quarkfold-engine --lib parser_fuzz:: -- --nocapture --test-threads=1

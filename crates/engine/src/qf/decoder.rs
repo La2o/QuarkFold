@@ -5,6 +5,7 @@ mod selection;
 pub(crate) use selection::Selection;
 use std::{
     collections::VecDeque,
+    sync::Arc,
     sync::mpsc::{self, Receiver, Sender},
 };
 
@@ -76,6 +77,29 @@ impl Block {
         self.len == frame.raw as usize
             && self.payload.len() == frame.packed as usize
             && self.crc == frame.crc
+    }
+
+    fn restore_patch<'a>(&mut self, source: impl Fn(usize) -> Option<&'a [u8]>) -> io::Result<()> {
+        super::hybrid::restore_with(&self.payload, self.len, &mut self.bytes, |back| {
+            if !(1..=super::hybrid::WINDOW as u8).contains(&back) {
+                return Err(invalid());
+            }
+            source(usize::from(back - 1)).ok_or_else(invalid)
+        })?;
+        if crc32fast::hash(&self.bytes) != self.crc {
+            return Err(invalid());
+        }
+        // The ordered reader can consume this validated block as ordinary bytes.
+        self.kind = RAW;
+        Ok(())
+    }
+
+    fn references(&self) -> io::Result<u8> {
+        if self.kind == super::hybrid::PATCH {
+            super::hybrid::dependencies(self.payload.as_slice())
+        } else {
+            Ok(0)
+        }
     }
 
     fn decode(self) -> io::Result<Self> {
@@ -341,6 +365,7 @@ fn compact_workers(limit: usize, jobs: &[(u64, Block)]) -> usize {
 
 struct Pending {
     kind: u8,
+    references: u8,
     ready: Option<io::Result<Block>>,
 }
 
@@ -352,7 +377,7 @@ pub(crate) struct Decoder<R> {
     expected: Option<std::vec::IntoIter<Frame>>,
     input: R,
     legacy: bool,
-    history: VecDeque<Vec<u8>>,
+    history: VecDeque<Option<Arc<Vec<u8>>>>,
     limits: Limits,
     deferred_tag: Option<u8>,
     version: u8,
@@ -511,6 +536,7 @@ impl<R: Read> Decoder<R> {
             }
             pending.push_back(Pending {
                 kind: block.kind,
+                references: block.references()?,
                 ready: None,
             });
             if block.kind == super::dense::PPMD {
@@ -560,6 +586,48 @@ impl<R: Read> Decoder<R> {
         Ok(true)
     }
 
+    // Revisit queued patches as their dependencies reach the window. The
+    // reader handles the head itself. Workers never wait on other workers.
+    fn schedule_patches(&mut self) -> io::Result<()> {
+        use super::hybrid::{PATCH, WINDOW};
+        let Some(pool) = &self.pool else {
+            return Ok(());
+        };
+        let first = self.next_id - self.pending.len() as u64;
+        for (ahead, slot) in self.pending.iter_mut().take(WINDOW).enumerate().skip(1) {
+            if slot.kind != PATCH {
+                continue;
+            }
+            let Some(Ok(block)) = &slot.ready else {
+                continue;
+            };
+            if block.kind != PATCH {
+                continue;
+            }
+            let mask = slot.references;
+            // Bit i means a distance of i + 1 from this patch. The first
+            // 'ahead' distances refer to queued frames, not validated history.
+            if (mask.trailing_zeros() as usize) < ahead {
+                continue;
+            }
+            let mut sources: [Option<Arc<Vec<u8>>>; WINDOW] = Default::default();
+            for (i, source) in sources.iter_mut().enumerate().skip(ahead) {
+                if mask & (1 << i) != 0 {
+                    *source = self.history.iter().rev().nth(i - ahead).cloned().flatten();
+                }
+            }
+            let mut block = slot.ready.take().unwrap()?;
+            let tx = self.finished.0.clone();
+            let id = first + ahead as u64;
+            pool.spawn_fifo(move || {
+                let result = block.restore_patch(|i| sources[i].as_deref().map(Vec::as_slice));
+                drop(sources);
+                let _ = tx.send((id, result.map(|()| block)));
+            });
+        }
+        Ok(())
+    }
+
     fn next(&mut self) -> io::Result<()> {
         let mut reuse = self.current.take();
         if self.version == 6
@@ -568,24 +636,22 @@ impl<R: Read> Decoder<R> {
             // Only frames explicitly marked as possible dictionary sources
             // need to keep their bytes. Empty slots still count for distance.
             self.history.push_back(if b.retain {
-                std::mem::take(&mut b.bytes)
+                Some(Arc::new(std::mem::take(&mut b.bytes)))
             } else {
-                Vec::new()
+                None
             });
-            // Only PATCH frames can look back. If the next k queued tags are
-            // independent, the earliest possible reference is k + 1 frames
-            // away. Drop only the unreachable prefix. Reverse distances to
-            // the remaining slots (including empty ones) stay unchanged.
-            let independent = self
-                .pending
-                .iter()
-                .take(super::hybrid::WINDOW)
-                .take_while(|slot| slot.kind != super::hybrid::PATCH)
-                .count();
-            let keep = super::hybrid::WINDOW - independent;
+            // An unread patch can still refer back WINDOW frames. For
+            // queued patches we know the exact farthest copy or dictionary
+            // distance. Drop only the unreachable prefix, preserving offsets.
+            let mut keep = super::hybrid::WINDOW.saturating_sub(self.pending.len());
+            for (ahead, slot) in self.pending.iter().take(super::hybrid::WINDOW).enumerate() {
+                let distance = (u8::BITS - slot.references.leading_zeros()) as usize;
+                keep = keep.max(distance.saturating_sub(ahead));
+            }
             while self.history.len() > keep {
-                let old = self.history.pop_front().unwrap();
-                if old.capacity() > b.bytes.capacity() {
+                if let Some(old) = self.history.pop_front().flatten().and_then(Arc::into_inner)
+                    && old.capacity() > b.bytes.capacity()
+                {
                     b.bytes = old;
                 }
             }
@@ -616,6 +682,13 @@ impl<R: Read> Decoder<R> {
             }
             if self.version == 6 {
                 let tag = kind & !super::hybrid::RETAIN;
+                // Keep patch read-ahead to half the history window. Long
+                // runs otherwise queue payloads which still depend on earlier
+                // queued frames, pinning extra buffers without useful work.
+                if tag == super::hybrid::PATCH && self.pending.len() >= super::hybrid::WINDOW / 2 {
+                    self.deferred_tag = Some(kind);
+                    break;
+                }
                 if tag >= super::dense::LZMA {
                     if self.next_id == 0 && tag == super::dense::PPMD && self.compact_batch(kind)? {
                         break;
@@ -626,7 +699,7 @@ impl<R: Read> Decoder<R> {
                     && !self.limits.admits(
                         &self.pending,
                         tag,
-                        self.history.iter().filter(|b| !b.is_empty()).count(),
+                        self.history.iter().flatten().count(),
                     )
                 {
                     if self.limits.frame >= (256 << 10) && self.pending[0].ready.is_none() {
@@ -656,13 +729,24 @@ impl<R: Read> Decoder<R> {
             }
             if let Some(pool) = &self.pool {
                 let tx = self.finished.0.clone();
+                let references = block.references()?;
                 let id = self.next_id;
                 self.next_id += 1;
                 let kind = block.kind;
-                pool.spawn_fifo(move || {
-                    let _ = tx.send((id, block.decode()));
+                let ready = if kind == super::hybrid::PATCH {
+                    // Resolve references only after their sources have passed CRC.
+                    Some(Ok(block))
+                } else {
+                    pool.spawn_fifo(move || {
+                        let _ = tx.send((id, block.decode()));
+                    });
+                    None
+                };
+                self.pending.push_back(Pending {
+                    kind,
+                    references,
+                    ready,
                 });
-                self.pending.push_back(Pending { kind, ready: None });
             } else {
                 // Do not start caching for a single remaining frame or a
                 // two-frame tail. A short final frame pays little setup cost.
@@ -675,6 +759,7 @@ impl<R: Read> Decoder<R> {
                 break;
             }
         }
+        self.schedule_patches()?;
         while self.pending.front().is_some_and(|p| p.ready.is_none()) {
             self.collect_one()?;
         }
@@ -684,10 +769,14 @@ impl<R: Read> Decoder<R> {
         if let Some(block) = &mut self.current
             && block.kind == super::hybrid::PATCH
         {
-            super::hybrid::restore(&block.payload, block.len, &self.history, &mut block.bytes)?;
-            if crc32fast::hash(&block.bytes) != block.crc {
-                return Err(invalid());
-            }
+            block.restore_patch(|i| {
+                self.history
+                    .iter()
+                    .rev()
+                    .nth(i)?
+                    .as_deref()
+                    .map(Vec::as_slice)
+            })?;
         }
         if let Some(block) = &self.current {
             self.bytes = self
@@ -767,6 +856,7 @@ fn dense_queue_balances_dictionary_size_and_peak_memory() {
     let pending = (0..6)
         .map(|_| Pending {
             kind: super::dense::LZMA,
+            references: 0,
             ready: None,
         })
         .collect();
@@ -786,6 +876,7 @@ fn completed_dense_slots_only_refund_discarded_payloads() -> io::Result<()> {
     let mut pending = (0..3)
         .map(|_| Pending {
             kind: PPMD,
+            references: 0,
             ready: None,
         })
         .collect::<VecDeque<_>>();
@@ -795,6 +886,7 @@ fn completed_dense_slots_only_refund_discarded_payloads() -> io::Result<()> {
         block.payload = vec![0; 8];
         pending.push_back(Pending {
             kind: LZMA,
+            references: 0,
             ready: Some(Ok(block)),
         });
     }
@@ -814,7 +906,13 @@ fn finished_models_release_memory_before_ordered_output() -> io::Result<()> {
     let mut reader = Decoder::new(&MAGIC[..])?;
     reader.limits = Limits::new(8, 64, LARGE);
     let kind = super::dense::PPMD;
-    reader.pending = (0..2).map(|_| Pending { kind, ready: None }).collect();
+    reader.pending = (0..2)
+        .map(|_| Pending {
+            kind,
+            references: 0,
+            ready: None,
+        })
+        .collect();
     reader.next_id = 11;
     assert!(!reader.limits.admits(&reader.pending, kind, 0));
     reader.finished.0.send((10, Ok(Block::new()?))).unwrap();
@@ -880,6 +978,63 @@ fn compact_workers_only_reduce_when_the_tail_fits() -> io::Result<()> {
     }
     assert_eq!(compact_workers(8, &jobs), 5);
     assert_eq!(compact_workers(4, &jobs), 4);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn queued_patches_wait_for_checked_sources_and_validate_their_own_crc() -> io::Result<()> {
+    use super::hybrid::{PATCH, RETAIN};
+    // Two interleaved chains. Every patch can run one block ahead, but
+    // never before the preceding link in its own chain has been checked.
+    let mut wire = crate::indexed::V6.to_vec();
+    let mut frames = Vec::new();
+    let mut original = Vec::new();
+    let mut last_distance = 0;
+    for i in 0..18 {
+        let raw = vec![i % 2; 8192];
+        let (kind, data) = if i < 2 {
+            (RAW, raw.clone())
+        } else {
+            let mut patch = vec![1, 0, 2];
+            last_distance = wire.len() + 13 + 2;
+            patch.extend([0; 8]);
+            patch.extend(8192u32.to_le_bytes());
+            patch.push(0);
+            (PATCH, patch)
+        };
+        let frame = Frame {
+            raw: raw.len() as u32,
+            packed: data.len() as u32,
+            crc: crc32fast::hash(&raw),
+        };
+        wire.push(kind | RETAIN);
+        for n in [frame.raw, frame.packed, frame.crc] {
+            wire.extend(n.to_le_bytes());
+        }
+        wire.extend(data);
+        frames.push(frame);
+        original.extend(raw);
+    }
+    wire.push(END);
+    wire.extend((original.len() as u64).to_le_bytes());
+    wire.extend(crc32fast::hash(&original).to_le_bytes());
+    for workers in [1, 2, 3, 8] {
+        let mut reader = Decoder::open(&wire[..], workers, Some(frames.clone()), 64)?;
+        let mut out = Vec::new();
+        reader.read_to_end(&mut out)?;
+        assert_eq!(out, original);
+    }
+    // A valid distance into the wrong chain must fail the worker's CRC.
+    // Zero and out-of-window distances must be rejected too.
+    for distance in [3, 0, 9] {
+        wire[last_distance] = distance;
+        let mut reader = Decoder::open(&wire[..], 4, Some(frames.clone()), 64)?;
+        let mut out = Vec::new();
+        assert!(reader.read_to_end(&mut out).is_err());
+        assert!(original.starts_with(&out));
+        assert!(out.len() < original.len());
+    }
     Ok(())
 }
 
@@ -1086,7 +1241,11 @@ fn medium_frames_refill_before_a_slow_head_is_consumed() -> io::Result<()> {
     let mut reader = Decoder::open(&wire[..], 4, Some(vec![frame; 4]), 64)?;
     for _ in 0..3 {
         reader.expected.as_mut().unwrap().next();
-        reader.pending.push_back(Pending { kind, ready: None });
+        reader.pending.push_back(Pending {
+            kind,
+            references: 0,
+            ready: None,
+        });
         reader.next_id += 1;
     }
     assert!(!reader.limits.admits(&reader.pending, kind, 0));

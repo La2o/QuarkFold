@@ -64,6 +64,11 @@ fn campaign(check: impl Fn(&mut Mutator) + panic::RefUnwindSafe) {
     }
 }
 
+pub(crate) fn mutate_bytes(seed: &[u8], check: impl Fn(&[u8]) + panic::RefUnwindSafe) {
+    check(seed);
+    campaign(|rng| check(&rng.change(seed)));
+}
+
 fn job() -> Job {
     let mut job = Job::default();
     job.options.max_entries = 8;

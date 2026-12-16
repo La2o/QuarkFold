@@ -16,7 +16,10 @@
 - [x] Run the [hosted mutation campaign](https://github.com/La2o/QuarkFold/actions/runs/49730597269) on Ubuntu with seed 20261216. All three targets passed.
 - [x] Check [Ubuntu and Intel Mac archive regressions](https://github.com/La2o/QuarkFold/actions/runs/49730583504). All 300 measured restores matched. Each host also read six v5 archives with the current reader. [Tables and raw data](benchmarks/reliability-010/README.md#hosted-compatibility-and-performance) include slower restores.
 - [x] [Hosted Windows, Apple silicon, Linux and Zarr checks](https://github.com/La2o/QuarkFold/actions/runs/49730583537) passed, including CLI compatibility, Windows installer creation, clean install, Explorer actions and uninstall.
-- [ ] Profile v6 Balanced snapshot extraction on dedicated hardware. Its median trailed the 0.3.0 v5 baseline on both hosted runners. Repeat Silesia on Intel macOS before attributing the difference to a codec.
+- [x] Profile v6 Balanced snapshot extraction on a local Ryzen 7 9800X3D. Reconstruct independent patches concurrently and release expired history. [Windows measurements](benchmarks/restore-010/README.md) compare the same v6 archives. At three threads median extraction fell from 21.47 to 17.85 ms and peak memory from 32.07 to 26.11 MiB. Single-thread timing barely changed. Silesia extraction was 2.6% slower initially and 1.2% slower in a repeat with 24 pairs. All 194 restores matched. This Silesia archive has no patch frames.
+- [x] Add Create ms and Test ms directly beside their MiB/s columns. Check both themes at the minimum viewport at 100% and 150% scaling and refresh both [Canterbury screenshots](README.md#compare-once-save-your-choice).
+- [x] Extend [mutation testing](fuzz/README.md) to v6 patch dependencies. Windows passed 100,000 cases per target with seed 20261216, plus interleaved chain, corruption and old-reader checks.
+- [ ] Repeat Silesia and the snapshot comparison on Intel macOS and Ubuntu. Separate v5 comparisons from changes between v6 readers.
 - [ ] Check the Windows installer upgrade and signed updater metadata, then verify the signed Android preview upgrade before shipping.
 - [ ] Expand fuzz coverage to more readers and test real backups on additional filesystems. Keep archive links and special entries outside the supported subset disabled.
 
