@@ -17,7 +17,7 @@ pub(super) fn dialog_title(ui: &mut Ui, icon: Icon, title: &str, c: Palette) {
         ui.painter().rect_filled(rect, 9., c.pale);
         draw(ui.painter(), rect.center(), icon, 20., c.blue);
         ui.add_space(2.);
-        ui.label(RichText::new(title).size(20.).strong());
+        ui.label(RichText::new(tr(ui.ctx(), title)).size(20.).strong());
     });
     ui.add_space(6.);
 }
@@ -88,14 +88,17 @@ pub(super) fn preset_selector(ui: &mut Ui, selected: &mut Preset, c: Palette) {
             ),
         ] {
             let active = *selected == preset;
-            let button =
-                Button::new(RichText::new(label).color(if active { c.blue } else { c.ink }))
-                    .fill(if active { c.pale } else { c.paper })
-                    .stroke(Stroke::new(1.0_f32, if active { c.blue } else { c.line }))
-                    .corner_radius(7.);
+            let button = Button::new(RichText::new(tr(ui.ctx(), label)).color(if active {
+                c.blue
+            } else {
+                c.ink
+            }))
+            .fill(if active { c.pale } else { c.paper })
+            .stroke(Stroke::new(1.0_f32, if active { c.blue } else { c.line }))
+            .corner_radius(7.);
             if ui
                 .add_sized([width, 34.], button)
-                .on_hover_text(help)
+                .on_hover_text(tr(ui.ctx(), help))
                 .clicked()
             {
                 *selected = preset;
@@ -116,7 +119,7 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
     let cancelling = r.job.cancelled.load(Relaxed);
     ui.horizontal(|ui| {
         ui.add(Spinner::new().size(20.).color(c.blue));
-        ui.label(RichText::new(r.label).size(19.).strong());
+        ui.label(RichText::new(tr(ui.ctx(), r.label)).size(19.).strong());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some(f) = p.format {
                 ui.label(
@@ -145,7 +148,7 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
         } else {
             p.phase
         };
-        ui.colored_label(c.blue, phase);
+        ui.colored_label(c.blue, tr(ui.ctx(), phase));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some((i, _)) = p.active.first() {
                 let mut counter = format!("Item {i}");
@@ -252,15 +255,15 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
     let left = if cancelling || paused || total == 0 {
         "—".to_owned()
     } else if done >= total {
-        "Finishing…".to_owned()
+        tr(ui.ctx(), "Finishing…").to_owned()
     } else if let Some((_, seconds)) = estimate {
         format!("≈ {}", crate::estimate::remaining(seconds))
     } else {
-        "Estimating…".to_owned()
+        tr(ui.ctx(), "Estimating…").to_owned()
     };
     let metric = |ui: &mut Ui, title: &str, text: String, color: Color32| {
         ui.horizontal(|ui| {
-            ui.colored_label(c.muted, title);
+            ui.colored_label(c.muted, tr(ui.ctx(), title));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(text).strong().color(color));
             });
@@ -285,12 +288,15 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
         ui.small(format!("Reused {} from verified checkpoints", size(reused)));
     }
     action_row(ui, |ui| {
-        if ui.add_enabled(!cancelling, Button::new("Cancel")).clicked() {
+        if ui
+            .add_enabled(!cancelling, Button::new(tr(ui.ctx(), "Cancel")))
+            .clicked()
+        {
             r.job.cancel();
         }
         if r.creating {
             super::queue::pause_button(ui, r);
-            hide = ui.button(return_label).clicked();
+            hide = ui.button(tr(ui.ctx(), return_label)).clicked();
         }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             let (status, color) = if cancelling {
@@ -349,7 +355,7 @@ pub(super) fn preview_card(ui: &mut Ui, p: quarkfold_engine::Preview, c: Palette
                 ("Space change", change, if max < p.bytes { c.green } else { c.amber }),
                 ("Estimated time", duration, c.ink),
             ]) {
-                col.label(RichText::new(label).size(12.).color(c.muted));
+                col.label(RichText::new(tr(col.ctx(),label)).size(12.).color(c.muted));
                 col.add(Label::new(RichText::new(&value).size(13.).strong().color(color)).truncate()).on_hover_text(value);
             }
         });
@@ -480,7 +486,7 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
                     "Saved",
                     "Saved MiB/s",
                 ] {
-                    ui.label(RichText::new(h).color(c.muted).size(13.).strong());
+                    ui.label(RichText::new(tr(ui.ctx(),h)).color(c.muted).size(13.).strong());
                 }
                 ui.end_row();
                 for m in results {
@@ -538,18 +544,18 @@ impl App {
             Some(Format::Qf) => "Block count, preset and memory still limit workers.",
             Some(Format::Zstd) => "Uses more threads on large inputs.",
             Some(_) => {
-                ui.small("This encoder uses one CPU thread.");
+                ui.small(tr(ui.ctx(), "This encoder uses one CPU thread."));
                 return;
             }
             None => "Applies to ZIP, QFold and Zstandard.",
         };
         let threads = self.available_threads;
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.max_cpu, "Max CPU")
+            ui.checkbox(&mut self.max_cpu, tr(ui.ctx(),"Max CPU"))
                 .on_hover_text(format!("Request up to {threads} CPU threads instead of {}. Uses more power and memory. Choose Fast for less compression work.", threads.min(8)));
-            ui.label(RichText::new(if threads <= 8 {
+            ui.label(RichText::new(tr(ui.ctx(),if threads <= 8 {
                 "Already using the available thread limit."
-            } else { hint }).color(c.muted).size(12.));
+            } else { hint })).color(c.muted).size(12.));
         });
     }
 
@@ -565,7 +571,7 @@ impl App {
             } else {
                 "Keep checkpoints…"
             };
-            if ui.button(label).clicked()
+            if ui.button(tr(ui.ctx(), label)).clicked()
                 && let Some(folder) = FileDialog::new()
                     .set_title(
                         "Choose a private folder outside the inputs for unencrypted checkpoints",
@@ -574,11 +580,11 @@ impl App {
             {
                 self.checkpoint = Some(folder.join("QuarkFold-checkpoints"));
             }
-            if self.checkpoint.is_some() && ui.button("Disable").clicked() {
+            if self.checkpoint.is_some() && ui.button(tr(ui.ctx(), "Disable")).clicked() {
                 self.checkpoint = None;
             }
             ui.label(
-                RichText::new("Retains unencrypted data on disk.")
+                RichText::new(tr(ui.ctx(), "Retains unencrypted data on disk."))
                     .size(12.)
                     .color(c.amber),
             );
@@ -592,12 +598,12 @@ impl App {
 
     pub(super) fn creation_options(&mut self, ui: &mut Ui, c: Palette) {
         ui.horizontal(|ui| {
-            ui.strong("Archive format");
+            ui.strong(tr(ui.ctx(), "Archive format"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let enabled = self.protect || self.format.is_some_and(Format::supports_password);
                 ui.add_enabled(
                     enabled,
-                    Checkbox::new(&mut self.protect, "Protect with password"),
+                    Checkbox::new(&mut self.protect, tr(ui.ctx(), "Protect with password")),
                 )
                 .on_hover_text("Set a password after you choose where to save the archive.")
                 .on_disabled_hover_text(
@@ -624,15 +630,21 @@ impl App {
         if self.protect && !self.format.is_some_and(Format::supports_password) {
             ui.colored_label(
                 c.amber,
-                "Select ZIP, 7Z or QuarkFold, or turn off password protection.",
+                tr(
+                    ui.ctx(),
+                    "Select ZIP, 7Z or QuarkFold, or turn off password protection.",
+                ),
             );
         } else if self.protect && self.format == Some(Format::Zip) {
             ui.colored_label(
                 c.amber,
-                "ZIP encrypts file contents. File names remain visible.",
+                tr(
+                    ui.ctx(),
+                    "ZIP encrypts file contents. File names remain visible.",
+                ),
             );
         } else if self.protect && self.format == Some(Format::Seven) {
-            ui.label("7Z encrypts file names and contents.");
+            ui.label(tr(ui.ctx(), "7Z encrypts file names and contents."));
         } else if let Some(f) = self.format
             && f != Format::Qf
         {
@@ -640,7 +652,7 @@ impl App {
         }
         ui.add_space(8.);
         if self.format.is_none_or(Format::tunable) {
-            ui.strong("Compression");
+            ui.strong(tr(ui.ctx(), "Compression"));
             preset_selector(ui, &mut self.preset, c);
         }
         if let Some(format) = self.format {
@@ -648,7 +660,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 if format.tunable() {
                     if self.preset == default {
-                        ui.colored_label(c.blue, "Recommended");
+                        ui.colored_label(c.blue, tr(ui.ctx(),"Recommended"));
                     } else {
                         let name = if default == Preset::Small {
                             "Small size"
@@ -691,16 +703,19 @@ impl App {
                     ui.small(format!("Sampled {}", size(choice.sampled as u64)));
                 }
             } else {
-                ui.label("Analyze a sample to see a recommended format before saving.");
+                ui.label(tr(
+                    ui.ctx(),
+                    "Analyze a sample to see a recommended format before saving.",
+                ));
             }
         }
         if self.format == Some(Format::Qf) {
             ui.add_space(8.);
             ui.horizontal(|ui| {
-                ui.strong("Find repeats");
-                ui.selectable_value(&mut self.thorough, false, "Adaptive")
+                ui.strong(tr(ui.ctx(), "Find repeats"));
+                ui.selectable_value(&mut self.thorough, false, tr(ui.ctx(), "Adaptive"))
                     .on_hover_text("Sample eligible files to avoid unnecessary scans.");
-                ui.selectable_value(&mut self.thorough, true, "Thorough")
+                ui.selectable_value(&mut self.thorough, true, tr(ui.ctx(), "Thorough"))
                     .on_hover_text("Check every eligible file for matching sections.");
             });
             let hint = if self.thorough {
@@ -708,11 +723,11 @@ impl App {
             } else {
                 "Quick sample first. May miss matching sections in edited files."
             };
-            ui.label(RichText::new(hint).size(13.).color(c.muted));
+            ui.label(RichText::new(tr(ui.ctx(), hint)).size(13.).color(c.muted));
             ui.horizontal(|ui| {
-                ui.strong("Worker memory");
+                ui.strong(tr(ui.ctx(),"Worker memory"));
                 for (budget, label) in [(0, "Auto"), (64,"64 MiB"), (128,"128 MiB"), (256,"256 MiB"), (512,"512 MiB")] {
-                    ui.selectable_value(&mut self.memory_mib, budget, label)
+                    ui.selectable_value(&mut self.memory_mib, budget, tr(ui.ctx(),label))
                         .on_hover_text("Applies to QFold creation and extraction this session. Lower targets use fewer concurrent models. Auto targets 256 MiB for Small creation and 128 MiB for v6 extraction. Total memory can be higher.");
                 }
             });

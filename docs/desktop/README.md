@@ -2,6 +2,12 @@
 
 [Download QuarkFold](../../README.md#downloads) · [Windows integration](../../packaging/windows/README.md) · [Format guide](../../README.md#formats) · [Command line](../../README.md#command-line)
 
+## Navigate the development build
+
+- Use the globe beside the theme button to switch between English, Arabic, Spanish, French and German. The selection is saved on this device. [Translation coverage and contributions](../../crates/app/locales/README.md)
+- Click an ancestor folder in the path to go there. Click the final name or the copy icon to copy the full path.
+- Click **Name**, **Type** or **Size** to sort. Click the same heading to reverse the order. Folders stay first and selections follow the original entries. The × in the filter clears it.
+
 ## Make your first archive
 
 1. Select files or folders and click **Add**. You can also drag a folder into QuarkFold.

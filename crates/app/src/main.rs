@@ -5,6 +5,8 @@ mod icons;
 #[cfg(test)]
 mod indexed_tests;
 mod launch;
+mod locale;
+use locale::tr;
 #[cfg(windows)]
 mod placement;
 mod tasks;
@@ -123,6 +125,7 @@ struct App {
     selected: BTreeSet<usize>,
     search: String,
     cached_query: Option<String>,
+    sort: Option<(view::Column, bool)>,
     visible_rows: Vec<usize>,
     recent: Vec<PathBuf>,
     message: String,
@@ -169,6 +172,7 @@ impl App {
     }
     fn with_args(ctx: &Context, args: impl Iterator<Item = PathBuf>) -> Self {
         theme::initialize(ctx);
+        locale::initialize(ctx);
         let dark = ctx.theme() == Theme::Dark;
         let icon = app_icon();
         let image = ColorImage::from_rgba_unmultiplied(
@@ -193,6 +197,7 @@ impl App {
             selected: BTreeSet::new(),
             search: String::new(),
             cached_query: None,
+            sort: None,
             visible_rows: Vec::new(),
             recent: vec![],
             message: "Ready".into(),
@@ -594,6 +599,10 @@ impl eframe::App for App {
     #[cfg(windows)]
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         placement::save(storage, self.placement);
+    }
+
+    fn clear_color(&self, _visuals: &Visuals) -> [f32; 4] {
+        Palette::new(self.dark).line.to_normalized_gamma_f32()
     }
 
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {

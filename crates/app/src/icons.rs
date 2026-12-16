@@ -67,7 +67,22 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
             p.circle_filled(pt(12., 14.), size / 14., color);
             line(12., 14., 12., 17.);
         }
-        Folder | Open => {
+        Folder => {
+            let base = if color == Color32::WHITE {
+                color
+            } else {
+                color.gamma_multiply(0.87)
+            };
+            p.rect_filled(Rect::from_min_max(pt(1.5, 4.), pt(10., 12.)), 2., base);
+            p.rect_filled(Rect::from_min_max(pt(1.5, 6.5), pt(22.5, 20.)), 2., base);
+            p.rect_filled(Rect::from_min_max(pt(1.5, 9.), pt(22.5, 20.)), 2., color);
+            p.hline(
+                pt(3., 9.).x..=pt(21., 9.).x,
+                pt(3., 9.).y,
+                Stroke::new(1_f32, Color32::from_white_alpha(85)),
+            );
+        }
+        Open => {
             let points = [
                 (2., 19.),
                 (2., 5.),

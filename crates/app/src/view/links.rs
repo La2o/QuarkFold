@@ -14,11 +14,23 @@ impl App {
         }
         ui.add_space(5.);
         ui.horizontal(|ui| {
-            ui.strong("Links");
-            ui.selectable_value(&mut self.links, LinkPolicy::Reject, "Stop and show path");
-            ui.selectable_value(&mut self.links, LinkPolicy::Skip, "Skip and report");
+            ui.strong(tr(ui.ctx(), "Links"));
+            ui.selectable_value(
+                &mut self.links,
+                LinkPolicy::Reject,
+                tr(ui.ctx(), "Stop and show path"),
+            );
+            ui.selectable_value(
+                &mut self.links,
+                LinkPolicy::Skip,
+                tr(ui.ctx(), "Skip and report"),
+            );
             ui.add_enabled_ui(preserve, |ui| {
-                ui.selectable_value(&mut self.links, LinkPolicy::Preserve, "Preserve");
+                ui.selectable_value(
+                    &mut self.links,
+                    LinkPolicy::Preserve,
+                    tr(ui.ctx(), "Preserve"),
+                );
             })
             .response
             .on_disabled_hover_text("Choose a TAR format to preserve supported links.");
@@ -38,15 +50,13 @@ impl App {
                 "Stops at a link or junction. Choose TAR to preserve relative file links."
             }
         };
-        ui.label(
-            RichText::new(help)
-                .size(13.)
-                .color(if self.links == LinkPolicy::Reject {
-                    c.muted
-                } else {
-                    c.amber
-                }),
-        );
+        ui.label(RichText::new(tr(ui.ctx(), help)).size(13.).color(
+            if self.links == LinkPolicy::Reject {
+                c.muted
+            } else {
+                c.amber
+            },
+        ));
     }
 
     pub(super) fn skipped_dialog(&mut self, ctx: &Context, c: Palette) {
@@ -73,7 +83,7 @@ impl App {
                 if primary(ui, "Close") {
                     self.skipped.clear();
                 }
-                if ui.button("Copy list").clicked() {
+                if ui.button(tr(ui.ctx(), "Copy list")).clicked() {
                     ctx.copy_text(
                         self.skipped
                             .iter()

@@ -61,21 +61,21 @@ impl App {
             selection(ui, &self.benchmark_inputs, c);
             dialogs::preset_selector(ui, &mut self.benchmark_preset, c);
             ui.add_space(10.);
-            ui.label("ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and QFold v6");
-            ui.checkbox(&mut self.thorough, "Thorough QFold matching")
+            ui.label(tr(ui.ctx(),"ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and QFold v6"));
+            ui.checkbox(&mut self.thorough, tr(ui.ctx(),"Thorough QFold matching"))
                 .on_hover_text("Scan all eligible files for shared sections.");
             self.cpu_option(ui, None, c);
             let mut skip = self.links == LinkPolicy::Skip;
-            if ui.checkbox(&mut skip, "Skip links and report omissions").changed() {
+            if ui.checkbox(&mut skip, tr(ui.ctx(),"Skip links and report omissions")).changed() {
                 self.links = if skip { LinkPolicy::Skip } else { LinkPolicy::Reject };
             }
-            ui.checkbox(&mut self.extended, "Include 7Z, XZ and Bzip2");
+            ui.checkbox(&mut self.extended, tr(ui.ctx(),"Include 7Z, XZ and Bzip2"));
             if self.extended {
                 let mode = if self.benchmark_preset == Preset::Small { "solid 7Z" } else { "non-solid 7Z" };
                 ui.colored_label(c.amber, format!("With {mode}. These extra trials can take much longer."));
             }
             ui.add_space(8.);
-            ui.label(RichText::new("Tests each archive and keeps the smallest and ZIP ready to save. Allow space for two unencrypted temporary archives.").color(c.muted));
+            ui.label(RichText::new(tr(ui.ctx(),"Tests each archive and keeps the smallest and ZIP ready to save. Allow space for two unencrypted temporary archives.")).color(c.muted));
             action_row(ui, |ui| {
                 let label = if self.extended { "Compare 10 formats" } else { "Compare 7 formats" };
                 if primary(ui, label) {
@@ -83,7 +83,7 @@ impl App {
                     self.recommendation = None;
                     self.start(ctx, Task::Bench(inputs));
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr(ui.ctx(),"Cancel")).clicked() {
                     self.benchmark_inputs.clear();
                 }
             });
@@ -101,8 +101,8 @@ impl App {
             ui.set_width(496.);
             dialog_title(ui, Icon::Parts, "File tools", c);
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.recovery_tab, false, "Split / Join");
-                ui.selectable_value(&mut self.recovery_tab, true, "Recovery");
+                ui.selectable_value(&mut self.recovery_tab, false, tr(ui.ctx(),"Split / Join"));
+                ui.selectable_value(&mut self.recovery_tab, true, tr(ui.ctx(),"Recovery"));
             });
             ui.add_space(6.);
             let selected = self.tool_input();
@@ -114,7 +114,7 @@ impl App {
                 return;
             }
             ui.horizontal(|ui| {
-                ui.strong("Part size");
+                ui.strong(tr(ui.ctx(),"Part size"));
                 ui.add(DragValue::new(&mut self.part_mib).range(1..=262144).suffix(" MiB"));
                 for n in [10, 100, 1024, 4095] {
                     ui.selectable_value(&mut self.part_mib, n, n.to_string());
@@ -145,10 +145,10 @@ impl App {
             ui.add_space(6.);
             ui.separator();
             ui.add_space(6.);
-            ui.strong("Verify and join");
+            ui.strong(tr(ui.ctx(),"Verify and join"));
             ui.label("Select a folder created by QuarkFold. Each part and the complete file must match the saved SHA-256 checksums.");
             action_row(ui, |ui| {
-                if ui.button("Choose parts folder…").clicked()
+                if ui.button(tr(ui.ctx(),"Choose parts folder…")).clicked()
                     && let Some(folder) = FileDialog::new().set_directory(&self.folder).pick_folder() {
                     match volumes::original_name(&folder) {
                         Ok(name) => {
@@ -163,7 +163,7 @@ impl App {
                         Err(e) => self.error = Some(format!("Cannot read the QuarkFold parts folder. {e:#}")),
                     }
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr(ui.ctx(),"Cancel")).clicked() {
                     self.parts_dialog = false;
                 }
             });
@@ -177,7 +177,7 @@ impl App {
         let records = selected.filter(|p| is_record(p));
         let file = selected.filter(|p| !is_record(p));
         if records.is_none() {
-            ui.strong("Prepare for damage");
+            ui.strong(tr(ui.ctx(), "Prepare for damage"));
             ui.label("Create a .qfr file while the original is healthy. Keep it private and separate. Recovery records can reveal file contents.");
             if primary(ui, "Create recovery records…")
                 && let Some(source) = file.map(Path::to_owned).or_else(|| {
@@ -202,7 +202,7 @@ impl App {
             ui.separator();
             ui.add_space(6.);
         }
-        ui.strong("Repair a damaged file");
+        ui.strong(tr(ui.ctx(), "Repair a damaged file"));
         ui.label("Each 64 MiB region can recover one unknown 1 MiB chunk plus any chunks verified as all zeros.");
         ui.label(if records.is_some() {
             "Choose the damaged file that matches these recovery records. QuarkFold saves a new copy."
@@ -237,7 +237,7 @@ impl App {
                 self.parts_dialog = false;
                 self.start(ctx, Task::Repair(source, records, out));
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button(tr(ui.ctx(), "Cancel")).clicked() {
                 self.parts_dialog = false;
             }
         });

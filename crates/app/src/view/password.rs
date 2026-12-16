@@ -57,13 +57,13 @@ impl PasswordPrompt {
             if creating {
                 match Format::detect(path) {
                     Ok(Format::Zip) => {
-                        ui.colored_label(c.amber, "ZIP encrypts file contents. File names remain visible.");
+                        ui.colored_label(c.amber, tr(ui.ctx(),"ZIP encrypts file contents. File names remain visible."));
                     }
                     Ok(Format::Seven) => {
-                        ui.label("7Z encrypts file names and contents.");
+                        ui.label(tr(ui.ctx(),"7Z encrypts file names and contents."));
                     }
                     Ok(Format::Qf) => {
-                        ui.label("File names and contents are encrypted. Requires QuarkFold 0.5.0 or later.");
+                        ui.label(tr(ui.ctx(),"File names and contents are encrypted. Requires QuarkFold 0.5.0 or later."));
                     }
                     _ => {
                         cancel = true;
@@ -72,7 +72,7 @@ impl PasswordPrompt {
                 }
                 ui.add_space(6.);
             }
-            ui.label("Password");
+            ui.label(tr(ui.ctx(),"Password"));
             let first = password_field(ui, SECRET, &mut self.value);
             if std::mem::take(&mut self.focus) {
                 first.request_focus();
@@ -80,7 +80,7 @@ impl PasswordPrompt {
             let enter = ui.input(|i| i.key_pressed(Key::Enter));
             let mut changed = first.changed();
             if creating {
-                ui.label("Confirm password");
+                ui.label(tr(ui.ctx(),"Confirm password"));
                 let second = password_field(ui, CONFIRM, &mut self.confirmation);
                 changed |= second.changed();
                 if enter && first.lost_focus() {
@@ -96,18 +96,18 @@ impl PasswordPrompt {
             }
             ui.add_space(6.);
             if let Some(message) = self.error {
-                ui.colored_label(c.amber, message);
+                ui.colored_label(c.amber,tr(ui.ctx(),message));
             } else {
                 let note = if creating {
                     "Keep your password safe. QuarkFold cannot recover it."
                 } else {
                     "QuarkFold uses this password only for this operation."
                 };
-                ui.label(RichText::new(note).size(13.).color(c.muted));
+                ui.label(RichText::new(tr(ui.ctx(),note)).size(13.).color(c.muted));
             }
             action_row(ui, |ui| {
                 submit |= primary(ui, action);
-                cancel = ui.button("Cancel").clicked();
+                cancel = ui.button(tr(ui.ctx(),"Cancel")).clicked();
             });
         });
         if cancel || response.should_close() {

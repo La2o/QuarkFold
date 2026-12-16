@@ -228,14 +228,14 @@ impl Updates {
                 return;
             }
             Self::Checking { manual: true, .. } => {
-                ui.label("Checking…");
+                ui.label(super::tr(ui.ctx(), "Checking…"));
                 return;
             }
             Self::Current => "Up to date",
             Self::Retry => "Check failed · Retry",
             Self::Idle | Self::Checking { .. } => "Check for updates",
         };
-        if ui.link(label).clicked() {
+        if ui.link(super::tr(ui.ctx(), label)).clicked() {
             if let Self::Checking { manual, .. } = self {
                 *manual = true;
             } else {
