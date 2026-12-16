@@ -1,0 +1,12 @@
+--- a/libbsc/coder/qlfc/qlfc.cpp
++++ b/libbsc/coder/qlfc/qlfc.cpp
+@@ -2386,0 +2387 @@
++                        front = _mm_alignr_epi8(_mm_load_si128((__m128i *)&MTFTable[16]), front, 1);
+@@ -2390 +2391 @@
+-                        while ((--p) > (__m128i *)MTFTable)
++                        while (p > ((__m128i *)MTFTable) + 1)
+@@ -2392 +2393 @@
+-                            __m128i t = _mm_load_si128(p); _mm_store_si128(p, _mm_alignr_epi8(r, t, 1)); r = t;
++                            __m128i t = _mm_load_si128(--p); _mm_store_si128(p, _mm_alignr_epi8(r, t, 1)); r = t;
+@@ -2394 +2394,0 @@
+-                        front = _mm_alignr_epi8(r, front, 1);

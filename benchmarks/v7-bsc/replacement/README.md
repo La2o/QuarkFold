@@ -21,6 +21,12 @@ Choose a fresh artifact directory for a repeat build. The script targets the loc
 
 Use `--variant counts` to instrument the rank and run histogram, `--variant avx2` to target AVX2 for QLFC or `--variant predict` to also move the probability update before the range update. The [rank and run comparison](../../v7-rank-run/README.md) measures the latter two without counters. These modes cannot be combined with two-stream builds.
 
+## Symbol-list experiments
+
+Use `--variant front` to update the first 16 entries before moving the tail. Use `--variant adaptive` to add a 64-entry shuffle for large alphabets. The adaptive path checks CPU and OS support for AVX-512 VBMI. Use `--variant local` to pass the adaptive decoder state as three separate values. All three builds still use the native compiler target and require a compatible CPU. See the [OSDB results](../../v7-osdb/README.md).
+
+Each build with exported coder functions runs the partition checks and [51 additional streams](check_moves.py) alongside the 84 archive comparisons. These include symbol cycles around each 16-entry boundary and a deterministic mixture of ranks 1 through 255 with varying run lengths. Both encoders must produce identical compressed bytes. Each decoder must reproduce the input and leave the guard bytes before and after the destination intact.
+
 ## Optional two-stream builds
 
 The [pair patch](pair.patch) shares the rank and run decoder between the single and paired paths. Use `--lanes paired` to alternate two streams on the calling thread, or `--lanes control` to initialize both and then decode each to completion. Both modes run additional generated tests with adjacent compressed and stored partitions. The default command still builds the original single-model decoder. See [measurements and reproduction steps](../../v7-interleave/README.md).

@@ -14,6 +14,7 @@ BASE = HERE.parent / "entropy"
 sys.path.insert(0, str(BASE))
 from build import REVISION, ROOT, run
 from check import check, load
+from check_moves import check_moves
 
 
 def check_partitions(readers):
@@ -65,8 +66,9 @@ def main():
     parser.add_argument("--name", default="entropy-native", help="fresh directory under artifacts")
     parser.add_argument("--lanes", choices=("single", "control", "paired"), default="single",
                         help="single model, two models decoded in sequence, or interleaved models")
-    parser.add_argument("--variant", choices=("default", "counts", "avx2", "predict"), default="default",
-                        help="instrument the single stream, target AVX2 for QLFC, or update exponent probabilities early")
+    parser.add_argument("--variant", default="default",
+                        choices=("default", "counts", "avx2", "predict", "front", "adaptive", "local"),
+                        help="select a single-stream QLFC profiling or symbol-list variant")
     args = parser.parse_args()
     if args.lanes != "single" and args.variant != "default":
         parser.error("the profiling variants require --lanes single")
@@ -86,6 +88,12 @@ def main():
         patches.append(HERE / "pair.patch")
     if args.variant in ("counts", "predict"):
         patches.append(HERE / (args.variant + ".patch"))
+    if args.variant in ("front", "adaptive", "local"):
+        patches.append(HERE / "front.patch")
+    if args.variant in ("adaptive", "local"):
+        patches.append(HERE / "adaptive.patch")
+    if args.variant == "local":
+        patches.append(HERE / "local.patch")
     for patch in patches:
         run("git", "apply", "--no-index", "--unidiff-zero",
             "--directory=" + src.relative_to(ROOT).as_posix(), patch)
@@ -112,6 +120,7 @@ def main():
     check(readers)
     if exports:
         check_partitions(readers)
+        check_moves(readers)
 
 
 if __name__ == "__main__":
