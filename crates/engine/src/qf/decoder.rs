@@ -175,6 +175,17 @@ impl Block {
 
 /// Validate an independent compressed frame before restart-cache reuse.
 pub(super) fn decode_cached(kind: u8, payload: &[u8], len: usize, crc: u32) -> io::Result<Vec<u8>> {
+    decode_independent(kind, payload.into(), len, crc)
+}
+
+/// A standalone reader can hand over the compressed frame directly, while
+/// a checkpoint borrows its bytes until the header and lengths are valid.
+pub(super) fn decode_independent(
+    kind: u8,
+    payload: std::borrow::Cow<'_, [u8]>,
+    len: usize,
+    crc: u32,
+) -> io::Result<Vec<u8>> {
     if matches!(kind, RAW | super::hybrid::PATCH)
         || kind > super::dense::SHUFFLED
         || !(1..=LARGE).contains(&len)
@@ -185,7 +196,7 @@ pub(super) fn decode_cached(kind: u8, payload: &[u8], len: usize, crc: u32) -> i
     }
     let mut block = Block::new()?;
     block.kind = kind;
-    block.payload = payload.to_vec();
+    block.payload = payload.into_owned();
     block.len = len;
     block.crc = crc;
     Ok(block.decode()?.bytes)

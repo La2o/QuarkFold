@@ -230,22 +230,51 @@ pub(super) fn restore(
 }
 
 const BUDGET: usize = 80;
+const LZMA_COST: usize = 12;
 
 fn frame_cost(kind: u8, n: usize) -> usize {
     // Plain LZMA keeps a dictionary alongside its output. Limit it
-    // to six active frames, reserving room for an ordered write.
+    // to six active decoders. Finished frames can release the dictionary.
     // BSC entropy streams can use idle workers within the same pool.
     // All native inverse sorts, even those inside mixed frames, must
     // stay within two active tables. Use queue admission rather than
     // blocking a worker that another nested Rayon job could need.
     match kind {
         0 | 2 => 8,
-        9 => 12,
+        9 => LZMA_COST,
         // A partial tail only needs a fraction of the normal token
         // and output buffers. It cannot be followed by another frame.
         v7_lab::PAIRS if n <= 1 << 20 => 8,
         BSC | WRAPPED | MIXED => 28,
         _ => 20,
+    }
+}
+
+struct Pending {
+    cost: usize,
+    recv: std::sync::mpsc::Receiver<Result<Vec<u8>>>,
+    raw: Option<Vec<u8>>,
+}
+
+impl Pending {
+    // A later job may have freed its dictionary before the head is ready.
+    // Keep its checked output in order. Never wait for it here.
+    fn release_dictionary(&mut self) -> Result<usize> {
+        if self.cost == LZMA_COST
+            && let Ok(result) = self.recv.try_recv()
+        {
+            self.raw = Some(result?);
+            self.cost = FRAME >> 20;
+            return Ok(LZMA_COST - self.cost);
+        }
+        Ok(0)
+    }
+
+    fn finish(self) -> Result<Vec<u8>> {
+        match self.raw {
+            Some(data) => Ok(data),
+            None => self.recv.recv()?,
+        }
     }
 }
 
@@ -261,7 +290,7 @@ fn records(
         hash.update(raw);
         out.write_all(raw)
     };
-    let mut pending = VecDeque::<(usize, std::sync::mpsc::Receiver<Result<Vec<u8>>>)>::new();
+    let mut pending = VecDeque::<Pending>::new();
     let mut used = 0;
     let mut serial = v7_lab::Decoder::default();
     while left > 0 {
@@ -271,9 +300,18 @@ fn records(
             let cost = frame_cost(kind, n);
             let mut ready = None;
             while used + cost > BUDGET || pending.len() >= workers {
-                let (released, recv) = pending.pop_front().unwrap();
+                if kind == 9 && pending.len() < workers {
+                    for slot in &mut pending {
+                        used -= slot.release_dictionary()?;
+                    }
+                    if used + cost <= BUDGET {
+                        break;
+                    }
+                }
+                let slot = pending.pop_front().unwrap();
+                let released = slot.cost;
                 used -= released;
-                let raw = recv.recv()??;
+                let raw = slot.finish()?;
                 // Overlap a dictionary decode or the next native block
                 // with the final write when cycling the same workspace.
                 if (kind == 9 || (matches!(kind, BSC | WRAPPED) && released == cost))
@@ -286,7 +324,11 @@ fn records(
             }
             let (send, recv) = sync_channel(1);
             used += cost;
-            pending.push_back((cost, recv));
+            pending.push_back(Pending {
+                cost,
+                recv,
+                raw: None,
+            });
             scope.spawn_fifo(move |_| {
                 let _ = send.send(decode(&mut v7_lab::Decoder::default(), kind, data, n, crc));
             });
@@ -301,8 +343,8 @@ fn records(
         }
         left -= n as u64;
     }
-    for (_, frame) in pending {
-        write(&frame.recv()??)?;
+    for frame in pending {
+        write(&frame.finish()?)?;
     }
     ensure!(
         input.finish()? == Hash::from(hash.finalize()),
@@ -404,6 +446,34 @@ mod tests {
         assert!(run("unpack", &src, &dst, None).is_err());
         assert!(!dst.exists());
         assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn completed_dictionary_releases_only_scratch_once() -> Result<()> {
+        let (send, recv) = sync_channel(1);
+        let mut slot = Pending {
+            cost: LZMA_COST,
+            recv,
+            raw: None,
+        };
+        assert_eq!(slot.release_dictionary()?, 0);
+        send.send(Ok(vec![7; 23]))?;
+        assert_eq!(slot.release_dictionary()?, LZMA_COST - (FRAME >> 20));
+        assert_eq!(slot.release_dictionary()?, 0);
+        assert_eq!(slot.cost, FRAME >> 20);
+        assert_eq!(slot.finish()?, vec![7; 23]);
+
+        let (send, recv) = sync_channel(1);
+        let mut slot = Pending {
+            cost: LZMA_COST,
+            recv,
+            raw: None,
+        };
+        send.send(Err(anyhow::anyhow!("late CRC mismatch")))?;
+        assert!(slot.release_dictionary().is_err());
+        assert!(slot.raw.is_none());
+        assert_eq!(slot.cost, LZMA_COST);
         Ok(())
     }
 

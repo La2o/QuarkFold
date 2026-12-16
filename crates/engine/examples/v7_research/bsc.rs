@@ -43,13 +43,13 @@ unsafe extern "C" {
         indexes: *mut i32,
         features: i32,
     ) -> i32;
-    fn bsc_lzp_decompress(
+    #[cfg(test)]
+    fn bsc_lzp_compress(
         src: *const u8,
         dst: *mut u8,
         n: i32,
         hash: i32,
         min: i32,
-        checksum: *mut u32,
         features: i32,
     ) -> i32;
     #[cfg(test)]
@@ -266,32 +266,7 @@ fn decode_blocks(coder: i32, stream: &[u8], output: &mut [u8]) -> Result<i32> {
         3 => bsc_qlfc_fast_decode_block,
         _ => bail!("Unsupported entropy coder"),
     };
-    let (&count, rest) = stream.split_first().context("Empty entropy stream")?;
-    ensure!(
-        matches!(count, 2 | 4 | 6 | 8),
-        "Invalid entropy block count"
-    );
-    let (table, mut src) = rest
-        .split_at_checked(8 * usize::from(count))
-        .context("Truncated entropy table")?;
-    let mut dst = output;
-    let mut jobs = Vec::with_capacity(count as usize);
-    let mut size = 0;
-    for sizes in table.as_chunks::<8>().0 {
-        let n = u32::from_le_bytes(sizes[..4].try_into()?) as usize;
-        let m = u32::from_le_bytes(sizes[4..].try_into()?) as usize;
-        ensure!(
-            m > 0 && m <= n && m <= src.len() && n <= dst.len(),
-            "Invalid entropy partition"
-        );
-        let (block, tail) = src.split_at(m);
-        let (target, more) = dst.split_at_mut(n);
-        jobs.push((block, target));
-        size += n;
-        src = tail;
-        dst = more;
-    }
-    ensure!(src.is_empty(), "Trailing entropy bytes");
+    let (size, jobs) = partition(stream, output)?;
     jobs.into_par_iter()
         .try_for_each(|(block, target)| -> Result<()> {
             if block.len() == target.len() {
@@ -308,6 +283,138 @@ fn decode_blocks(coder: i32, stream: &[u8], output: &mut [u8]) -> Result<i32> {
             Ok(())
         })?;
     Ok(size as i32)
+}
+
+type Job<'a> = (&'a [u8], &'a mut [u8]);
+
+// Both QLFC and LZP describe independent blocks by raw and packed lengths.
+// Validate the entire partition before starting any decoders.
+fn partition<'a>(stream: &'a [u8], output: &'a mut [u8]) -> Result<(usize, Vec<Job<'a>>)> {
+    let (&count, rest) = stream.split_first().context("Empty partition")?;
+    ensure!(matches!(count, 2 | 4 | 6 | 8), "Invalid partition count");
+    let (table, mut src) = rest
+        .split_at_checked(8 * usize::from(count))
+        .context("Truncated size table")?;
+    let mut dst = output;
+    let mut jobs = Vec::with_capacity(count as usize);
+    let mut size = 0;
+    for sizes in table.as_chunks::<8>().0 {
+        let n = u32::from_le_bytes(sizes[..4].try_into()?) as usize;
+        let m = u32::from_le_bytes(sizes[4..].try_into()?) as usize;
+        ensure!(
+            m > 0 && m <= n && m <= src.len() && n <= dst.len(),
+            "Invalid block partition"
+        );
+        let (block, tail) = src.split_at(m);
+        let (target, more) = dst.split_at_mut(n);
+        jobs.push((block, target));
+        size += n;
+        src = tail;
+        dst = more;
+    }
+    ensure!(src.is_empty(), "Trailing partition bytes");
+    Ok((size, jobs))
+}
+
+// LZP mode 15/72. A four-byte context selects the last match position.
+// A flag with no prior occurrence is literal. A flag at a known context
+// is followed by an escape byte or a match length. Keep native entropy
+// decoding behind its existing local fingerprint requirement.
+fn lzp_block(mut packed: &[u8], output: &mut [u8]) -> Result<()> {
+    const FLAG: u8 = 0xf2;
+    ensure!(
+        packed.len() >= 4 && packed.len() <= output.len(),
+        "Invalid LZP block"
+    );
+    output[..4].copy_from_slice(&packed[..4]);
+    packed = &packed[4..];
+    let mut pos = 4;
+    let mut last = vec![0u32; 1 << 15];
+    while !packed.is_empty() {
+        let n = memchr::memchr(FLAG, packed).unwrap_or(packed.len());
+        ensure!(n <= output.len() - pos, "Oversized LZP literals");
+        let end = pos + n;
+        output[pos..end].copy_from_slice(&packed[..n]);
+        packed = &packed[n..];
+        // Five overlapping big-endian 4-byte contexts fit in one load.
+        // Shift and xor all five together, preserving the last occurrence
+        // of each 15-bit hash in input order.
+        while pos + 15 <= end {
+            for _ in 0..3 {
+                let w = u64::from_be_bytes(output[pos - 4..pos + 4].try_into()?);
+                let h = w ^ (w >> 3) ^ (w >> 15);
+                for j in 0..5 {
+                    last[((h >> (32 - 8 * j)) as usize) & 32767] = (pos + j) as u32;
+                }
+                pos += 5;
+            }
+        }
+        while pos < end {
+            let w = u32::from_be_bytes(output[pos - 4..pos].try_into()?);
+            last[((w ^ (w >> 3) ^ (w >> 15)) as usize) & 32767] = pos as u32;
+            pos += 1;
+        }
+        if packed.is_empty() {
+            break;
+        }
+        packed = &packed[1..];
+        let w = u32::from_be_bytes(output[pos - 4..pos].try_into()?);
+        let slot = &mut last[((w ^ (w >> 3) ^ (w >> 15)) as usize) & 32767];
+        let source = *slot as usize;
+        *slot = pos as u32;
+        if source == 0 || packed.first() == Some(&255) {
+            if source != 0 {
+                packed = &packed[1..];
+            }
+            ensure!(pos < output.len(), "Oversized LZP escape");
+            output[pos] = FLAG;
+            pos += 1;
+            continue;
+        }
+        // Only the match start enters the dictionary. Repeated copy
+        // operations support overlaps, including a one-byte run.
+        let mut len = 72;
+        loop {
+            let (&extra, rest) = packed.split_first().context("Short LZP match")?;
+            packed = rest;
+            len += usize::from(extra);
+            ensure!(len <= output.len() - pos, "Oversized LZP match");
+            if extra != 254 {
+                break;
+            }
+        }
+        while len > 0 {
+            let part = (pos - source).min(len);
+            output.copy_within(source..source + part, pos);
+            pos += part;
+            len -= part;
+        }
+    }
+    ensure!(pos == output.len(), "Short LZP output");
+    Ok(())
+}
+
+fn expand_lzp(stream: &[u8], output: &mut [u8]) -> Result<()> {
+    use rayon::prelude::*;
+    if let Some((&1, data)) = stream.split_first() {
+        return lzp_block(data, output);
+    }
+    let len = output.len();
+    let (size, jobs) = partition(stream, output)?;
+    ensure!(size == len, "Invalid LZP size");
+    let decode = |(src, dst): Job<'_>| {
+        if src.len() == dst.len() {
+            dst.copy_from_slice(src);
+            Ok(())
+        } else {
+            lzp_block(src, dst)
+        }
+    };
+    if rayon::current_thread_index().is_some() {
+        jobs.into_par_iter().try_for_each(decode)
+    } else {
+        jobs.into_iter().try_for_each(decode)
+    }
 }
 
 // Mirrors the pinned libbsc block checks. Call only after the independent
@@ -377,31 +484,16 @@ fn decode_block(
         };
         ensure!(status == 0, "Inverse BWT failed");
     }
-    let check = if mode >> 8 == 0 {
+    if mode >> 8 == 0 {
         ensure!(size == raw, "Raw length mismatch");
-        // SAFETY: out holds raw bytes.
-        unsafe { bsc_adler32(out.as_ptr(), raw, FEATURES) }
     } else {
         let mut restored = Vec::with_capacity(n);
         restored.resize(raw as usize, 0);
-        let mut adler = 0;
-        // SAFETY: The prior mode check allows only these LZP settings. The
-        // trusted block expands to the header length in a disjoint buffer.
-        let written = unsafe {
-            bsc_lzp_decompress(
-                out.as_ptr(),
-                restored.as_mut_ptr(),
-                size,
-                15,
-                72,
-                &mut adler,
-                FEATURES,
-            )
-        };
-        ensure!(written == raw, "LZP length mismatch");
+        expand_lzp(&out[..size as usize], &mut restored)?;
         out = restored;
-        adler
-    };
+    }
+    // SAFETY: out contains exactly raw initialized bytes.
+    let check = unsafe { bsc_adler32(out.as_ptr(), raw, FEATURES) };
     ensure!(check == plain_adler, "Raw block checksum mismatch");
     Ok(out)
 }
@@ -472,6 +564,105 @@ pub(super) fn decode<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lzp_follows_native_encoder_for_all_frame_partitions() -> Result<()> {
+        init()?;
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build()?;
+        for (n, count) in [
+            (131071, 1),
+            (262145, 2),
+            (1048589, 4),
+            (2359317, 6),
+            (FRAME, 8),
+        ] {
+            // Repeating a short pattern produces overlapping copies. A
+            // nonrepeating second segment exercises the stored block path.
+            let mut raw: Vec<_> = [0xf2, 0xff, 0xf2, 0xfe, b'a', b'b', b'c']
+                .into_iter()
+                .cycle()
+                .take(n)
+                .collect();
+            if count > 1 {
+                let block = n / count;
+                let mut state = 19u32;
+                for b in &mut raw[block..2 * block] {
+                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    *b = (state >> 24) as u8;
+                }
+            }
+            let mut packed = vec![0; n];
+            // SAFETY: The pinned encoder accepts disjoint n-byte buffers,
+            // reports failure for expansion, and uses the lab's settings.
+            let size = unsafe {
+                bsc_lzp_compress(
+                    raw.as_ptr(),
+                    packed.as_mut_ptr(),
+                    n as i32,
+                    15,
+                    72,
+                    FEATURES,
+                )
+            };
+            assert!(size > 0 && (size as usize) < n);
+            packed.truncate(size as usize);
+            assert_eq!(usize::from(packed[0]), count);
+            let mut out = vec![0; n];
+            expand_lzp(&packed, &mut out)?;
+            assert!(out == raw);
+            out.fill(1);
+            pool.install(|| expand_lzp(&packed, &mut out))?;
+            assert!(out == raw);
+            assert!(expand_lzp(&packed[..packed.len() - 1], &mut out).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn lzp_rejects_invalid_lengths_and_handles_escaped_flags() -> Result<()> {
+        let mut out = [0u8; 77];
+        expand_lzp(b"\x01aaaaa\xf2\x00", &mut out)?;
+        assert_eq!(&out, &[b'a'; 77]);
+        let mut escaped = [0u8; 83];
+        expand_lzp(b"\x01aaaaa\xf2\xffaaaaa\xf2\x00", &mut escaped)?;
+        assert_eq!(&escaped[..6], b"aaaaa\xf2");
+        assert_eq!(&escaped[6..], &[b'a'; 77]);
+        expand_lzp(b"\x01abcd\xf2", &mut out[..5])?;
+        assert_eq!(&out[..5], b"abcd\xf2");
+        for invalid in [
+            b"\x01aaa".as_slice(),
+            b"\x01aaaaa\xf2",
+            b"\x01aaaaa\xf2\x01",
+            b"\x01aaaaa\xf2\xfe",
+            b"\x01abcd",
+        ] {
+            assert!(expand_lzp(invalid, &mut out).is_err());
+        }
+        let mut extended = [0u8; 333];
+        expand_lzp(b"\x01aaaaa\xf2\xfe\x02", &mut extended)?;
+        assert_eq!(&extended, &[b'a'; 333]);
+        Ok(())
+    }
+
+    #[test]
+    fn lzp_validates_partitions_before_decoding() -> Result<()> {
+        let mut data = vec![2];
+        for n in [77u32, 7, 3, 3] {
+            data.extend(n.to_le_bytes());
+        }
+        data.extend(b"aaaaa\xf2\x00xyz");
+        let mut out = [0u8; 80];
+        for split in 0..data.len() {
+            assert!(expand_lzp(&data[..split], &mut out).is_err());
+        }
+        assert!(expand_lzp(&data, &mut out[..79]).is_err());
+        expand_lzp(&data, &mut out)?;
+        assert_eq!(out[..77], [b'a'; 77]);
+        assert_eq!(&out[77..], b"xyz");
+        data.push(1);
+        assert!(expand_lzp(&data, &mut out).is_err());
+        Ok(())
+    }
 
     #[test]
     fn entropy_partition_checks_lengths_and_handles_stored_blocks() -> Result<()> {
