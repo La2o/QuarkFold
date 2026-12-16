@@ -5,7 +5,8 @@ use std::{collections::VecDeque, sync::mpsc::sync_channel};
 
 pub(super) const MAGIC: &[u8; 8] = b"Q7LAB\r\n\x04";
 
-const COMPACT: &[u8; 8] = b"Q7LAB\r\n\x05";
+const PREVIOUS: &[u8; 8] = b"Q7LAB\r\n\x05";
+const COMPACT: &[u8; 8] = b"Q7LAB\r\n\x06";
 const BSC: u8 = 17;
 const WRAPPED: u8 = 18;
 
@@ -14,7 +15,7 @@ const WRAPPED: u8 = 18;
 mod bsc;
 
 pub(super) fn recognizes(magic: &[u8; 8]) -> bool {
-    magic == MAGIC || magic == COMPACT
+    magic == MAGIC || magic == PREVIOUS || magic == COMPACT
 }
 
 fn optimize(raw: &[u8], kind: u8, data: Vec<u8>) -> Result<(u8, Vec<u8>)> {
@@ -31,6 +32,16 @@ fn optimize(raw: &[u8], kind: u8, data: Vec<u8>) -> Result<(u8, Vec<u8>)> {
         println!("trust={}", bsc::fingerprint(&packed));
         return Ok((tag, packed));
     }
+    if kind == 10
+        && let Some(packed) = v7_lab::pairs_frame(raw, data.len())?
+    {
+        return Ok((v7_lab::PAIRS, packed));
+    }
+    if kind == 9
+        && let Some(packed) = v7_lab::lanes_frame(raw, data.len())?
+    {
+        return Ok((v7_lab::LANES, packed));
+    }
     Ok((kind, data))
 }
 
@@ -44,16 +55,13 @@ fn header(input: &mut Reader) -> Result<u64> {
     Ok(left)
 }
 
-fn frame(input: &mut Reader, n: usize, compact: bool) -> Result<(u8, Vec<u8>, u32)> {
+fn frame(input: &mut Reader, n: usize, max_tag: u8) -> Result<(u8, Vec<u8>, u32)> {
     let [kind] = input.field()?;
     let raw = input.number()?;
     let packed = input.number()?;
     let crc = u32::from_le_bytes(input.field()?);
     ensure!(raw == n && (1..=n).contains(&packed), "Invalid frame");
-    ensure!(
-        kind <= if compact { WRAPPED } else { 15 },
-        "Unknown frame type"
-    );
+    ensure!(kind <= max_tag, "Unknown frame type");
     let mut data = vec![0; packed];
     input.get(&mut data)?;
     Ok((kind, data, crc))
@@ -81,7 +89,7 @@ pub(super) fn pack(src: &Path, dir: &Path, op: &str) -> Result<NamedTempFile> {
         let mut hash = Sha256::new();
         while left > 0 {
             let n = left.min(FRAME as u64) as usize;
-            let (kind, data, crc) = frame(&mut input, n, false)?;
+            let (kind, data, crc) = frame(&mut input, n, 15)?;
             let raw = v7_lab::decode(kind, data.clone(), n, crc)?;
             hash.update(&raw);
             let (kind, data) = optimize(&raw, kind, data)?;
@@ -146,53 +154,63 @@ pub(super) fn restore(
     magic: &[u8; 8],
 ) -> Result<()> {
     let left = header(&mut input)?;
-    let compact = magic == COMPACT;
+    let max_tag = if magic == COMPACT {
+        v7_lab::LANES
+    } else if magic == PREVIOUS {
+        WRAPPED
+    } else {
+        15
+    };
     if !parallel || left <= FRAME as u64 {
-        return records(input, out, left, compact, None);
+        return records(input, out, left, max_tag, None);
     }
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
         .min(8)
         .min(left.div_ceil(FRAME as u64) as usize);
     if workers == 1 {
-        return records(input, out, left, compact, None);
+        return records(input, out, left, max_tag, None);
     }
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(workers)
         .build()?;
     // Drive I/O and ordered hashing on the caller so a blocked receiver
     // cannot starve the pool. Join all decoders even on malformed input.
-    pool.in_place_scope_fifo(|scope| records(input, out, left, compact, Some((scope, workers))))
+    pool.in_place_scope_fifo(|scope| records(input, out, left, max_tag, Some((scope, workers))))
 }
 
 fn records(
     mut input: Reader,
     out: &mut File,
     mut left: u64,
-    compact: bool,
+    max_tag: u8,
     parallel: Option<(&rayon::ScopeFifo<'_>, usize)>,
 ) -> Result<()> {
     let mut hash = Sha256::new();
-    let mut write = |raw: Vec<u8>| {
-        hash.update(&raw);
-        out.write_all(&raw)
+    let mut write = |raw: &[u8]| {
+        hash.update(raw);
+        out.write_all(raw)
     };
     let mut pending = VecDeque::<(usize, std::sync::mpsc::Receiver<Result<Vec<u8>>>)>::new();
     let mut used = 0;
     let mut serial = v7_lab::Decoder::default();
     while left > 0 {
         let n = left.min(FRAME as u64) as usize;
-        let (kind, data, crc) = frame(&mut input, n, compact)?;
+        let (kind, data, crc) = frame(&mut input, n, max_tag)?;
         if let Some((scope, workers)) = parallel {
-            // Each decoder gets one slot. Reserve double for frames with
-            // larger workspaces (BWT, PPMd, Brotli and transforms). Never
-            // start a fifth heavy frame while the first four are active.
-            let cost = if matches!(kind, 0 | 2 | 9) { 1 } else { 2 };
-            let budget = 8;
+            // Charge in fortieths of the queue: at most eight light,
+            // five BSC or four other high-memory frames. BSC separately
+            // bounds the temporary memory of its inverse sort.
+            let cost = match kind {
+                0 | 2 | 9 => 5,
+                BSC | WRAPPED => 8,
+                _ => 10,
+            };
+            let budget = 40;
             while used + cost > budget || pending.len() >= workers {
                 let (released, recv) = pending.pop_front().unwrap();
                 used -= released;
-                write(recv.recv()??)?;
+                write(&recv.recv()??)?;
             }
             let (send, recv) = sync_channel(1);
             used += cost;
@@ -200,13 +218,16 @@ fn records(
             scope.spawn_fifo(move |_| {
                 let _ = send.send(decode(&mut v7_lab::Decoder::default(), kind, data, n, crc));
             });
+        } else if kind == 9 {
+            // Output remains private until the frame and file checks pass.
+            serial.stream_lzma(&data, n, crc, &mut write)?;
         } else {
-            write(decode(&mut serial, kind, data, n, crc)?)?;
+            write(&decode(&mut serial, kind, data, n, crc)?)?;
         }
         left -= n as u64;
     }
     for (_, frame) in pending {
-        write(frame.recv()??)?;
+        write(&frame.recv()??)?;
     }
     ensure!(
         input.finish()? == Hash::from(hash.finalize()),
@@ -263,7 +284,7 @@ mod tests {
             .collect();
         let (tag, data) = optimize(&raw, 9, raw.clone())?;
         assert_eq!(tag, v7_lab::PREDICT);
-        for magic in [MAGIC, COMPACT] {
+        for magic in [MAGIC, PREVIOUS, COMPACT] {
             let mut writer = Candidate::new(dir.path(), raw.len() as u64, None, &[], magic)?;
             emit(&mut writer, &raw, tag, &data)?;
             writer
@@ -275,8 +296,39 @@ mod tests {
             } else {
                 result?;
                 assert_eq!(fs::read(&dest)?, raw);
+                fs::remove_file(&dest)?;
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn late_crc_failure_discards_streamed_lzma_output() -> Result<()> {
+        use lzma_rust2::{LzmaOptions, LzmaWriter};
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join("stream.q7lab");
+        let dst = dir.path().join("output");
+        let raw = b"partial writes must never leak".repeat(21_000);
+        let mut opts = LzmaOptions::with_preset(6);
+        opts.dict_size = raw.len() as u32;
+        let mut encoder = LzmaWriter::new_no_header(Vec::new(), &opts, false)?;
+        encoder.write_all(&raw)?;
+        let payload = encoder.finish()?;
+        let mut writer = Candidate::new(dir.path(), raw.len() as u64, None, &[], COMPACT)?;
+        emit(&mut writer, &raw, 9, &payload)?;
+        writer.finish(&Sha256::digest(&raw).into())?.persist(&src)?;
+        run("unpack", &src, &dst, None)?;
+        assert_eq!(fs::read(&dst)?, raw);
+        fs::remove_file(&dst)?;
+        let mut wire = fs::read(&src)?;
+        wire[30] ^= 1; // First frame CRC, leaving the compressed stream intact.
+        let end = wire.len() - 4;
+        let crc = crc32fast::hash(&wire[..end]);
+        wire[end..].copy_from_slice(&crc.to_le_bytes());
+        fs::write(&src, wire)?;
+        assert!(run("unpack", &src, &dst, None).is_err());
+        assert!(!dst.exists());
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
         Ok(())
     }
 
