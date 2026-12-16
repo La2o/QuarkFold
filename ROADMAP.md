@@ -19,8 +19,12 @@
 - [x] Profile v6 Balanced snapshot extraction on a local Ryzen 7 9800X3D. Reconstruct independent patches concurrently and release expired history. [Windows measurements](benchmarks/restore-010/README.md) compare the same v6 archives. At three threads median extraction fell from 21.47 to 17.85 ms and peak memory from 32.07 to 26.11 MiB. Single-thread timing barely changed. Silesia extraction was 2.6% slower initially and 1.2% slower in a repeat with 24 pairs. All 194 restores matched. This Silesia archive has no patch frames.
 - [x] Add Create ms and Test ms directly beside their MiB/s columns. Check both themes at the minimum viewport at 100% and 150% scaling and refresh both [Canterbury screenshots](README.md#compare-once-save-your-choice).
 - [x] Extend [mutation testing](fuzz/README.md) to v6 patch dependencies. Windows passed 100,000 cases per target with seed 20261216, plus interleaved chain, corruption and old-reader checks.
-- [ ] Repeat Silesia and the snapshot comparison on Intel macOS and Ubuntu. Separate v5 comparisons from changes between v6 readers.
-- [ ] Check the Windows installer upgrade and signed updater metadata, then verify the signed Android preview upgrade before shipping.
+- [x] Repeat the fixed-archive tests on [Ubuntu in WSL 2](benchmarks/restore-010/README.md#ubuntu-2404-in-wsl-2). Snapshot extraction went from 22.88 to 15.67 ms with three threads. All 194 restores matched. The 24-pair Silesia repeat was 0.5% slower.
+- [x] Repeat [hosted v5 and v6 comparisons](benchmarks/restore-010/README.md#hosted-v5-comparison) on Ubuntu and Intel macOS. All 300 measured restores and 12 v5 cross-reads matched. Snapshots and Silesia restored faster with v6 on both hosts this time. The Intel v5 Silesia baseline varied substantially between runs.
+- [x] Run 226 active Windows tests and [400,000 hosted parser mutations](https://github.com/La2o/QuarkFold/actions/runs/49796022833). The updater also verified the published 0.6.0 checksum and signature without installation.
+- [ ] Investigate the small Silesia slowdown between v6 builds and repeat on a second processor. Profile non-patch frames separately.
+- [x] [Windows, Apple silicon, Linux and Zarr checks](https://github.com/La2o/QuarkFold/actions/runs/49795989393) passed on the revised reader. On the Windows runner, Setup upgraded the pinned 0.6.0 release, waited for the requesting process, reopened the app and passed the Explorer and uninstall checks.
+- [ ] Verify signed 0.10.0 updater metadata and the signed Android preview upgrade before shipping.
 - [ ] Expand fuzz coverage to more readers and test real backups on additional filesystems. Keep archive links and special entries outside the supported subset disabled.
 
 ### V7 readiness
