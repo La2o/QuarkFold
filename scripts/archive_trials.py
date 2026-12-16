@@ -47,6 +47,13 @@ def peak_kib(proc):
 def timed(cmd, cwd, consumer=None, dest=None):
     with ExitStack() as stack:
         output = stack.enter_context(dest.open("xb")) if dest else sp.DEVNULL
+        # wait4 on a child forked directly by Python may include Python's
+        # pre-exec high-water mark. Opt in to GNU time as a small parent for
+        # Linux RSS trials. Its launch is included in elapsed time.
+        rss = None
+        if sys.platform == "linux" and not consumer and os.environ.get("QFOLD_GNU_TIME") == "1":
+            rss = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "peak"
+            cmd = ["/usr/bin/time", "-f", "%M", "-o", rss, "--", *cmd]
         start = time.perf_counter_ns()
         first = stack.enter_context(sp.Popen(cmd, cwd=cwd, stdin=sp.DEVNULL,
                                            stdout=sp.PIPE if consumer else output))
@@ -57,20 +64,13 @@ def timed(cmd, cwd, consumer=None, dest=None):
                     consumer, cwd=cwd, stdin=first.stdout, stdout=output)))
             finally:
                 first.stdout.close()
-        if sys.platform == "linux" and not consumer:
-            # Per-child high-water mark in KiB. wait4 reaps the child, so
-            # also tell Popen its exit status before leaving the context.
-            _, status, usage = os.wait4(first.pid, 0)
-            first.returncode = os.waitstatus_to_exitcode(status)
-            codes = [first.returncode]
-        else:
-            codes = [p.wait() for p in processes]
+        codes = [p.wait() for p in processes]
         elapsed = (time.perf_counter_ns() - start) / 1e6
         for proc, code in zip(processes, codes):
             if code:
                 raise sp.CalledProcessError(code, proc.args)
-        if sys.platform == "linux" and not consumer:
-            return round(elapsed, 4), usage.ru_maxrss
+        if rss is not None:
+            return round(elapsed, 4), int(rss.read_text().strip())
         # For a pipe these separate maxima need not be simultaneous.
         peaks = [peak_kib(p) for p in processes]
         return round(elapsed, 4), sum(peaks) if all(peaks) else ""
