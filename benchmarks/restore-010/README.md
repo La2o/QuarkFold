@@ -27,7 +27,7 @@ The Silesia median rose by 2.6% and the telemetry median rose by 0.7%. The other
 
 ### Longer Silesia repeat
 
-A [second run](repeat.csv) used the same archive hash and 24 measured pairs after one warmup pair. Extraction rose from 69.25 to 70.07 ms (1.2% slower). Verification rose from 52.11 to 53.14 ms. Median peak extraction memory was 31.49 and 31.48 MiB respectively. All 50 additional restores matched. The archive has 68 frames and no patches, so this workload does not exercise the new parallel reconstruction path. The observed slowdown remains open.
+A [second run](repeat.csv) used the same archive hash and 24 measured pairs after one warmup pair. Extraction rose from 69.25 to 70.07 ms (1.2% slower). Verification rose from 52.11 to 53.14 ms. Median peak extraction memory was 31.49 and 31.48 MiB respectively. All 50 additional restores matched. The archive has 68 frames and no patches, so this workload does not exercise the new parallel reconstruction path. See the [follow-up measurements](../decode-010/README.md) for the next reader and the repeat against the original build.
 
 ## Ubuntu 24.04 in WSL 2
 
