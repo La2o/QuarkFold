@@ -116,8 +116,15 @@ pub(super) fn pack(src: &Path, dir: &Path, op: &str) -> Result<NamedTempFile> {
     output.finish(&hash.finalize().into())
 }
 
-fn decode(kind: u8, data: Vec<u8>, n: usize, crc: u32) -> Result<Vec<u8>> {
+fn decode(
+    decoder: &mut v7_lab::Decoder,
+    kind: u8,
+    data: Vec<u8>,
+    n: usize,
+    crc: u32,
+) -> Result<Vec<u8>> {
     if matches!(kind, BSC | WRAPPED) {
+        *decoder = v7_lab::Decoder::default();
         #[cfg(qfold_bsc)]
         return bsc::decode(
             kind,
@@ -129,7 +136,7 @@ fn decode(kind: u8, data: Vec<u8>, n: usize, crc: u32) -> Result<Vec<u8>> {
         #[cfg(not(qfold_bsc))]
         bail!("This lab build does not support native BSC frames");
     }
-    Ok(v7_lab::decode(kind, data, n, crc)?)
+    Ok(decoder.decode(kind, data, n, crc)?)
 }
 
 pub(super) fn restore(
@@ -145,7 +152,7 @@ pub(super) fn restore(
     }
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
-        .min(4)
+        .min(8)
         .min(left.div_ceil(FRAME as u64) as usize);
     if workers == 1 {
         return records(input, out, left, compact, None);
@@ -170,27 +177,35 @@ fn records(
         hash.update(&raw);
         out.write_all(&raw)
     };
-    let mut pending = VecDeque::new();
+    let mut pending = VecDeque::<(usize, std::sync::mpsc::Receiver<Result<Vec<u8>>>)>::new();
+    let mut used = 0;
+    let mut serial = v7_lab::Decoder::default();
     while left > 0 {
         let n = left.min(FRAME as u64) as usize;
         let (kind, data, crc) = frame(&mut input, n, compact)?;
         if let Some((scope, workers)) = parallel {
-            // One mailbox per frame keeps emission in wire order. Allow
-            // only one frame of read-ahead beyond the active decoders.
-            let (send, recv) = sync_channel(1);
-            pending.push_back(recv);
-            scope.spawn_fifo(move |_| {
-                let _ = send.send(decode(kind, data, n, crc));
-            });
-            if pending.len() > workers {
-                write(pending.pop_front().unwrap().recv()??)?;
+            // Each decoder gets one slot. Reserve double for frames with
+            // larger workspaces (BWT, PPMd, Brotli and transforms). Never
+            // start a fifth heavy frame while the first four are active.
+            let cost = if matches!(kind, 0 | 2 | 9) { 1 } else { 2 };
+            let budget = 8;
+            while used + cost > budget || pending.len() >= workers {
+                let (released, recv) = pending.pop_front().unwrap();
+                used -= released;
+                write(recv.recv()??)?;
             }
+            let (send, recv) = sync_channel(1);
+            used += cost;
+            pending.push_back((cost, recv));
+            scope.spawn_fifo(move |_| {
+                let _ = send.send(decode(&mut v7_lab::Decoder::default(), kind, data, n, crc));
+            });
         } else {
-            write(decode(kind, data, n, crc)?)?;
+            write(decode(&mut serial, kind, data, n, crc)?)?;
         }
         left -= n as u64;
     }
-    for frame in pending {
+    for (_, frame) in pending {
         write(frame.recv()??)?;
     }
     ensure!(
@@ -271,19 +286,19 @@ mod tests {
         let archive = dir.path().join("many.q7lab");
         let dest = dir.path().join("restored");
         let mut wire = MAGIC.to_vec();
-        wire.extend((5 * FRAME as u64 + 73).to_le_bytes());
+        wire.extend((9 * FRAME as u64 + 73).to_le_bytes());
         wire.extend([0; 5]);
         let mut hash = Sha256::new();
         let mut last_crc = 0;
         // Exceed the queue bound, then finish with a short raw frame.
-        for i in 0..6u8 {
-            let raw = vec![i; if i == 5 { 73 } else { FRAME }];
-            let packed = if i == 5 {
+        for i in 0..10u8 {
+            let raw = vec![i; if i == 9 { 73 } else { FRAME }];
+            let packed = if i == 9 {
                 raw.clone()
             } else {
                 zstd::bulk::compress(&raw, 1)?
             };
-            wire.push(if i == 5 { 0 } else { 2 });
+            wire.push(if i == 9 { 0 } else { 2 });
             wire.extend((raw.len() as u32).to_le_bytes());
             wire.extend((packed.len() as u32).to_le_bytes());
             last_crc = wire.len();
@@ -299,8 +314,8 @@ mod tests {
         {
             let mut restored = File::open(&dest)?;
             let mut data = vec![0; FRAME];
-            for i in 0..6u8 {
-                let n = if i == 5 { 73 } else { FRAME };
+            for i in 0..10u8 {
+                let n = if i == 9 { 73 } else { FRAME };
                 restored.read_exact(&mut data[..n])?;
                 assert!(data[..n].iter().all(|&b| b == i));
             }

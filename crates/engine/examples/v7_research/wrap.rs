@@ -63,44 +63,56 @@ pub(super) fn encode(raw: &[u8]) -> Option<(u8, Vec<u8>)> {
     (out.len() < raw.len()).then_some((width as u8, out))
 }
 
-pub(super) fn decode(mut data: &[u8], width: u8, n: usize) -> Option<Vec<u8>> {
+pub(super) fn decode(data: &[u8], width: u8, n: usize) -> Option<Vec<u8>> {
     if width < 32 || n > LIMIT || data.len() >= n || 2 * data.len() < n {
         return None;
     }
     let mut out = Vec::with_capacity(n);
-    let mut col = 0;
-    while let Some((&x, tail)) = data.split_first() {
-        if out.len() >= n {
-            return None;
-        }
-        if matches!(x, b' ' | EXCEPTION) {
-            let predict = col + 1 + word(tail) > usize::from(width);
-            if x == EXCEPTION && !predict {
-                return None;
-            }
-            if predict && x == b' ' {
-                if out.len() + 2 > n {
-                    return None;
-                }
-                out.extend_from_slice(b"\r\n");
-                col = 0;
+    let width = usize::from(width);
+    let mut edge = width;
+    let mut begin = 0usize;
+    // Every soft wrap expands exactly one space to two bytes. Check the
+    // expansion count before each copy to keep the output within n.
+    let mut remaining_wraps = n - data.len();
+    // Jump between control bytes, copying whole runs of literal words.
+    // Lone CR and LF terminate a word but only CRLF resets the column.
+    let splits =
+        memchr::memchr3_iter(b'\r', b'\n', EXCEPTION, data).chain(std::iter::once(data.len()));
+    for end in splits {
+        // The encoder predicts a break when the following word ends past
+        // the right edge. Only the last space at or before that column
+        // qualifies, or the first space after a single overlong word.
+        while end > edge {
+            let middle = (edge + 1).max(begin);
+            let split = if let Some(i) = data[begin..middle].iter().rposition(|&x| x == b' ') {
+                begin + i
+            } else if let Some(i) = data[middle..end].iter().position(|&x| x == b' ') {
+                middle + i
             } else {
-                out.push(b' ');
-                col += 1;
-            }
-        } else if x == b'\r' && tail.first() == Some(&b'\n') {
-            if out.len() + 2 > n {
+                break;
+            };
+            remaining_wraps = remaining_wraps.checked_sub(1)?;
+            out.extend_from_slice(&data[begin..split]);
+            out.extend_from_slice(b"\r\n");
+            begin = split + 1;
+            edge = begin + width;
+        }
+        out.extend_from_slice(&data[begin..end]);
+        if end == data.len() {
+            break;
+        }
+        begin = end + 1;
+        if data[end] == EXCEPTION {
+            if begin + word(&data[begin..]) <= edge {
                 return None;
             }
-            out.extend_from_slice(b"\r\n");
-            data = &tail[1..];
-            col = 0;
-            continue;
+            out.push(b' ');
         } else {
-            out.push(x);
-            col += 1;
+            if data[end] == b'\n' && end > 0 && data[end - 1] == b'\r' {
+                edge = begin + width;
+            }
+            out.push(data[end]);
         }
-        data = tail;
     }
     (out.len() == n).then_some(out)
 }
@@ -123,5 +135,24 @@ mod wrap_tests {
         text.push(EXCEPTION);
         assert!(encode(&text).is_none());
         assert!(encode(&[b'a'; 512]).is_none());
+    }
+
+    #[test]
+    fn soft_wraps_at_boundaries_and_after_long_words() {
+        // Force a stable 36-column histogram, then try short and long
+        // words at each side of the edge, stray CR/LF and hard breaks.
+        let mut text = b"abcdefghijklmnopqrstuvwxyz0123456789\r\n".repeat(512);
+        for len in [0, 1, 34, 35, 36, 37, 128] {
+            for sep in [b" ".as_slice(), b"  ", b"\r", b"\n", b"\r\n", b"\r\n\r\n"] {
+                text.extend_from_slice(b"start ");
+                text.extend(std::iter::repeat_n(b'w', len));
+                text.extend_from_slice(sep);
+                text.extend_from_slice(b"end\r\n\r\n");
+            }
+        }
+        text.extend_from_slice(b"last  incomplete  line");
+        let (width, data) = encode(&text).unwrap();
+        assert_eq!(width, 36);
+        assert_eq!(decode(&data, width, text.len()).unwrap(), text);
     }
 }

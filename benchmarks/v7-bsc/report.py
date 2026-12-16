@@ -6,7 +6,7 @@ from pathlib import Path
 from statistics import median
 
 HERE = Path(__file__).resolve().parent
-NAMES = {"v6-fast": "v6 Fast", "v7-pack": "v7 pack (speed control)", "v7-small": "v7 Small", "compact": "v7 Compact",
+NAMES = {"previous": "Previous Compact", "previous-parallel": "Previous parallel", "v6-fast": "v6 Fast", "v7-pack": "v7 pack (speed control)", "v7-small": "v7 Small", "compact": "v7 Compact",
          "7z": "7-Zip", "small-parallel": "Small parallel", "compact-parallel": "Compact parallel"}
 
 
@@ -15,7 +15,11 @@ def cell(x, best, precision):
 
 
 def report(group, inputs, out):
-    methods = list(NAMES)[:5 if group == "single" else 7]
+    paired = any(r["method"] == "previous" for rows in inputs.values() for r in rows)
+    serial = ["v6-fast", "v7-pack", "v7-small", *(["previous"] if paired else []), "compact", "7z"]
+    parallel = ["small-parallel", *(["previous-parallel"] if paired else []), "compact-parallel"]
+    split = len(serial)
+    methods = serial if group == "single" else serial + parallel
     n = len(methods)
     if len(inputs) != (23 if group == "single" else 12):
         raise ValueError(group)
@@ -35,28 +39,31 @@ def report(group, inputs, out):
                                 median(int(r["peak_kib"]) for r in runs) / 1024)
     title = "23 one-frame inputs" if group == "single" else "12 complete Silesia files"
     out.extend([f"## {title}", ""])
-    for subset in (methods[:5], methods[5:]):
+    mib = sum(int(rows[0]["bytes"]) for rows in inputs.values()) / (1 << 20)
+    for subset in (methods[:split], methods[split:]):
         if not subset:
             continue
-        out.extend(["### " + ("Serial" if len(subset) == 5 else "Parallel") + " extraction", "",
-                    "| Method | Archive bytes | Sum of medians, ms | Highest median peak, MiB | Faster than 7-Zip |",
-                    "| --- | ---: | ---: | ---: | ---: |"])
+        out.extend(["### " + ("Serial" if len(subset) == split else "Parallel") + " extraction", "",
+                    "| Method | Archive bytes | Sum of medians, ms | Restore MiB/s | Highest median peak, MiB | Faster than 7-Zip |",
+                    "| --- | ---: | ---: | ---: | ---: | ---: |"])
         totals = {m: [op(results[k, m][i] for k in inputs) for i, op in enumerate((sum, sum, max))]
                   for m in subset}
+        rates = {m: mib * 1000 / totals[m][1] for m in subset}
         for m in subset:
             cells = [cell(x, min(row[i] for row in totals.values()), 0 if i == 0 else 2)
                      for i, x in enumerate(totals[m])]
+            cells.insert(2, cell(rates[m], max(rates.values()), 2))
             wins = sum(results[k, m][1] < results[k, "7z"][1] for k in inputs)
             count = "—" if m == "7z" or m.endswith("parallel") else f"{wins}/{len(inputs)}"
             out.append(" | ".join(["| " + NAMES[m], *cells, count + " |"]))
         out.append("")
     for i, title in enumerate(("Archive bytes", "Median restore time in milliseconds")):
-        selection = methods if i else methods[:5]
+        selection = methods if i else methods[:split]
         out.extend(["### " + title, "", "| Input | " + " | ".join(NAMES[m] for m in selection) + " |",
                     "| --- |" + " ---: |" * len(selection)])
         for name in inputs:
             values = [results[name, m][i] for m in selection]
-            cells = [cell(x, min(values[:5] if j < 5 else values[5:]), 2 * i)
+            cells = [cell(x, min(values[:split] if j < split else values[split:]), 2 * i)
                      for j, x in enumerate(values)]
             out.append("| " + " | ".join([name, *cells]) + " |")
         out.append("")
@@ -74,8 +81,8 @@ if __name__ == "__main__":
                 raise ValueError(row)
             data[row["group"]][row["input"]].append(row)
     lines = ["# v7 Compact extraction results", "", "[Method and limits](README.md) · [Raw trials](read.csv)", "",
-             "✅ marks the lowest value, including exact ties. Serial and parallel results are ranked separately. "
-             "Parallel reads use the same archives as their serial counterparts. Timings include startup and output writes.", ""]
+             "✅ marks the highest throughput and the lowest size, time and memory values, including exact ties. Serial and parallel results are ranked separately. "
+             "Parallel reads use the same archives as their serial counterparts. Timings include startup and output writes. Restore MiB/s divides total original MiB by summed median seconds.", ""]
     for key in ("single", "full"):
         report(key, data[key], lines)
     args.output.write_text("\n".join(lines), encoding="utf8", newline="\n")

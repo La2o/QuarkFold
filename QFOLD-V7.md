@@ -18,7 +18,9 @@ target/release/examples/v7_research unpack-parallel compact.q7lab output.bin
 
 For development, `refine small.q7lab compact.q7lab` runs the same candidate selection on an existing revision 4 archive. It verifies every original frame and the final digest before publishing the new file. The optional native benchmark adds tag 17 for libbsc blocks and tag 18 for a block followed by a predicted wrap width. Where CRLF text has a dominant column width, the encoder predicts a line break from the next word, records prediction exceptions and preserves hard breaks. The decoder reconstructs the original bytes before checking CRC32. The native build requires independent local encoder fingerprints for both tags. Keep those builds isolated from incoming files.
 
-`unpack` remains serial. For either revision, `unpack-parallel` uses up to four frame decoders plus the calling thread for ordered writes and SHA-256. At most one extra frame waits beyond the worker count. Single-frame files stay on the serial path. Parallel extraction can increase peak memory considerably.
+`unpack` remains serial. For either revision, `unpack-parallel` uses up to eight worker threads plus the calling thread for ordered writes and SHA-256. Raw, Zstandard and plain LZMA records each occupy one of eight slots. Other codecs occupy two, limiting concurrent high-memory frames to four. Slots remain reserved until the caller receives each result in order. The caller may read one additional packed frame while the workers run. Single-frame files stay on the serial path. Parallel extraction can increase peak memory considerably.
+
+The [Webster and Mozilla follow-up](benchmarks/v7-restore/README.md) compares both readers. Serial LZMA resets the decoder on each frame and reuses its allocation only for matching properties. Wrapped text now scans for line boundaries and copies complete runs. The writer can skip the LZP prediction pass when the resulting native block is no larger. These changes use the existing revision 5 tags.
 
 ## Standalone Small at a fixed payload limit
 

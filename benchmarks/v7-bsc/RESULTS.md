@@ -2,19 +2,19 @@
 
 [Method and limits](README.md) · [Raw trials](read.csv)
 
-✅ marks the lowest value, including exact ties. Serial and parallel results are ranked separately. Parallel reads use the same archives as their serial counterparts. Timings include startup and output writes.
+✅ marks the highest throughput and the lowest size, time and memory values, including exact ties. Serial and parallel results are ranked separately. Parallel reads use the same archives as their serial counterparts. Timings include startup and output writes. Restore MiB/s divides total original MiB by summed median seconds.
 
 ## 23 one-frame inputs
 
 ### Serial extraction
 
-| Method | Archive bytes | Sum of medians, ms | Highest median peak, MiB | Faster than 7-Zip |
-| --- | ---: | ---: | ---: | ---: |
-| v6 Fast | 24,403,180 | ✅ 196.70 | 10.21 | 23/23 |
-| v7 pack (speed control) | 23,114,070 | 242.07 | ✅ 6.79 | 23/23 |
-| v7 Small | 17,494,043 | 1,504.24 | 26.92 | 11/23 |
-| v7 Compact | ✅ 17,328,639 | 555.18 | 26.69 | 12/23 |
-| 7-Zip | 19,219,294 | 594.46 | 12.30 | — |
+| Method | Archive bytes | Sum of medians, ms | Restore MiB/s | Highest median peak, MiB | Faster than 7-Zip |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| v6 Fast | 24,403,180 | ✅ 196.70 | ✅ 345.49 | 10.21 | 23/23 |
+| v7 pack (speed control) | 23,114,070 | 242.07 | 280.73 | ✅ 6.79 | 23/23 |
+| v7 Small | 17,494,043 | 1,504.24 | 45.18 | 26.92 | 11/23 |
+| v7 Compact | ✅ 17,328,639 | 555.18 | 122.41 | 26.69 | 12/23 |
+| 7-Zip | 19,219,294 | 594.46 | 114.32 | 12.30 | — |
 
 ### Archive bytes
 
@@ -76,20 +76,20 @@
 
 ### Serial extraction
 
-| Method | Archive bytes | Sum of medians, ms | Highest median peak, MiB | Faster than 7-Zip |
-| --- | ---: | ---: | ---: | ---: |
-| v6 Fast | 68,017,916 | ✅ 254.79 | 15.13 | 12/12 |
-| v7 pack (speed control) | 64,841,067 | 399.97 | ✅ 6.37 | 12/12 |
-| v7 Small | 46,011,672 | 4,101.88 | 27.13 | 4/12 |
-| v7 Compact | ✅ 45,512,392 | 1,421.83 | 27.04 | 5/12 |
-| 7-Zip | 48,758,631 | 1,172.87 | 57.18 | — |
+| Method | Archive bytes | Sum of medians, ms | Restore MiB/s | Highest median peak, MiB | Faster than 7-Zip |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| v6 Fast | 68,017,916 | ✅ 254.79 | ✅ 793.29 | 15.13 | 12/12 |
+| v7 pack (speed control) | 64,841,067 | 399.97 | 505.34 | ✅ 6.37 | 12/12 |
+| v7 Small | 46,011,672 | 4,101.88 | 49.28 | 27.13 | 4/12 |
+| v7 Compact | ✅ 45,512,392 | 1,421.83 | 142.15 | 27.04 | 5/12 |
+| 7-Zip | 48,758,631 | 1,172.87 | 172.33 | 57.18 | — |
 
 ### Parallel extraction
 
-| Method | Archive bytes | Sum of medians, ms | Highest median peak, MiB | Faster than 7-Zip |
-| --- | ---: | ---: | ---: | ---: |
-| Small parallel | 46,011,672 | 1,792.01 | 91.92 | — |
-| Compact parallel | ✅ 45,512,392 | ✅ 640.21 | ✅ 90.61 | — |
+| Method | Archive bytes | Sum of medians, ms | Restore MiB/s | Highest median peak, MiB | Faster than 7-Zip |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Small parallel | 46,011,672 | 1,792.01 | 112.79 | 91.92 | — |
+| Compact parallel | ✅ 45,512,392 | ✅ 640.21 | ✅ 315.71 | ✅ 90.61 | — |
 
 ### Archive bytes
 

@@ -118,9 +118,10 @@ def restore(a, src, method, path, trust):
             cmd = [a.seven, "x", "-mmt=1", path, f"-o{dest}"]
             result = dest / src.name
         else:
-            cmd = [a.lab, "unpack-parallel" if method in PARALLEL else "unpack", path, dest]
+            lab = a.previous_lab if method.startswith("previous") else a.lab
+            cmd = [lab, "unpack-parallel" if method.endswith("-parallel") else "unpack", path, dest]
             result = dest
-        if method in ("compact", "compact-parallel") and trust:
+        if trust:
             os.environ[TRUST] = trust
         try:
             stats = timed(cmd, a.work)
@@ -146,15 +147,30 @@ def run(a, writer=None, out=None):
             raise ValueError(f"Changed archive or invalid trust file for {new}")
         blocks = {"v7-small": frames(paths["v7-small"], size, sha, 4),
                   "compact": frames(new, size, sha, 5, trust)}
-        for old, current in zip(blocks["v7-small"], blocks["compact"], strict=True):
+        serial = METHODS
+        parallel = PARALLEL.copy()
+        fingerprints = {"compact": ",".join(trust)}
+        baseline = "v7-small"
+        if a.previous_lab:
+            baseline = "previous"
+            paths[baseline] = previous = a.previous_work / group / new.name
+            expected, *keys = previous.with_suffix(".txt").read_text(encoding="ascii").splitlines()
+            hashes[baseline] = digest(previous)
+            if hashes[baseline] != expected or hashes[baseline] != a.reference[group, name]:
+                raise ValueError(f"Previous archive differs from the published measurements for {name}")
+            blocks[baseline] = frames(previous, size, sha, 5, keys)
+            fingerprints[baseline] = ",".join(keys)
+            serial = METHODS + ("previous",)
+            parallel["previous-parallel"] = baseline
+        for old, current in zip(blocks[baseline], blocks["compact"], strict=True):
             if current[0] != old[0] or current[1] > old[1] or current[2] != old[2]:
                 raise ValueError(f"Changed frame or payload over budget in {new}")
         if not writer:
             continue
-        methods = METHODS + tuple(PARALLEL) if len(blocks["compact"]) > 1 else METHODS
+        methods = serial + tuple(parallel) if len(blocks["compact"]) > 1 else serial
         metadata = {}
         for m in methods:
-            key = PARALLEL.get(m, m)
+            key = parallel.get(m, m)
             records = blocks.get(key, [])
             metadata[m] = [group, name, size, sha, m, paths[key].stat().st_size, hashes[key],
                            sum(b[1] for b in records) if records else "",
@@ -163,7 +179,8 @@ def run(a, writer=None, out=None):
         for r in range(len(methods) + 1):
             offset = max(0, r - 1)
             for pos, m in enumerate(methods[offset:] + methods[:offset], 1):
-                stats = restore(a, src, m, paths[PARALLEL.get(m, m)], ",".join(trust))
+                key = parallel.get(m, m)
+                stats = restore(a, src, m, paths[key], fingerprints.get(key))
                 writer.writerow([*metadata[m], r, pos, *stats, "yes"])
                 out.flush()
         if digest(src) != sha or any(digest(p) != hashes[key] for key, p in paths.items()):
@@ -175,9 +192,14 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare-only", action="store_true")
     mode.add_argument("--read-only", action="store_true")
-    for key in ("lab", "cli", "seven", "work", "csv"):
+    for key in ("lab", "cli", "seven", "work", "csv", "previous-lab", "previous-work"):
         parser.add_argument("--" + key, type=lambda s: Path(s).resolve(), required=key in ("cli", "lab", "work"))
     args = parser.parse_args()
+    if bool(args.previous_work) != bool(args.previous_lab):
+        parser.error("The paired comparison requires --previous-lab and --previous-work together")
+    if args.previous_lab:
+        with (BASE.parent / "v7-bsc" / "creation.csv").open(newline="", encoding="utf8") as f:
+            args.reference = {(r["group"], r["input"]): r["archive_sha256"] for r in csv.DictReader(f)}
     if not args.prepare_only and (args.csv is None or args.seven is None):
         parser.error("Restores require --seven and --csv")
     os.environ.pop(TRUST, None)

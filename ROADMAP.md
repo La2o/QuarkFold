@@ -13,7 +13,9 @@
 - [x] Test a signed preview upgrade on the Android 15 x86-64 emulator. Updating 0.8.0-preview1 to 0.9.0-preview1 preserved the signing identity and launched successfully.
 - [x] [Compare v7 Compact with v7 Small, v7 pack, v6 Fast and 7-Zip](benchmarks/v7-bsc/README.md). The lab replaced 11 of 12 PPMd frames in the one-frame suite and 20 of 22 in the full suite. No payload grew. All 35 direct encodes matched the refined archives and all 1,362 restores passed. Serial extraction improved from 1,504 to 555 ms and 4,102 to 1,422 ms respectively. V6 Fast still won every serial timing.
 - [x] Test parallel decoding of independent Small and Compact frames. Compact took 640 ms on complete Silesia with four workers, at 90.61 MiB highest median peak versus 27.04 MiB serial.
-- [ ] Profile Webster block sorting and Mozilla LZMA decoding, reduce worker memory, and check the three remaining PPMd cases. Rerun on held-out data and a second machine. Measure isolated creation cost before selecting a writer.
+- [x] [Profile and optimize Webster and Mozilla](benchmarks/v7-restore/README.md). Webster fell from 492 to 404 ms serially. Mozilla fell from 114 to 88 ms in parallel with 5.94 MiB more peak memory. Its serial timing was nearly unchanged. All 2,046 benchmark restores and 70 cross-revision restores matched. None of the 80 frame payloads grew.
+- [x] Show Create MiB/s and Test MiB/s next to elapsed times, export both rates and keep Saved MiB/s separate. Check the minimum window at 100% and 150% scaling.
+- [ ] Reduce parallel worker memory, investigate the three remaining PPMd cases and repeat the comparisons on held-out data and a second machine. Measure isolated creation cost before selecting a writer.
 - [ ] Keep native decoding restricted to trusted local trials. Require bounded decoding of arbitrary input, independent malformed-input tests and portable builds before considering it for production.
 - [ ] Add indexed directories and selective extraction to the standalone v7 lab. Keep lab records outside stable archives until the complete feature set and compatibility tests pass.
 

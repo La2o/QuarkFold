@@ -71,26 +71,42 @@ fn encode(raw: &[u8], limit: usize, coders: &[i32]) -> Result<Option<Vec<u8>>> {
     }
     init()?;
     let mut data = vec![0; raw.len() + HEADER];
+    // The prior choice is the exact byte budget. If LZP was used, a
+    // direct block can eliminate a decoding pass without spending a byte.
+    let mut best = None;
     for &coder in coders {
-        // SAFETY: Disjoint buffers, n bounded by FRAME, worst case n + 28.
-        let size = unsafe {
-            bsc_compress(
-                raw.as_ptr(),
-                data.as_mut_ptr(),
-                raw.len() as i32,
-                15,
-                72,
-                1,
-                coder,
-                FEATURES,
-            )
-        };
-        if size > HEADER as i32 && size as usize <= limit.min(raw.len()) {
-            data.truncate(size as usize);
-            return Ok(Some(data));
+        for (hash, min) in [(15, 72), (0, 0)] {
+            // SAFETY: Disjoint buffers, n bounded by FRAME, worst case n + 28.
+            let size = unsafe {
+                bsc_compress(
+                    raw.as_ptr(),
+                    data.as_mut_ptr(),
+                    raw.len() as i32,
+                    hash,
+                    min,
+                    1,
+                    coder,
+                    FEATURES,
+                )
+            };
+            if size > HEADER as i32 && size as usize <= limit.min(raw.len()) {
+                let result = &data[..size as usize];
+                if best
+                    .as_ref()
+                    .is_none_or(|old: &Vec<u8>| result.len() <= old.len())
+                {
+                    best = Some(result.to_vec());
+                }
+            }
+            if hash != 0 && best.as_ref().is_none_or(|old| old[10] == 0) {
+                break;
+            }
+        }
+        if best.is_some() {
+            break;
         }
     }
-    Ok(None)
+    Ok(best)
 }
 
 pub(super) fn decode(kind: u8, data: &[u8], n: usize, crc: u32, trusted: &str) -> Result<Vec<u8>> {
