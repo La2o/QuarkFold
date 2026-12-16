@@ -47,7 +47,7 @@ TITLES = dict(
 )
 
 
-def read_rows(path):
+def read_rows(path, datasets=DATASETS, manifest=None, order=None):
     trials, inputs, positions = {}, {}, set()
     with path.open(encoding="utf-8-sig", newline="") as data:
         for row in csv.DictReader(data):
@@ -55,7 +55,7 @@ def read_rows(path):
             key = d, m, run
             fingerprint = int(row["input_bytes"]), row["input_sha256"]
             if (
-                d not in DATASETS
+                d not in datasets
                 or m not in METHODS
                 or run not in range(4)
                 or pos not in range(1, len(METHODS) + 1)
@@ -66,6 +66,12 @@ def read_rows(path):
                 or fingerprint[0] <= 0
             ):
                 raise ValueError(f"Unexpected, duplicate or unverified trial {key}")
+            if manifest is not None:
+                expected = manifest["inputs"][d]
+                if fingerprint != (expected["input_bytes"], expected["input_sha256"]):
+                    raise ValueError(f"Input differs from manifest {d}")
+            if order is not None and m != order(d, run)[pos - 1]:
+                raise ValueError(f"Unexpected method order {key}")
             positions.add((d, run, pos))
             values = [
                 int(row["packed_bytes"]),
@@ -73,16 +79,18 @@ def read_rows(path):
                 float(row["test_ms"]),
                 float(row["extract_ms"]),
                 int(row["create_peak_kib"]),
+                int(row["extract_peak_kib"]),
+                int(row["test_peak_kib"]),
             ]
             if not all(math.isfinite(v) and v > 0 for v in values):
                 raise ValueError(f"Invalid measurement {key}")
             trials[key] = (fingerprint[0], *values)
-    if len(trials) != len(DATASETS) * len(METHODS) * 4:
+    if len(trials) != len(datasets) * len(METHODS) * 4:
         raise ValueError("Incomplete sweep")
     return trials
 
 
-def summarize(trials, datasets):
+def summarize(trials, datasets, *, extraction_peak=False):
     by_method = {}
     for m in METHODS:
         series = defaultdict(list)
@@ -90,6 +98,8 @@ def summarize(trials, datasets):
             rows = [trials[d, m, run] for d in datasets]
             raw, packed, elapsed, test, extract = [sum(col) for col in list(zip(*rows))[:5]]
             rate = (raw - packed) * 1000 / (2**20 * elapsed)
+            if extraction_peak:
+                series["extract_peak"].append(max(row[6] for row in rows) / 1024)
             for k, v in dict(
                 rate=rate,
                 packed=packed,
@@ -109,6 +119,9 @@ def table(rows):
     best = {
         k: min(m[k] for m in rows.values()) for k in ("packed", "create", "test", "extract", "peak")
     }
+    show_extract_peak = "extract_peak" in next(iter(rows.values()))
+    if show_extract_peak:
+        best["extract_peak"] = min(m["extract_peak"] for m in rows.values())
     best["rate"] = max(m["rate"] for m in rows.values())
     rate_spec = ",.2f" if best["rate"] > 0 else ",.5f"
     pct_spec = ".2f" if best["rate"] > 0 else ".4f"
@@ -116,6 +129,11 @@ def table(rows):
         "| Setting | Saved MiB/s ↑ | Range | Archive bytes | Saved | Create ms | Test ms | Extract ms | Peak MiB |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
+    if show_extract_peak:
+        if any(0 < abs(row["saved"]) < 0.005 for row in rows.values()):
+            pct_spec = ".4f"
+        lines[0] = lines[0].removesuffix("Peak MiB |") + "Create peak MiB | Extract peak MiB |"
+        lines[1] += "---:|"
     for m, row in rows.items():
 
         def cell(k, spec=",.2f"):
@@ -126,6 +144,7 @@ def table(rows):
             f"| {LABELS[m]} | {cell('rate',rate_spec)} | {row['low']:{rate_spec}} to {row['high']:{rate_spec}} | "
             f"{cell('packed', ',d')} | {row['saved']:{pct_spec}}% | {cell('create')} | "
             f"{cell('test')} | {cell('extract')} | {cell('peak')} |"
+            + (f" {cell('extract_peak')} |" if show_extract_peak else "")
         )
     return "\n".join(lines)
 

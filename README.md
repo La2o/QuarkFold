@@ -411,6 +411,8 @@ quarkfold extract revisions.qfold restored-revisions
 
 [Space saved per second](benchmarks/efficiency/RESULTS.md) compares 13 QuarkFold writers, 7-Zip and RAR on four public datasets. On this Windows PC, QFold v6 Balanced led the combined rate at **995.25 MiB saved/s**, followed by TAR + Zstd at **821.93**. The built-in 7z writer made the smallest combined archives, 53,144,285 bytes versus QFold’s 67,525,979. These runs used the 0.7.0 CLI. The two synthetic controls are reported separately. See the [test method](benchmarks/efficiency/README.md) for the formula and timing ranges.
 
+[Four additional workloads on 0.8.0](benchmarks/workloads-080/RESULTS.md) show how the input changes the result. QFold led on space saved per second for SQLite source and 1,021 small files. TAR + Zstd led on NYC taxi Parquet. All 15 methods made the already-zipped source larger. The [manifest and methodology](benchmarks/workloads-080/README.md) keep these runs separate from the chart above.
+
 [Browse results by workload](benchmarks/README.md) · [Reproduce the comparisons](BENCHMARKS.md#reproduce)
 
 > [!NOTE]

@@ -8,17 +8,23 @@
 - [x] Compare all 13 built-in writers with 7-Zip and RAR on four public corpora. [Report and raw measurements](benchmarks/efficiency/README.md) separate synthetic snapshots and noise.
 - [x] Package the Linux CLI and desktop app as a single [x86-64 AppImage](packaging/linux/README.md). Check the glibc requirement and exercise both mounted and extracted launch paths on Ubuntu 24.04.
 - [x] Provide an [Android preview](android/README.md) for arm64 and x86-64. Create, list, test and extract archives using the system document picker. Check a QFold round trip on an Android 15 x86-64 emulator and exchange files with desktop builds.
-- [ ] Test on a physical arm64 phone and a second Linux distribution. Check large archives and storage limits on both.
-- [ ] Verify cancellation, low storage and recovery from Android process interruption before promoting the preview.
+
+### After 0.8.0 · December 16
+
+- [x] Check the released [AppImage CLI](packaging/linux/README.md#large-files-and-storage-failures) on a second Linux distribution. In an isolated Debian 13.8 userspace under WSL 2, the extraction fallback restored 4,097 MiB byte for byte. Creation and extraction both recovered after space ran out on a bounded 8 MiB volume. The low-space checks passed on Ubuntu too.
+- [x] Add Android cancellation, a free-space check before staging, extraction limits and cleanup of abandoned private job folders. The [Android 15 emulator](android/README.md#android-15-emulator-results) passed cancellation, process interruption, oversized input rejection and retry. Windows restored all 192 MiB from the new Android QFold archive. These changes are in development and the published 0.8.0 preview remains unchanged.
+- [ ] Exercise large archives and storage limits on a physical ARM64 phone. Test real storage exhaustion and interruption during provider export before promoting Android. A provider can leave empty or partial files. Interrupted jobs must be restarted.
+- [ ] Check the mounted AppImage and desktop graphics on a native second distribution.
 
 ### Decoder profile
 
 [Eight samples](benchmarks/ppmd-080/README.md) covered XML and seven source archives. All 168 decodes matched. More than 99% of current model time went into decoding and final validation. Reusing a 16 MiB model helped in a steady-state test but holds that memory between jobs. The production decoder is unchanged. The second-machine comparison stays open.
 
-### More workloads to try
+### Additional workloads
 
-- [ ] Compare the same [SQLite C source](https://www.sqlite.org/download.html) before and after ZIP compression. Record the source version and SHA-256.
-- [ ] Include one fixed month of [NYC taxi data in Parquet](https://www.nyc.gov/site/tlc/about/tlc-trip-record-data.page) and a many-small-files directory. Publish the manifest, size, space saved per second, full extraction time and peak memory. Report these separately from the established four-corpus result.
+- [x] Compare SQLite 3.49.1 C source with the same file in a Deflate ZIP. Record [source and tool hashes](benchmarks/workloads-080/manifest.json). QFold led the source savings rate at 298.25 MiB/s. All 15 methods expanded the ZIP.
+- [x] [Measure 1,021 small files and January 2024 NYC yellow taxi Parquet](benchmarks/workloads-080/RESULTS.md) separately from the four public corpora. All 240 trials passed path and byte checks, including 60 warmups. QFold led small-file savings rate and full extraction. TAR + Zstd led Parquet savings rate. Standalone 7-Zip produced the smallest archives on both.
+- [ ] Investigate peak memory on Parquet. QFold used 106.45 MiB to create and 47.96 MiB to restore, saving 0.31%. Compare against the same 0.8.0 archive and include a compressible control before changing the reader.
 
 ## 0.7.0 release
 

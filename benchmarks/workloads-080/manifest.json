@@ -1,0 +1,41 @@
+{
+  "sources": {
+    "sqlite-amalgamation-3490100.zip": "6cebd1d8403fc58c30e93939b246f3e6e58d0765a5cd50546f16c00fd805d2c3",
+    "sqlite-src-3490100.zip": "4404d93cbce818b1b98ca7259d0ba9b45db76f2fdd9373e56f2d29b519f4d43b",
+    "yellow_tripdata_2024-01.parquet": "c4d59da7bbc8abaeeeb1727947ee93d9891a71acb42854bd80db1571b2030510"
+  },
+  "tools": {
+    "cli": "71c6f7422b2428393147d793ff0bf99b0cec0ac8b3d8dd8e32d3187e7e1585d4",
+    "7za": "dd3757f31c97e33776f2590317d4fb12f2da075db3dbb1e3f94d0f2a01d84ffa",
+    "rar": "f561764bc3e9ed208744321a89a819b562edeaf06e203c02a06976121fda1991"
+  },
+  "inputs": {
+    "sqlite-c": {
+      "name": "sqlite3.c",
+      "files": 1,
+      "input_bytes": 9232683,
+      "input_sha256": "ebbf4f3d07448eddd8c098422d0c8197263d637b21a03ce59245ea12a507fe43",
+      "file_sha256": "ff80c36ef1bb44eb357c7ff1d15be77540d41c28fb671088215a6cd12785c5d3"
+    },
+    "sqlite-zip": {
+      "name": "sqlite3.zip",
+      "files": 1,
+      "input_bytes": 2379565,
+      "input_sha256": "04446a6462eba8776088a02794a26703ca094a5dc5a291111721293ea4071280",
+      "file_sha256": "a6cf5f716e9d745b6dbfb27e354bc583fd3adf4ab969bcc1e074f16750c2e726"
+    },
+    "small-files": {
+      "name": "tests",
+      "files": 1021,
+      "input_bytes": 4820217,
+      "input_sha256": "0694cc177477142b3dc42297894c85b9d2a33f2a314c548bd4324139ec3e2764"
+    },
+    "yellow-taxi": {
+      "name": "yellow_tripdata_2024-01.parquet",
+      "files": 1,
+      "input_bytes": 49961641,
+      "input_sha256": "45e0bfad3a107f73a7fe5d5a906aacf7ffc63ed09259bb5d6572fbc9b0e12a6c",
+      "file_sha256": "c4d59da7bbc8abaeeeb1727947ee93d9891a71acb42854bd80db1571b2030510"
+    }
+  }
+}

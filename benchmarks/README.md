@@ -6,6 +6,7 @@
 
 | Question | Results | What to compare |
 | --- | --- | --- |
+| How much space do I save per second? | [Four public corpora](efficiency/RESULTS.md) · [SQLite, ZIP, small files and Parquet](workloads-080/RESULTS.md) | Compare archive size and creation rate together. A negative rate means the archive grew. |
 | How long does a full restore take? | [Small](full-070/RESULTS.md#full-extraction) · [Balanced](full-070/RESULTS.md#balanced-full-extraction) | Archive bytes, extraction time and peak working set on the same five collections. |
 | How much does the computer matter? | [Hosted Windows](full-070/RESULTS.md#hosted-windows-full-extraction) · [Repeat run](full-070/RESULTS.md#hosted-windows-repeat) | The same workloads on another Windows machine. |
 | What if I restrict parallelism? | [One requested thread](full-070/RESULTS.md#full-extraction-with-one-requested-thread) · [Single frames](full-070/RESULTS.md#single-frames-from-silesia) | A whole archive decoded with one requested thread and an input that fits in one frame are different tests. |

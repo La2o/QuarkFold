@@ -12,16 +12,21 @@ import android.provider.*;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
   static {
     System.loadLibrary("quarkfold_android");
   }
-  static native String runNative(String op, String input, String output) throws IOException;
+  static native String runNative(String op, String input, String output,
+      AtomicBoolean token, long available) throws IOException;
+  static native void cancelNative(AtomicBoolean token);
   static final int PICK = 1, SAVE = 2, OPEN = 3, TREE = 4;
-  private final ExecutorService executor = Executors.newSingleThreadExecutor();
+  private static final ExecutorService executor = Executors.newSingleThreadExecutor();
   private final List<Uri> selection = new ArrayList<>();
   private final List<View> actions = new ArrayList<>();
   private String extension = "qfold";
@@ -32,6 +37,8 @@ public final class MainActivity extends Activity {
   private ScrollView scroll;
   private int paper, ink, muted, blue, tint, background;
   private boolean busy;
+  private Button cancel;
+  private AtomicBoolean active;
 
   private int dp(int v) {
     return Math.round(v * getResources().getDisplayMetrics().density);
@@ -137,6 +144,9 @@ public final class MainActivity extends Activity {
     progress.setVisibility(View.GONE);
     status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
     activity.addView(progress, -1, dp(6));
+    cancel = button(activity, "Cancel", false, this::requestCancel);
+    actions.remove(cancel);
+    cancel.setVisibility(View.GONE);
     LinearLayout create = block(root, true);
     label(create, "Create an archive", 21, ink, true);
     label(create, "Choose a format, then select one or more files.", 14, muted, false);
@@ -174,6 +184,21 @@ public final class MainActivity extends Activity {
     label(foot, "QuarkFold by La2o   ·   Android preview", 13, muted, true);
     label(foot, "Uses private temporary storage. Allow room for both the source and the result.",
         13, muted, false);
+    executor.execute(() -> {
+      String notice;
+      try {
+        if (!JobStorage.recover(getCacheDir()))
+          return;
+        notice = "Removed interrupted job data. Check any saved files before retrying.";
+      } catch (IOException e) {
+        notice = "Could not clear temporary files. Check device storage.";
+      }
+      final String message = notice;
+      runOnUiThread(() -> {
+        if (!busy)
+          status.setText(message);
+      });
+    });
   }
   @Override
   protected void onSaveInstanceState(Bundle state) {
@@ -205,10 +230,17 @@ public final class MainActivity extends Activity {
       } else if (uri != null)
         selection.add(uri);
       if (!selection.isEmpty()) {
+        // A cancelled save may leave an empty document. Some providers put a
+        // collision suffix after the extension, making the result unreadable.
+        String stamp = LocalDateTime.now().format(
+            DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS", Locale.ROOT));
+        String mime = extension.equals("zip") ? "application/zip"
+            : extension.equals("7z") ? "application/x-7z-compressed"
+                                     : "application/octet-stream";
         Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT)
                           .addCategory(Intent.CATEGORY_OPENABLE)
-                          .setType("application/octet-stream");
-        save.putExtra(Intent.EXTRA_TITLE, "Archive." + extension);
+                          .setType(mime);
+        save.putExtra(Intent.EXTRA_TITLE, "Archive-" + stamp + "." + extension);
         try {
           startActivityForResult(save, SAVE);
         } catch (ActivityNotFoundException e) {
@@ -227,44 +259,42 @@ public final class MainActivity extends Activity {
         work("extract", uri);
     }
   }
-  private String name(Uri uri) throws IOException {
+  private String name(Uri uri, File storage) throws IOException {
     if (uri == null || !"content".equals(uri.getScheme()))
       throw new IOException("Choose a document");
     try (Cursor c = getContentResolver().query(
-             uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+             uri, new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
       if (c == null || !c.moveToFirst())
         throw new IOException("Cannot read the file name");
-      String n = c.getString(0);
+      int size = c.getColumnIndex(OpenableColumns.SIZE);
+      if (storage != null && size >= 0 && !c.isNull(size))
+        JobStorage.budget(storage.getUsableSpace(), c.getLong(size));
+      String n = c.getString(c.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME));
       if (n == null || n.trim().isEmpty() || n.equals(".") || n.equals("..") || n.contains("/")
           || n.contains("\\") || n.indexOf(0) >= 0)
         throw new IOException("Unsupported file name");
       return n;
     }
   }
-  private static void copy(InputStream in, OutputStream out) throws IOException {
-    if (in == null || out == null)
-      throw new IOException("Provider unavailable");
-    byte[] buf = new byte[131072];
-    int n;
-    while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-  }
-  private File stage(Uri uri, File dir) throws IOException {
-    File f = new File(dir, name(uri));
+  private File stage(Uri uri, File dir, AtomicBoolean token) throws IOException {
+    JobStorage.check(token);
+    File f = new File(dir, name(uri, dir));
     if (!f.createNewFile())
       throw new IOException("Duplicate file name. Rename one source and retry.");
     try (InputStream stream = getContentResolver().openInputStream(uri);
          OutputStream out = new FileOutputStream(f)) {
-      copy(stream, out);
+      JobStorage.copy(stream, out, token, dir::getUsableSpace);
     }
     return f;
   }
-  private void writeDocument(File file, Uri uri) throws IOException {
+  private void writeDocument(File file, Uri uri, AtomicBoolean token) throws IOException {
+    JobStorage.check(token);
     try (InputStream in = new FileInputStream(file);
          OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
-      copy(in, out);
+      JobStorage.copy(in, out, token, null);
     }
   }
-  private void export(File dir, Uri parent) throws IOException {
+  private void export(File dir, Uri parent, AtomicBoolean token) throws IOException {
     // Handle deeply nested archives without recursing on the Android worker stack.
     Deque<android.util.Pair<File, Uri>> folders = new ArrayDeque<>();
     folders.push(android.util.Pair.create(dir, parent));
@@ -275,6 +305,7 @@ public final class MainActivity extends Activity {
       if (files == null)
         throw new IOException("Cannot read extracted folder");
       for (File f : files) {
+        JobStorage.check(token);
         if (java.nio.file.Files.isSymbolicLink(f.toPath()))
           throw new IOException("Links are unsupported");
         boolean folder = f.isDirectory();
@@ -288,33 +319,23 @@ public final class MainActivity extends Activity {
         if (folder)
           folders.push(android.util.Pair.create(f, out));
         else
-          writeDocument(f, out);
+          writeDocument(f, out, token);
       }
     }
   }
-  private static void clean(File root) {
-    // Only remove the private job directory. Never follow archive links, or
-    // delete a document returned by a provider that might alias an original.
-    Deque<File> pending = new ArrayDeque<>();
-    Deque<File> folders = new ArrayDeque<>();
-    pending.push(root);
-    while (!pending.isEmpty()) {
-      File folder = pending.pop();
-      folders.push(folder);
-      File[] files = folder.listFiles();
-      if (files == null)
-        continue;
-      for (File f : files) {
-        if (!java.nio.file.Files.isSymbolicLink(f.toPath()) && f.isDirectory())
-          pending.push(f);
-        else
-          f.delete();
-      }
+  private void requestCancel() {
+    if (active != null && active.compareAndSet(false, true)) {
+      cancel.setEnabled(false);
+      status.setText("Cancelling…");
+      cancelNative(active);
     }
-    while (!folders.isEmpty()) folders.pop().delete();
   }
   private void setBusy(boolean on) {
     busy = on;
+    cancel.setVisibility(on ? View.VISIBLE : View.GONE);
+    cancel.setEnabled(on);
+    if (!on)
+      active = null;
     progress.setVisibility(on ? View.VISIBLE : View.GONE);
     for (View v : actions) {
       v.setEnabled(!on);
@@ -322,6 +343,8 @@ public final class MainActivity extends Activity {
     }
   }
   private void work(String op, Uri dest) {
+    final AtomicBoolean token = new AtomicBoolean();
+    active = token;
     setBusy(true);
     scroll.smoothScrollTo(0, 0);
     status.setText(op.equals("create") ? "Creating and checking archive…"
@@ -334,26 +357,33 @@ public final class MainActivity extends Activity {
       File temp = null;
       boolean outputStarted = false;
       try {
-        temp = java.nio.file.Files.createTempDirectory(getCacheDir().toPath(), "job").toFile();
+        JobStorage.check(token);
+        JobStorage.budget(getCacheDir().getUsableSpace(), 0);
+        temp = java.nio.file.Files.createTempDirectory(getCacheDir().toPath(), "qf-job").toFile();
         File input = new File(temp, "input");
         if (!input.mkdir())
           throw new IOException("Storage unavailable");
         String result;
         if (op.equals("create")) {
-          if (!name(dest).toLowerCase(Locale.ROOT).endsWith("." + extension))
+          if (!name(dest, null).toLowerCase(Locale.ROOT).endsWith("." + extension))
             throw new IOException("Keep the ." + extension + " extension");
           for (Uri uri : sources) {
             if (uri.equals(dest))
               throw new IOException("Choose a new destination");
-            stage(uri, input);
+            stage(uri, input, token);
           }
           File archive = new File(temp, "data." + extension);
-          result = runNative(op, input.getPath(), archive.getPath());
-          writeDocument(archive, dest);
+          JobStorage.check(token);
+          result = runNative(op, input.getPath(), archive.getPath(), token,
+              JobStorage.budget(temp.getUsableSpace(), 0));
+          writeDocument(archive, dest, token);
         } else {
-          File archive = stage(current, input);
+          File archive = stage(current, input, token);
           File out = new File(temp, "restored");
-          result = runNative(op, archive.getPath(), out.getPath());
+          JobStorage.check(token);
+          result = runNative(op, archive.getPath(), out.getPath(), token,
+              JobStorage.budget(temp.getUsableSpace(), 0));
+          JobStorage.check(token);
           if (op.equals("extract")) {
             Uri root = DocumentsContract.buildDocumentUriUsingTree(
                 dest, DocumentsContract.getTreeDocumentId(dest));
@@ -362,7 +392,7 @@ public final class MainActivity extends Activity {
                 DocumentsContract.Document.MIME_TYPE_DIR, archive.getName() + " extracted");
             if (folder == null)
               throw new IOException("Cannot create destination folder");
-            export(out, folder);
+            export(out, folder, token);
           }
           if (op.equals("list"))
             runOnUiThread(() -> {
@@ -371,23 +401,36 @@ public final class MainActivity extends Activity {
               archiveTools.setVisibility(View.VISIBLE);
             });
         }
-        runOnUiThread(() -> status.setText(op.equals("list") ? "Archive opened" : result));
+        runOnUiThread(() -> {
+          setBusy(false);
+          status.setText(op.equals("list") ? "Archive opened" : result);
+        });
       } catch (Exception e) {
         String warning = outputStarted || op.equals("create")
             ? " The destination may be incomplete. Keep your originals."
             : "";
         String reason = e.getMessage() == null ? "Operation failed" : e.getMessage();
-        runOnUiThread(() -> status.setText("Stopped · " + reason + warning));
+        runOnUiThread(() -> {
+          setBusy(false);
+          status.setText((token.get() ? "Cancelled." : "Stopped · " + reason) + warning);
+        });
       } finally {
-        if (temp != null)
-          clean(temp);
-        runOnUiThread(() -> setBusy(false));
+        if (temp != null) {
+          try {
+            JobStorage.clean(temp);
+          } catch (IOException e) {
+            runOnUiThread(() -> {
+              if (!busy)
+                status.append(" Temporary files remain. Restart the app to retry cleanup.");
+            });
+          }
+        }
       }
     });
   }
   @Override
   protected void onDestroy() {
-    executor.shutdown();
+    requestCancel();
     super.onDestroy();
   }
 }
