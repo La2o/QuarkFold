@@ -22,15 +22,20 @@
 - [x] Repeat the fixed-archive tests on [Ubuntu in WSL 2](benchmarks/restore-010/README.md#ubuntu-2404-in-wsl-2). Snapshot extraction went from 22.88 to 15.67 ms with three threads. All 194 restores matched. The 24-pair Silesia repeat was 0.5% slower.
 - [x] Repeat [hosted v5 and v6 comparisons](benchmarks/restore-010/README.md#hosted-v5-comparison) on Ubuntu and Intel macOS. All 300 measured restores and 12 v5 cross-reads matched. Snapshots and Silesia restored faster with v6 on both hosts this time. The Intel v5 Silesia baseline varied substantially between runs.
 - [x] Run 226 active Windows tests and [400,000 hosted parser mutations](https://github.com/La2o/QuarkFold/actions/runs/49796022833). The updater also verified the published 0.6.0 checksum and signature without installation.
-- [ ] Investigate the small Silesia slowdown between v6 builds and repeat on a second processor. Profile non-patch frames separately.
+- [x] [Profile non-patch frames and repeat Silesia](benchmarks/decode-010/README.md). Reuse delta storage, reconstruct samples in groups of eight and unshuffle in tiles. Windows median extraction fell from 69.75 to 68.14 ms and WSL from 56.27 to 52.40 ms. Both also beat the pre-regression build in separate 24-pair repeats. On a hosted Intel Xeon, the revised reader won all 24 pairs against the previous build (101.37 → 97.76 ms). Archive bytes matched within each comparison.
+- [x] Add inverse delta and shuffle mutations after the Zstandard stage. Run 100,000 cases per target on Windows with seed 20261216, 500,000 across the five targets. Recheck v1–v6 samples and v6 interoperability with 0.5.0 and 0.9.0.
 - [x] [Windows, Apple silicon, Linux and Zarr checks](https://github.com/La2o/QuarkFold/actions/runs/49795989393) passed on the revised reader. On the Windows runner, Setup upgraded the pinned 0.6.0 release, waited for the requesting process, reopened the app and passed the Explorer and uninstall checks.
+- [x] Repeat the Windows release-mode suite (229 passed, 8 ignored), formatting, Clippy and the [Windows, Linux, Apple silicon and Zarr checks](https://github.com/La2o/QuarkFold/actions/runs/49803466855). On Windows NTFS and WSL ext4, archive all 580 tracked files at `4612684` using Fast, Balanced and Small. All 18 restores matched, including the six with the Windows 0.5.0 reader.
+- [ ] Recheck the [Intel Mac result against v5](benchmarks/decode-010/README.md#separate-comparison-with-v5) on a quiet host. V6 Silesia extraction varied from 228 to 2,475 ms in five hosted runs. Compare both v6 readers on the same archive before attributing the result to the filters.
 - [ ] Verify signed 0.10.0 updater metadata and the signed Android preview upgrade before shipping.
 - [ ] Expand fuzz coverage to more readers and test real backups on additional filesystems. Keep archive links and special entries outside the supported subset disabled.
 
 ### V7 readiness
 
-- [ ] Require bounded, portable decoding and independent corruption tests before accepting untrusted archives. Complete directory indexing, selective extraction and password protection with compatibility tests.
-- [ ] Recheck the [remaining extraction and memory gaps](benchmarks/v7-parallel/README.md) on a second processor. Evaluate speed, size and peak memory separately. Keep the stable format independent of lab benchmark wins.
+- [x] Reject impossible archive lengths before decoding. Test hand-built records for revisions 1–8, including 104 corrupt cases with recomputed outer checksums and no published output. All 49 native lab tests passed on Windows.
+- [ ] Replace or independently validate the native entropy decoder for bounded, portable use with untrusted input. Retain local-only verification until then. Complete directory indexing, selective extraction and password protection with compatibility tests.
+- [x] [Repeat Compact on another CPU](benchmarks/decode-010/README.md#how-close-is-compact-to-fast). Interleave four inverse BWT walks on large partitions. Parallel extraction time fell 2.9% on Windows and 13.4% on hosted Ubuntu. The 12 Compact hashes matched on both hosts. Peak memory was flat on Windows and fell from 101.05 to 91.13 MiB on the Xeon. All 5,004 restores in the paired and wider comparisons passed.
+- [ ] Reduce peak memory on Webster under Linux and address the remaining gap to Fast. Profile serial decoding and Mozilla separately. Keep the stable format independent of lab benchmark wins.
 
 ## 0.9.0 release and follow-up
 
