@@ -46,6 +46,15 @@ Extraction on the earlier v6 build ranged from 243 to 5,179 ms. The revised buil
 
 This test ran on an Intel Core i7-8700B with four logical CPUs available, macOS 15.8.3 and Rust 1.100.1. The [workflow](../../.github/workflows/intel.yml) builds the legacy 0.3.0 reader, the previous v6 reader at `daa9634` and the revised reader at `95ede91`. It uses three workers and one Balanced archive of the entire Silesia directory per format. The two v6 writers produced identical bytes. [The harness](intel.py) runs a warmup and 16 measured rounds, rotating and reversing order. Each reader runs a separate integrity test before extraction to a fresh directory. All 68 restores passed byte comparison. This is a v5/v6 test. Compact is a separate prototype.
 
+### Independent v5 and v6 run
+
+The [regular regression workflow](https://github.com/La2o/QuarkFold/actions/runs/49812261069) also ran after the reader changes. Both hosts had lower median Silesia extraction times on v6 in this run. All 300 measured restores and 12 v5 cross-reads matched across the six datasets. [This harness](../../scripts/v5_regression.py) rotates five configurations through five passes without a separate warmup, using different archives and binaries. These times cannot isolate a reader change. Memory was not recorded.
+
+| Silesia directory | v5 create ms | v6 create ms | v5 extract ms | v6 extract ms |
+| --- | ---: | ---: | ---: | ---: |
+| [Intel Mac](mac-v5-v6.csv) | 1,418.17 | 416.38 | 178.11 | 171.01 |
+| [Ubuntu](ubuntu-v5-v6.csv) | 636.70 | 367.77 | 103.83 | 93.15 |
+
 ## Reproduce the Compact trials
 
 Build the CLI and native lab using [the pinned build instructions](../v7-bsc/BUILD.md). The baseline is [df480da](https://github.com/La2o/QuarkFold/commit/df480daa13b7036bf38427e39550da342eadef44) and the revised code is [6a05b43](https://github.com/La2o/QuarkFold/commit/6a05b43aac3e0ce11989a5ff190bc22f32111c09). Use the [paired workflow](../../.github/workflows/decoder.yml) or follow the [Windows procedure](../decode-010/README.md#reproduce) with those two builds. Only run the native reader on archives created locally with trusted encoder fingerprints. It still depends on native entropy decoding.

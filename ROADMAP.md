@@ -30,6 +30,7 @@
 - [ ] Repeat the Intel comparison on quiet hardware before attributing a slowdown or claiming a fix.
 - [x] Enable Dependabot alerts and security updates, [informational engine coverage](https://app.codecov.io/gh/La2o/QuarkFold) and [guided fuzzing](fuzz/README.md) for row parsing and reversible filters.
 - [x] Review [the first CodeQL results](https://github.com/La2o/QuarkFold/actions/runs/49812382678). The 29 Rust warnings covered 26 test fixtures, one disposable example password and two UI field identifiers. No exclusions were added. The [guided fuzz smoke run](https://github.com/La2o/QuarkFold/actions/runs/49812796998) completed 245,386 row parser executions and 282,620 filter executions. Add a Unix regression test covering direct link selection, rejection without output and an exact restore after skipping the link.
+- [x] [Rehearse desktop packaging](https://github.com/La2o/QuarkFold/actions/runs/49812790964) on commit `083458c`. Windows Setup and Explorer tests, AppImage, Apple silicon builds and all three portable packages passed. Rechecked the seven SHA-256 entries locally and compared the portable archives’ embedded notices with the shared copy. This was an unsigned rehearsal.
 - [ ] Verify signed 0.10.0 updater metadata and the signed Android preview upgrade before shipping.
 - [ ] Expand fuzz coverage to more readers and test real backups on additional filesystems. Keep archive links and special entries outside the supported subset disabled.
 
