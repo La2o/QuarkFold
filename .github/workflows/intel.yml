@@ -1,0 +1,68 @@
+name: Intel Mac reader comparison
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: macos-15-intel
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: daa96347a17c96e180e77029db4bc2b18ab488cf
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 6761f0f7d78ff39eea21882372978ab3aefadf52
+          path: legacy
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v7
+        with:
+          repository: MiloszKrajewski/SilesiaCorpus
+          ref: 3f3fa2cdbbb3795c903b74e774acb309e1360337
+          path: corpus
+          persist-credentials: false
+      - name: Prepare identical mixed inputs
+        run: |
+          python - <<'PY'
+          import shutil, sys, zipfile
+          from pathlib import Path
+          sys.path.insert(0, "scripts")
+          from archive_trials import identity
+          root = Path("silesia")
+          root.mkdir()
+          for item in sorted(Path("corpus").glob("*.zip")):
+              with zipfile.ZipFile(item) as z:
+                  entry, = z.namelist()
+                  with z.open(entry) as src, (root / Path(entry).name).open("xb") as dst:
+                      shutil.copyfileobj(src, dst)
+          if identity(root) != (211938580, "04768cc4e377268514c9d1a67459ce57fb754c4e92b692b943e9ddb0f6bac825"):
+              raise ValueError("Silesia input mismatch")
+          PY
+      - name: Build v5 and both v6 readers
+        run: |
+          mkdir results
+          { uname -m; sysctl -n machdep.cpu.brand_string; sysctl -n hw.ncpu; sw_vers; rustc -V; python -V; } > results/host.txt
+          cargo build --manifest-path legacy/Cargo.toml --locked --release -p quarkfold
+          cargo build --manifest-path baseline/Cargo.toml --locked --release -p quarkfold --target-dir "$PWD/target"
+          cp target/release/quarkfold ./before
+          # Reuse third-party dependencies only.
+          cargo clean --manifest-path baseline/Cargo.toml --release -p quarkfold -p quarkfold-engine --target-dir "$PWD/target"
+          cargo build --release --locked -p quarkfold
+          shasum -a 256 legacy/target/release/quarkfold before target/release/quarkfold >> results/host.txt
+      - name: Rotate four fixed-archive verification and extraction cases
+        run: |
+          python -B benchmarks/readers-010/intel.py --silesia silesia --csv results/intel.csv --legacy legacy/target/release/quarkfold --before ./before --current target/release/quarkfold
+      - uses: actions/upload-artifact@v7
+        with:
+          name: intel-readers
+          path: results/
+          if-no-files-found: error
