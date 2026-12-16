@@ -1,0 +1,23 @@
+--- a/libbsc/coder/qlfc/qlfc.cpp
++++ b/libbsc/coder/qlfc/qlfc.cpp
+@@ -2231,0 +2232,12 @@
++// QuarkFold diagnostic build only. Histogram index is floor(log2(value)).
++// Ranks occupy bins 0..7, then runs occupy bins 8..39.
++static thread_local unsigned long long qf_bins[40];
++extern "C" void qf_take_bins(unsigned long long *out)
++{
++    for (unsigned int i = 0; i < 40; ++i)
++    {
++        out[i] = qf_bins[i];
++        qf_bins[i] = 0;
++    }
++}
++
+@@ -2362,0 +2375 @@
++                ++qf_bins[bitRankSize];
+@@ -2415,0 +2429 @@
++                ++qf_bins[0];
+@@ -2432,0 +2447 @@
++                ++qf_bins[8 + bitRunSize];
+@@ -2498,0 +2514 @@
++                ++qf_bins[8];

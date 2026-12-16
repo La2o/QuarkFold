@@ -65,7 +65,11 @@ def main():
     parser.add_argument("--name", default="entropy-native", help="fresh directory under artifacts")
     parser.add_argument("--lanes", choices=("single", "control", "paired"), default="single",
                         help="single model, two models decoded in sequence, or interleaved models")
+    parser.add_argument("--variant", choices=("default", "counts", "avx2", "predict"), default="default",
+                        help="instrument the single stream, target AVX2 for QLFC, or update exponent probabilities early")
     args = parser.parse_args()
+    if args.lanes != "single" and args.variant != "default":
+        parser.error("the profiling variants require --lanes single")
     if not args.name or Path(args.name).name != args.name or args.name == "..":
         parser.error("expected a directory name")
     work = ROOT / "artifacts" / args.name
@@ -80,12 +84,16 @@ def main():
     patches = [BASE / "qlfc.patch", BASE / "select.patch", BASE / "marks.patch", HERE / "range.patch"]
     if args.lanes != "single":
         patches.append(HERE / "pair.patch")
+    if args.variant in ("counts", "predict"):
+        patches.append(HERE / (args.variant + ".patch"))
     for patch in patches:
         run("git", "apply", "--no-index", "--unidiff-zero",
             "--directory=" + src.relative_to(ROOT).as_posix(), patch)
     with (src / "CMakeLists.txt").open("a", encoding="utf8") as f:
         f.write('\n# QuarkFold local Ryzen benchmark only\n'
                 'set_property(SOURCE libbsc/coder/qlfc/qlfc.cpp APPEND PROPERTY COMPILE_OPTIONS "/favor:AMD64")\n')
+        if args.variant in ("avx2", "predict"):
+            f.write('set_property(SOURCE libbsc/coder/qlfc/qlfc.cpp APPEND PROPERTY COMPILE_OPTIONS "/arch:AVX2")\n')
         if args.lanes == "control":
             f.write("target_compile_definitions(libbsc PRIVATE QF_SERIAL_CONTROL)\n")
     run("cmake", "-S", src, "-B", build, "-G", "Visual Studio 17 2022", "-A", "x64",
@@ -98,7 +106,7 @@ def main():
                        ("libbsc/bwt/libsais/LICENSE", "libsais-LICENSE")):
         shutil.copyfile(src / path, out / (name + ".txt"))
     print(lib, hashlib.sha256(lib.read_bytes()).hexdigest())
-    exports = ("bsc_coder_compress", "bsc_coder_decompress") if args.lanes != "single" else ()
+    exports = ("bsc_coder_compress", "bsc_coder_decompress") if args.lanes != "single" or args.variant != "default" else ()
     readers = [load("reference", work, ROOT / "artifacts/v7text/native/libbsc.lib", exports),
                load("replacement", work, lib, exports)]
     check(readers)

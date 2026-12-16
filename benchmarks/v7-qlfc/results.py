@@ -35,7 +35,7 @@ def summary(data, keys, title, labels, focus):
     return lines + [""]
 
 
-def entropy(path, control=False):
+def entropy(path, control=False, baseline="Control", candidate="Paired"):
     order = ["previous", "control", "native"] if control else ["previous", "native"]
     values, identities = {}, {}
     with path.open(encoding="utf8", newline="") as f:
@@ -54,7 +54,8 @@ def entropy(path, control=False):
             seq.append(float(r["ms"]))
     if len(identities) != 17 or len(values) != 17 * len(order) or any(len(v) != 13 for v in values.values()):
         raise ValueError("missing QLFC measurements")
-    header = (["| Input | Frames | Previous ms | Control ms | Paired ms | Paired vs previous | Paired vs control |",
+    comparison = "control" if baseline == "Control" else baseline
+    header = ([f"| Input | Frames | Previous ms | {baseline} ms | {candidate} ms | {candidate} vs previous | {candidate} vs {comparison} |",
                "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"] if control else
               ["| Input | Frames | Previous ms | New native ms | Time change |",
                "| --- | ---: | ---: | ---: | ---: |"])
@@ -80,11 +81,12 @@ def wins(data, keys, candidate, baseline):
     return f"{count}/{len(left)}"
 
 
-def report(runs, folder=HERE, control=False):
-    labels = dict(LABELS, compact="Control", tuned="Paired") if control else LABELS
-    focus = "Paired" if control else "Native"
-    title = ("# Compact extraction with interleaved streams" if control else
-             "# Compact extraction with two replacement decoders")
+def report(runs, folder=HERE, control=False, *, baseline="Control", candidate="Paired", title=None):
+    labels = dict(LABELS, compact=baseline, tuned=candidate) if control else LABELS
+    focus = candidate if control else "Native"
+    if title is None:
+        title = ("# Compact extraction with interleaved streams" if control else
+                 "# Compact extraction with two replacement decoders")
     combined = pooled(*runs)
     lines = [title, "",
              "[Method and limits](README.md) · [Main](windows.csv) · [Repeat](repeat.csv) · [Confirmation](confirm.csv)", "",
@@ -103,8 +105,9 @@ def report(runs, folder=HERE, control=False):
                   "The two subsets below split the same 12 files.", ""])
     active = [k for k in combined if any(c.endswith("BSC3") for c in combined[k]["previous"][2].split("+"))]
     if control:
+        comparison = "control" if baseline == "Control" else baseline
         lines.extend(["## Single-thread round wins", "",
-                      "| Inputs | Previous vs 7-Zip | Paired vs control | Paired vs previous | Paired vs 7-Zip |",
+                      f"| Inputs | Previous vs 7-Zip | {focus} vs {comparison} | {focus} vs previous | {focus} vs 7-Zip |",
                       "| --- | ---: | ---: | ---: | ---: |"])
         for group, keys in [("All files", list(combined)), ("Fast QLFC", active),
                             ("Other", [k for k in combined if k not in active])]:
@@ -115,7 +118,7 @@ def report(runs, folder=HERE, control=False):
     lines += summary(combined, list(combined), "All 12 files, pooled", labels, focus)
     lines += summary(combined, active, "Files using fast QLFC, pooled", labels, focus)
     lines += summary(combined, [k for k in combined if k not in active], "Files without fast QLFC, pooled", labels, focus)
-    lines += entropy(folder / "entropy.csv", control)
+    lines += entropy(folder / "entropy.csv", control, baseline, candidate)
     for group, parallel, title in [("full", True, "Parallel Silesia"),
                                    ("single", False, "Single-frame inputs"),
                                    ("extra", False, "Additional TAR files")]:

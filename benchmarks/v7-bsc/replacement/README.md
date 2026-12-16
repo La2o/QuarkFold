@@ -17,6 +17,10 @@ cargo rustc --release --locked -p quarkfold-engine --features v7-lab --example v
 
 Choose a fresh artifact directory for a repeat build. The script targets the local CPU, uses MSVC AMD64 tuning and disables OpenMP and CUDA. It runs [the same cross-check](../entropy/check.py) against the pinned reference. All 84 generated samples produced identical compressed bytes and all 168 restores matched the originals. These checks establish compatibility on the tested samples only.
 
+## Profiling one stream
+
+Use `--variant counts` to instrument the rank and run histogram, `--variant avx2` to target AVX2 for QLFC or `--variant predict` to also move the probability update before the range update. The [rank and run comparison](../../v7-rank-run/README.md) measures the latter two without counters. These modes cannot be combined with two-stream builds.
+
 ## Optional two-stream builds
 
 The [pair patch](pair.patch) shares the rank and run decoder between the single and paired paths. Use `--lanes paired` to alternate two streams on the calling thread, or `--lanes control` to initialize both and then decode each to completion. Both modes run additional generated tests with adjacent compressed and stored partitions. The default command still builds the original single-model decoder. See [measurements and reproduction steps](../../v7-interleave/README.md).

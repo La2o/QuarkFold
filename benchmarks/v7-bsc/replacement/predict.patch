@@ -1,0 +1,10 @@
+--- a/libbsc/coder/qlfc/qlfc.cpp
++++ b/libbsc/coder/qlfc/qlfc.cpp
+@@ -2270,0 +2271,3 @@
++        // QuarkFold lab. Update the exponent predictor before advancing the range.
++        const int goal = raised ? One : Zero;
++        history = static_cast<short>(p - ((p - goal) >> Rate));
+@@ -2274 +2276,0 @@
+-            history = static_cast<short>(p - ((p - One) >> Rate));
+@@ -2278 +2279,0 @@
+-        history = static_cast<short>(p - ((p - Zero) >> Rate));
