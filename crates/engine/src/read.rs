@@ -352,23 +352,24 @@ impl<'a> Scan<'a> {
     ) -> Result<()> {
         let path = self.stage.map(|base| base.join(clean));
         if let Some(p) = &path {
-            // Many indexed files immediately follow their directory. Avoid
-            // issuing a redundant create for an already staged parent. A
-            // selection or a child preceding its parent still needs mkdir.
-            let parent = if dir {
-                p.as_path()
+            if dir {
+                fs::create_dir_all(p)?;
+            } else if !self.indexed {
+                fs::create_dir_all(p.parent().unwrap())?;
             } else {
-                p.parent().unwrap()
-            };
-            if !self.indexed
-                || dir
-                || !(self.stage == Some(parent)
-                    || self
-                        .directories
-                        .last()
-                        .is_some_and(|(last, _, _)| last == parent))
-            {
-                fs::create_dir_all(parent)?;
+                // Windows handles implicit parents on a missing-file error.
+                #[cfg(not(windows))]
+                {
+                    let parent = p.parent().unwrap();
+                    if self.stage != Some(parent)
+                        && self
+                            .directories
+                            .last()
+                            .is_none_or(|(last, _, _)| last != parent)
+                    {
+                        fs::create_dir_all(parent)?;
+                    }
+                }
             }
         }
         if dir {
@@ -380,14 +381,29 @@ impl<'a> Scan<'a> {
             return Ok(());
         }
         #[cfg(windows)]
-        let create = |path: &Path| self.zone.create(path);
+        let create = |path: &Path| {
+            if self.indexed {
+                self.zone.create_indexed(path)
+            } else {
+                self.zone.create(path)
+            }
+        };
         #[cfg(not(windows))]
         let create = File::create_new;
         let file = path
             .as_deref()
             .map(create)
             .transpose()?
-            .map(|f| BufWriter::with_capacity(128 << 10, f));
+            // A complete short indexed entry can bypass BufWriter's copy.
+            // Larger entries and streaming codecs still collect small writes.
+            .map(|f| {
+                let capacity = if self.indexed {
+                    size.min(128 << 10) as usize
+                } else {
+                    128 << 10
+                };
+                BufWriter::with_capacity(capacity, f)
+            });
         let mut target = Target {
             file,
             remaining: size,

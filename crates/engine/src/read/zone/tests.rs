@@ -112,3 +112,18 @@ fn unreadable_mark_does_not_publish_unmarked_files() -> Result<()> {
     assert_eq!(fs::read(stream(&out.join("notes.txt")))?, INTERNET);
     Ok(())
 }
+
+#[test]
+fn indexed_files_create_implicit_parents_and_never_replace_outputs() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("missing/nested/file");
+    assert!(Origin::Local.create(&path).is_err());
+    Origin::Internet
+        .create_indexed(&path)?
+        .write_all(b"first")?;
+    assert!(Origin::Local.create_indexed(&path).is_err());
+    assert!(Origin::Restricted.create_indexed(&path).is_err());
+    assert_eq!(fs::read(&path)?, b"first");
+    assert_eq!(fs::read(stream(&path))?, INTERNET);
+    Ok(())
+}

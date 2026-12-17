@@ -95,18 +95,40 @@ impl Origin {
     }
 
     pub(super) fn create(self, path: &Path) -> Result<File> {
+        self.create_output(path, false)
+    }
+
+    // Indexed archives contain ordinary files and directories only. Most
+    // parents already exist, even when the previous entry was in a sibling.
+    pub(super) fn create_indexed(self, path: &Path) -> Result<File> {
+        self.create_output(path, true)
+    }
+
+    fn create_output(self, path: &Path, implicit_parents: bool) -> Result<File> {
+        let mut options = File::options();
+        options.create_new(true).write(true);
+        if self != Self::Local {
+            options.share_mode(SHARE_READ);
+        }
+        // Retry only the primary file open. Never retry a failed warning
+        // stream operation or replace an existing staged file.
+        let file = match options.open(path) {
+            Err(e) if implicit_parents && e.kind() == io::ErrorKind::NotFound => {
+                let Some(parent) = path.parent() else {
+                    return Err(e.into());
+                };
+                std::fs::create_dir_all(parent)?;
+                options.open(path)?
+            }
+            result => result?,
+        };
         let mark = match self {
-            Self::Local => return Ok(File::options().create_new(true).write(true).open(path)?),
+            Self::Local => return Ok(file),
             Self::Internet => INTERNET,
             Self::Restricted => RESTRICTED,
         };
         // Attach the warning before writing the first byte, including on
         // empty files. A failed mark aborts the entire staged extraction.
-        let file = File::options()
-            .create_new(true)
-            .write(true)
-            .share_mode(SHARE_READ)
-            .open(path)?;
         File::create_new(stream(path))
             .and_then(|mut f| f.write_all(mark))
             .context("Cannot preserve the Windows download mark. Choose an NTFS destination")?;

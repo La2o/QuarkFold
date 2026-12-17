@@ -14,18 +14,7 @@ fn batch_candidate(r: &Record) -> bool {
 impl Scan<'_> {
     #[cfg(windows)]
     fn stage_small(&self, path: &Path, record: &Record, bytes: &[u8]) -> Result<()> {
-        // The parent may be implicit or later in the index.
-        // Retry only a missing path, never a failed download mark.
-        let mut file = self.zone.create(path).or_else(|err| {
-            let cause: &(dyn std::error::Error + Send + Sync) = err.as_ref();
-            if cause.downcast_ref::<io::Error>().map(io::Error::kind)
-                != Some(io::ErrorKind::NotFound)
-            {
-                return Err(err);
-            }
-            fs::create_dir_all(path.parent().unwrap())?;
-            self.zone.create(path)
-        })?;
+        let mut file = self.zone.create_indexed(path)?;
         file.write_all(bytes)?;
         file.set_modified(FileTime::from_unix_time(record.mtime, 0).into())?;
         self.job.done.fetch_add(record.entry.size, Relaxed);
@@ -52,44 +41,62 @@ impl Scan<'_> {
         // Directory::load checked offsets and total size. Only ordinary files
         // and zero-length directories advance through this contiguous slice.
         let start = records[at].offset;
+        const BATCH: usize = 128;
         let count = records[at..]
             .iter()
-            .take(128)
+            .take(BATCH)
             .take_while(|r| {
                 batch_candidate(r) && r.offset - start + r.entry.size <= bytes.len() as u64
             })
             .count();
-        if count < 2 {
+        if count == 0 {
             return Ok(0);
         }
         let batch = &records[at..at + count];
         let job = self.job;
         job.phase("Extracting", records.len());
-        // Preserve archive order for directories to avoid racing parent creates.
-        for r in batch.iter().filter(|r| r.entry.dir) {
+        // Create directories in order. Group work by the number of files, so
+        // a directory-heavy run cannot send empty jobs to the decoder pool.
+        let mut files = [0usize; BATCH];
+        let mut n = 0;
+        for (i, r) in batch.iter().enumerate() {
+            if !r.entry.dir {
+                files[n] = i;
+                n += 1;
+                continue;
+            }
             job.check()?;
             let path = stage.join(&r.entry.name);
             fs::create_dir_all(&path).with_context(|| format!("Restoring {}", r.entry.name))?;
             let time = FileTime::from_unix_time(r.mtime, 0);
             self.directories.push((path, Some(time), None));
         }
-        pool.install(|| {
-            batch
-                .par_iter()
-                .with_min_len(batch.len().div_ceil(4))
-                .enumerate()
-                .filter(|(_, r)| !r.entry.dir)
-                .try_for_each(|(i, r)| -> Result<()> {
-                    job.check()?;
-                    let name = &r.entry.name;
-                    job.parallel_item(at + i, name);
-                    let offset = (r.offset - start) as usize;
-                    let payload = &bytes[offset..offset + r.entry.size as usize];
-                    let result = self.stage_small(&stage.join(name), r, payload);
-                    job.finished_item(at + i);
-                    result.with_context(|| format!("Restoring {name}"))
-                })
-        })?;
+        let files = &files[..n];
+        let write = |&i: &usize| -> Result<()> {
+            job.check()?;
+            let r = &batch[i];
+            let name = &r.entry.name;
+            job.parallel_item(at + i, name);
+            let offset = (r.offset - start) as usize;
+            let payload = &bytes[offset..offset + r.entry.size as usize];
+            let result = self.stage_small(&stage.join(name), r, payload);
+            job.finished_item(at + i);
+            result.with_context(|| format!("Restoring {name}"))
+        };
+        // A short run can finish directly on the reader while the workers
+        // decode upcoming frames. Avoid handing off single files or waiting
+        // for a busy pool until there are at least two files per writer.
+        let writers = pool.current_num_threads().min(4);
+        if n < writers * 2 {
+            files.iter().try_for_each(write)?;
+        } else {
+            pool.install(|| {
+                files
+                    .par_iter()
+                    .with_min_len(n.div_ceil(writers))
+                    .try_for_each(write)
+            })?;
+        }
         let last = &batch[count - 1];
         data.consume_ready((last.offset - start + last.entry.size) as usize)?;
         Ok(count)
@@ -438,11 +445,12 @@ mod tests {
     fn v6_batches_stage_marked_files_before_references_and_roll_back_on_error() -> Result<()> {
         // First file has an implicit parent. The directory record follows its
         // empty child. One file crosses the frame boundary. A copy and a recipe
-        // must both see their previously batched original.
+        // must both see their previously batched original. The first eight
+        // files can share worker jobs, the trailing entries use the reader.
         let size = 65536u64;
         let original = vec![9u8; size as usize];
         let mut payload = original.clone();
-        payload.extend(b"abc");
+        payload.extend(b"123456abc");
         payload.extend(size.to_le_bytes());
         payload.push(1);
         payload.extend((size as u32).to_le_bytes());
@@ -451,6 +459,12 @@ mod tests {
             ("implicit/base", Kind::File, size),
             ("later/empty", Kind::File, 0),
             ("later", Kind::Directory, 0),
+            ("later/1", Kind::File, 1),
+            ("later/2", Kind::File, 1),
+            ("later/3", Kind::File, 1),
+            ("later/4", Kind::File, 1),
+            ("later/5", Kind::File, 1),
+            ("later/6", Kind::File, 1),
             ("cross", Kind::File, 3),
             ("copy", Kind::Copy(0), size),
             ("recipe", Kind::Recipe(29), size),
@@ -468,7 +482,7 @@ mod tests {
         }
         let mut bytes = indexed::V6.to_vec();
         let mut frames = Vec::new();
-        for raw in payload.chunks(size as usize + 1) {
+        for raw in payload.chunks(size as usize + 7) {
             let len = raw.len() as u32;
             let crc = crc32fast::hash(raw);
             bytes.push(0);
@@ -502,7 +516,8 @@ mod tests {
         let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
         fs::write(temp.path().join("data.qfold:Zone.Identifier"), mark)?;
         let result = extract(&archive, &dest, &job)?;
-        assert_eq!(result.bytes, size * 3 + 3);
+        assert_eq!(result.bytes, size * 3 + 9);
+        assert!(job.progress().unwrap().active.is_empty());
         assert_eq!(job.done.load(Relaxed), result.bytes);
         for (name, kind, _) in records {
             if matches!(kind, Kind::Directory) {
@@ -512,6 +527,7 @@ mod tests {
             let expected: &[u8] = match name {
                 "cross" => b"abc",
                 "later/empty" | "last" | "another" => b"",
+                name if name.starts_with("later/") => &name.as_bytes()[6..],
                 _ => &original,
             };
             assert_eq!(fs::read(&file)?, expected);
