@@ -43,7 +43,9 @@ Function InstallModernMenu
   ; and deletes until deployment finishes. Do not terminate an archive job
   ; when the older Explorer surrogate needs to be released.
   ClearErrors
-  ExecShellWait "runas" "${MENU_PS}" `${MENU_ARGS} "$$ErrorActionPreference='Stop'; ${MENU_OPEN} try { ${MENU_VERIFY} ${MENU_IDLE} Add-AppxPackage -Path $$p -AllowUnsigned -ForceTargetApplicationShutdown } finally { $$f.Dispose() }"` SW_HIDE
+  ; The 64-bit elevation broker cannot resolve the 32-bit Sysnative alias.
+  ; Give it the real Windows PowerShell path. Keep Sysnative for ExecWait.
+  ExecShellWait "runas" "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" `${MENU_ARGS} "$$ErrorActionPreference='Stop'; ${MENU_OPEN} try { ${MENU_VERIFY} ${MENU_IDLE} Add-AppxPackage -Path $$p -AllowUnsigned -ForceTargetApplicationShutdown } finally { $$f.Dispose() }"` SW_HIDE
   IfErrors failed
   ; ExecShellWait does not report the child exit code. Require registration.
   Call CheckModernMenu

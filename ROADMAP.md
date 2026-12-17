@@ -6,10 +6,10 @@
 
 - [x] Clear a file list selection with **Esc** or **Clear selection**, then start a fresh selection with **Add**. Verified both actions and minimum-size layouts in five languages and both themes. Passed 67 desktop tests, formatting, Clippy and the previous release updater check.
 - [x] Read QFold v1–v6, verify all 13 writable formats byte for byte, and upgrade the Android preview from 0.11.0 on the Android 15 x86-64 emulator.
-
 - [x] Fix [Add folder selection](docs/desktop/README.md#choose-folders-after-pressing-add). Reproduced 0.11.0 entering the selected folder after the Windows chooser returned. Verified the revised desktop with a single folder icon and **Open**, then with two folders from the native chooser. Passed 66 desktop tests (four ignored), including minimum-size light and dark layouts, formatting and Clippy.
 - [x] Bundle the [Windows 11 menu](packaging/windows/README.md) in Setup. Require the matching package for installs and updates before copying the app. Keep classic commands independent. Built the installer and tested package recognition, version mismatch and valid and invalid hashes without changing the installed app.
-- [ ] Test fresh install, cancelled approval, upgrade from 0.11.0, locked Explorer commands and removal on a disposable Windows 11 client. Plan trusted MSIX signing and migration from the unsigned preview before general distribution.
+- [x] Exercise Windows 11 Setup with a separate package identity and isolated registration paths. Fixed the administrator prompt, checked a fresh test install, upgraded the test copy from 0.11.0 with the old menu DLL open, verified the relaunch and matching package, blocked removal with the desktop running and verified clean removal after closing it.
+- [ ] Complete the cancellation check and final release checks. Plan trusted MSIX signing and migration from the unsigned preview before general distribution.
 
 ## 0.11.0 · released
 
