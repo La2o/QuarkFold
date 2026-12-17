@@ -37,7 +37,16 @@ pub(super) fn read_u64(input: &mut impl Read) -> io::Result<u64> {
 
 // A Target also checks cancellation, bounds and progress. Keep those checks
 // on every write while reading contiguous staged ranges in larger pieces.
-pub(super) fn copy_range(file: &mut File, mut len: u64, to: &mut Target) -> Result<()> {
+pub(super) fn copy_range(file: &mut File, len: u64, to: &mut Target) -> Result<()> {
+    copy_with_buffer(file, len, to, &mut Vec::new())
+}
+
+fn copy_with_buffer(
+    file: &mut File,
+    mut len: u64,
+    to: &mut Target,
+    buf: &mut Vec<u8>,
+) -> Result<()> {
     if len <= 16 << 10 {
         ensure!(
             io::copy(&mut file.take(len), to)? == len,
@@ -45,7 +54,12 @@ pub(super) fn copy_range(file: &mut File, mut len: u64, to: &mut Target) -> Resu
         );
         return Ok(());
     }
-    let mut buf = vec![0; len.min(256 << 10) as usize];
+    // A large recipe may alternate literals and many short copy ranges.
+    // Grow at most once to each size bucket and keep at most 256 KiB.
+    let size = len.min(256 << 10) as usize;
+    if buf.len() < size {
+        buf.resize(size.next_power_of_two(), 0);
+    }
     while len != 0 {
         let n = len.min(buf.len() as u64) as usize;
         file.read_exact(&mut buf[..n])
@@ -63,7 +77,8 @@ pub(super) fn restore(
     to: &mut Target,
 ) -> Result<()> {
     // Adjacent copy operations often use the same file. Keep at most one open.
-    let mut cached: Option<(u64, File)> = None;
+    let mut cached: Option<(u64, File, u64)> = None;
+    let mut scratch = Vec::new();
     process(input, to, |index, offset, len, to| {
         let source = originals.get(&index).context("Invalid QFold copy target")?;
         ensure!(
@@ -73,12 +88,15 @@ pub(super) fn restore(
             "Invalid QFold copy range"
         );
         if let Some(base) = stage {
-            if cached.as_ref().is_none_or(|(id, _)| *id != index) {
-                cached = Some((index, source.open(base)?));
+            if cached.as_ref().is_none_or(|(id, _, _)| *id != index) {
+                cached = Some((index, source.open(base)?, 0));
             }
-            let (_, file) = cached.as_mut().context("Missing staged QFold source")?;
-            file.seek(SeekFrom::Start(offset))?;
-            copy_range(file, len, to)?;
+            let (_, file, cursor) = cached.as_mut().context("Missing staged QFold source")?;
+            if offset != *cursor {
+                file.seek(SeekFrom::Start(offset))?;
+            }
+            copy_with_buffer(file, len, to, &mut scratch)?;
+            *cursor = offset + len; // checked against the original above
         } else {
             to.job.done.fetch_add(len, Relaxed);
             to.remaining -= len;
@@ -127,5 +145,62 @@ pub(super) fn process(
         has_copy && input.limit() == 0,
         "Invalid QFold recipe payload"
     );
+    Ok(())
+}
+
+#[test]
+fn alternating_ranges_use_the_correct_source_position() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut originals = Originals::new();
+    let mut inputs = Vec::new();
+    for i in 0..2u64 {
+        let name = format!("file-{i}");
+        let bytes = (0..400_000)
+            .map(|n| ((n * 13 + i) % 251) as u8)
+            .collect::<Vec<_>>();
+        fs::write(root.path().join(&name), &bytes)?;
+        originals.insert(
+            i,
+            Original {
+                size: bytes.len() as u64,
+                clean: Some(name.into()),
+            },
+        );
+        inputs.push(bytes);
+    }
+    let mut recipe = Vec::new();
+    let mut expected = Vec::new();
+    // Sequential, skipped, backward and switched sources, with both sides
+    // of the small-copy cutoff and a range larger than the reusable buffer.
+    for (i, offset, length) in [
+        (0usize, 0usize, 16384usize),
+        (0, 16384, 32769),
+        (0, 80000, 310000),
+        (0, 100, 17000),
+        (1, 17100, 20000),
+        (1, 37100, 65536),
+    ] {
+        recipe.push(1);
+        recipe.extend((length as u32).to_le_bytes());
+        recipe.extend((i as u64).to_le_bytes());
+        recipe.extend((offset as u64).to_le_bytes());
+        expected.extend_from_slice(&inputs[i][offset..offset + length]);
+    }
+    let dest = root.path().join("result");
+    let job = Job::default();
+    let mut target = Target {
+        file: Some(BufWriter::new(File::create_new(&dest)?)),
+        remaining: expected.len() as u64,
+        job: &job,
+    };
+    restore(
+        recipe.as_slice().take(recipe.len() as u64),
+        &originals,
+        Some(root.path()),
+        &mut target,
+    )?;
+    target.flush()?;
+    assert_eq!(target.remaining, 0);
+    assert_eq!(fs::read(dest)?, expected);
     Ok(())
 }

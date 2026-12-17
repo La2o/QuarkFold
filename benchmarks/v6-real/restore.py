@@ -24,7 +24,7 @@ def repeat(a):
         or a.before.samefile(a.after)
     ):
         raise ValueError("Use separate inputs, outputs and executables")
-    folders = sorted(src.iterdir())
+    folders = [src] if a.whole else sorted(src.iterdir())
     if not folders or a.group is not None and not 1 <= a.group <= len(folders):
         raise ValueError("Invalid group number")
     if a.rounds < 2 or a.rounds % 2:
@@ -63,7 +63,7 @@ def repeat(a):
                         folder.name,
                         *flags,
                     ],
-                    cwd=src,
+                    cwd=folder.parent,
                     check=True,
                     stdout=subprocess.DEVNULL,
                 )
@@ -88,7 +88,7 @@ def repeat(a):
                             verify(folder, dest, snapshot)
                             w.writerow(
                                 [
-                                    f"group-{i + 1}",
+                                    "mix" if a.whole else f"group-{i + 1}",
                                     size,
                                     archive.stat().st_size,
                                     a.threads,
@@ -111,6 +111,14 @@ if __name__ == "__main__":
     for k in ("before", "after", "source", "work", "csv"):
         p.add_argument("--" + k, type=Path, required=True)
     p.add_argument("--threads", type=int, default=8)
-    p.add_argument("--group", type=int, help="one-based index in the sorted group list")
+    which = p.add_mutually_exclusive_group()
+    which.add_argument(
+        "--whole",
+        action="store_true",
+        help="restore the entire source tree as one archive",
+    )
+    which.add_argument(
+        "--group", type=int, help="one-based index in the sorted group list"
+    )
     p.add_argument("--rounds", type=int, default=6)
     repeat(p.parse_args())

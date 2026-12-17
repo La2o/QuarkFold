@@ -35,6 +35,17 @@ impl Block {
     }
 
     fn load(&mut self, input: &mut impl Read, kind: u8, legacy: bool, v6: bool) -> io::Result<()> {
+        self.load_for_slot(input, kind, legacy, v6, None)
+    }
+
+    fn load_for_slot(
+        &mut self,
+        input: &mut impl Read,
+        kind: u8,
+        legacy: bool,
+        v6: bool,
+        plan: Option<(&[Frame], usize)>,
+    ) -> io::Result<()> {
         let limit = if legacy { ZSTD } else { SHUFFLE };
         let (kind, limit) = if v6 {
             self.retain = kind & super::hybrid::RETAIN != 0;
@@ -69,7 +80,27 @@ impl Block {
         }
         // A slightly larger payload must not double every recycled allocation.
         if self.payload.capacity() < packed {
-            self.payload = Vec::with_capacity(packed.next_multiple_of(64 << 10));
+            // Slots normally return after one queue rotation. Nearby indexed
+            // sizes can avoid repeated allocations for a run of similar frames.
+            // Patches may change the rotation, so use this only as a capacity
+            // hint. Never exceed the current frame's rounded buffer budget.
+            let reserve = if packed >= 256 << 10
+                && matches!(kind, ZSTD | DELTA16 | SHUFFLE | super::hybrid::BRANCH)
+                && let Some((frames, stride)) = plan
+            {
+                let limit = self.len.min(packed * 2);
+                frames
+                    .iter()
+                    .step_by(stride)
+                    .skip(1)
+                    .take(8)
+                    .map(|f| f.packed as usize)
+                    .filter(|&n| n <= limit)
+                    .fold(packed, usize::max)
+            } else {
+                packed
+            };
+            self.payload = Vec::with_capacity(reserve.next_multiple_of(64 << 10));
         }
         self.payload.resize(packed, 0);
         input.read_exact(&mut self.payload)
@@ -781,7 +812,14 @@ impl<R: Read> Decoder<R> {
                 Some(b) => b,
                 None => Block::new()?,
             };
-            block.load(&mut self.input, kind, self.legacy, self.version == 6)?;
+            let plan = if self.version == 6 && self.pool.is_some() {
+                self.expected
+                    .as_ref()
+                    .map(|frames| (frames.as_slice(), self.limits.queue))
+            } else {
+                None
+            };
+            block.load_for_slot(&mut self.input, kind, self.legacy, self.version == 6, plan)?;
             if let Some(expected) = &mut self.expected
                 && !block.matches(&expected.next().ok_or_else(invalid)?)
             {
@@ -913,6 +951,44 @@ fn shuffled_frames_use_spent_storage_and_check_the_restored_bytes() -> io::Resul
         block.crc ^= 1;
         assert!(block.decode().is_err());
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn indexed_slot_lookahead_is_bounded_and_never_reads_future_bytes() -> io::Result<()> {
+    let frame = |packed| Frame {
+        raw: 1 << 20,
+        packed,
+        crc: 0,
+    };
+    let now = frame(300 << 10);
+    let mut future = [now; 20];
+    future[1] = frame(560 << 10); // A different slot.
+    future[2] = frame(430 << 10); // First reuse.
+    future[4] = frame(800 << 10); // More than twice the current payload.
+    future[16] = frame(510 << 10); // Eighth reuse.
+    future[18] = frame(590 << 10); // Outside lookahead.
+    let mut wire = Vec::new();
+    for n in [now.raw, now.packed, now.crc] {
+        wire.extend(n.to_le_bytes());
+    }
+    wire.extend(vec![77; now.packed as usize]);
+    wire.push(42);
+    let mut block = Block::new()?;
+    let mut input = wire.as_slice();
+    block.load_for_slot(&mut input, ZSTD, false, true, Some((&future, 2)))?;
+    assert!(block.matches(&now));
+    assert_eq!(input, &[42]);
+    assert_eq!(block.payload.capacity(), 512 << 10);
+    assert_eq!(block.payload.len(), now.packed as usize);
+
+    let mut short = &wire[..wire.len() - 2];
+    assert!(
+        block
+            .load_for_slot(&mut short, ZSTD, false, true, Some((&future, 2)))
+            .is_err()
+    );
     Ok(())
 }
 

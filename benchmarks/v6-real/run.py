@@ -3,6 +3,7 @@
 import argparse
 import csv
 import hashlib
+import re
 import stat
 import sys
 import tempfile
@@ -29,6 +30,18 @@ FIELDS = (
     "extract_peak_kib",
     "verified",
 )
+
+
+def measure(cmd, cwd, log):
+    elapsed, peak = timed(cmd, cwd, dest=log)
+    # The CLI prints its own elapsed time in seconds to three decimal places.
+    # This excludes startup and exit. Read and parse after stopping the timer.
+    result = re.search(
+        rb"archive bytes [|] ([0-9]+)[.]([0-9]{3}) s\s*$", log.read_bytes()
+    )
+    if not result:
+        raise ValueError("Missing CLI timer")
+    return elapsed, peak, 1000 * int(result[1]) + int(result[2])
 
 
 def tree(root):
@@ -90,17 +103,16 @@ def run(a):
     for i, name in enumerate(builds):
         if any(getattr(a, name).samefile(getattr(a, b)) for b in builds[:i]):
             raise ValueError("Provide distinct executables")
-    if a.rounds < len(builds) or a.rounds % len(builds):
-        raise ValueError(
-            "Use a positive multiple of the build count for measured rounds"
-        )
+    block = 6 if len(builds) == 3 and a.all_orders else len(builds)
+    if a.rounds < block or a.rounds % block:
+        raise ValueError(f"Use a positive multiple of {block} for measured rounds")
     flags = ["--threads", str(a.threads), "--preset", "balanced"]
     cases = [root] if not a.groups else sorted(root.iterdir())
     if not cases or not all(src.is_dir() for src in cases):
         raise ValueError("Each case must be a folder")
     with a.csv.open("x", encoding="utf8", newline="") as output:
         w = csv.writer(output, lineterminator="\n")
-        w.writerow(FIELDS)
+        w.writerow((*FIELDS, "create_cli_ms", "extract_cli_ms", "schedule"))
         for i, src in enumerate(cases):
             snapshot = tree(src)
             files = sum(v is not None for v in snapshot.values())
@@ -110,15 +122,23 @@ def run(a):
             for trial in range(a.rounds + 1):
                 start = (i + trial) % len(builds)
                 order = builds[start:] + builds[:start]
+                if block == 6 and trial and (trial - 1) // 3 % 2:
+                    order.reverse()
                 for pos, build in enumerate(order, 1):
                     cli = getattr(a, build).resolve(strict=True)
                     with tempfile.TemporaryDirectory(dir=work) as tmp:
                         dest = Path(tmp) / "restored"
                         arc = Path(tmp) / "backup.qfold"
-                        cm, cp = timed(
-                            [cli, "create", arc, src.name, *flags], src.parent
+                        cm, cp, ci = measure(
+                            [cli, "create", arc, src.name, *flags],
+                            src.parent,
+                            Path(tmp) / "create.log",
                         )
-                        em, ep = timed([cli, "extract", arc, dest, *flags], work)
+                        em, ep, ei = measure(
+                            [cli, "extract", arc, dest, *flags],
+                            work,
+                            Path(tmp) / "extract.log",
+                        )
                         with arc.open("rb") as f:
                             if f.read(8) != b"QFAR\r\n\x1a\x06":
                                 raise ValueError("Expected v6")
@@ -146,6 +166,9 @@ def run(a):
                                 em,
                                 ep,
                                 "yes",
+                                ci,
+                                ei,
+                                "permutations" if block == 6 else "rotate",
                             ]
                         )
                         output.flush()
@@ -160,6 +183,11 @@ if __name__ == "__main__":
         p.add_argument("--" + arg, type=Path, required=True)
     p.add_argument(
         "--original", type=Path, help="Optional third build as an earlier control"
+    )
+    p.add_argument(
+        "--all-orders",
+        action="store_true",
+        help="With three builds run all six orders in each block",
     )
     p.add_argument("--threads", type=int, default=8)
     p.add_argument("--rounds", type=int, default=4)
