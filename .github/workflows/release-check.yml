@@ -70,6 +70,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev libxcb1-dev pkg-config desktop-file-utils squashfs-tools
+      - name: Verify the lab dependency is absent from desktop and CLI builds
+        shell: bash
+        run: |
+          cargo tree --workspace --locked --edges normal,build --prefix none > release-deps.txt
+          if grep -q '^blake3 ' release-deps.txt; then
+            echo "Review BLAKE3 notices before bundling it" >&2
+            exit 1
+          fi
       - run: cargo test --locked --workspace --release
       - run: cargo build --locked --workspace --release
       - name: Build Setup and smoke-test upgrade, Explorer registration and uninstall

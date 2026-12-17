@@ -130,7 +130,7 @@ quarkfold extract private.7z restored-private --password
 
 ## Links and permissions
 
-In 0.10.0 development builds, the desktop and CLI stop at a link or junction by default and show the path. Choose **Skip and report** or pass `--links skip` to omit links during creation or ZIP/TAR extraction. Other extractors can still reject link entries. Check the list of skipped paths before relying on the archive. A link to a directory can represent an entire missing tree. Device files and other special entries remain unsupported.
+The desktop and CLI stop at a link or junction by default and show the path. Choose **Skip and report** or pass `--links skip` to omit links during creation or ZIP/TAR extraction. Other extractors can still reject link entries. Check the list of skipped paths before relying on the archive. A link to a directory can represent an entire missing tree. Device files and other special entries remain unsupported.
 
 ```sh
 quarkfold create project.qfold project --links skip

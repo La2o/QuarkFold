@@ -2,7 +2,7 @@
 
 **[QuarkFold 0.10.0](https://github.com/La2o/QuarkFold/releases/tag/v0.10.0)** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
-## Next desktop update · local development
+## 0.11.0 · desktop release candidate
 
 - [x] [Compare stable v6 on a 9.99 GiB mixed folder](benchmarks/v6-real/README.md). Borrow v7’s bounded workspace reuse, release redundant indexes and rebuild patches in their output buffers. Skip repeated parent creation and batch Windows directory timestamps. On this PC median creation time fell from 7.89 to 7.71 seconds, peak creation memory fell from 192.45 to 182.57 MiB and full extraction time fell from 10.93 to 9.88 seconds. All ten mixed archives were byte-identical. Results vary by workload.
 - [x] [Repeat the mixed backup and investigate document and source restores](benchmarks/v6-real/reader/README.md). Batch Windows writes from verified frames and use the streaming path for directory-heavy trees. Against 5525e09, full extraction went from 9.32 to 9.21 seconds. Fixed-archive medians fell 1.72% for documents and 3.02% for source. Source code is effectively tied with the earlier 212c2e4 build. The mixed archives matched byte for byte. Silesia and the four snapshots took slightly longer to restore.
