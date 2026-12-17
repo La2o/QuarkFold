@@ -217,7 +217,14 @@ mod tests {
                     let _ = ctx.run(view::compact_input(1.), |ctx| app.dialogs(ctx));
                 }
                 let output = ctx.run(view::compact_input(1.), |ctx| app.dialogs(ctx));
-                for key in ["Choose files and folders", "Go up", "Open", "Cancel"] {
+                for key in [
+                    "Choose files and folders",
+                    "Go up",
+                    "Select folders…",
+                    "Use this folder",
+                    "Open",
+                    "Cancel",
+                ] {
                     view::visible_label(&output, tr(&ctx, key));
                 }
                 app.picker = None;

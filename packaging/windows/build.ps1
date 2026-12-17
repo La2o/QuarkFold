@@ -34,7 +34,8 @@ try {
             $MakeNSIS = 'artifacts/nsis-tools/nsis-3.13/makensis.exe'
         }
     }
-    & $MakeNSIS /V2 /WX "/DVERSION=$version" packaging/windows/setup.nsi
+    $menuHash = (Get-FileHash -Algorithm SHA256 -LiteralPath 'artifacts/explorer/QuarkFold-Explorer-x64.msix').Hash
+    & $MakeNSIS /V2 /WX "/DVERSION=$version" "/DMENU_HASH=$menuHash" packaging/windows/setup.nsi
     if ($LASTEXITCODE) { throw 'NSIS compilation failed' }
     if ($SigningThumbprint) {
         Invoke-QuarkFoldSigning -Thumbprint $SigningThumbprint -Files "artifacts/QuarkFold-$version-Windows-x64-Setup.exe"
