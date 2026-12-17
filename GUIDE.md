@@ -58,7 +58,7 @@ Setup adds a Start menu shortcut and lets you choose classic File Explorer actio
 
 After installation, right-click an archive and choose **Open with → Choose another app → QuarkFold** to browse it. Choose **Always** if you want double-click to use QuarkFold for that extension. Windows matches the final suffix, so `.tar.gz` shares its menu with `.gz`. Standalone compressed streams are unsupported.
 
-**Next Windows 11 installer** · Setup and in-app updates include the modern menu automatically. The checkbox controls only the classic menu. Close all QuarkFold windows and approve the Windows prompt for the bundled MSIX. If registration fails, Setup stops before replacing the app. Removing QuarkFold also removes the matching managed menu package.
+**Windows 11 installer from 0.11.1** · Setup and in-app updates include the modern menu automatically. The checkbox controls only the classic menu. Close all QuarkFold windows and approve the Windows prompt for the bundled MSIX. If registration fails, Setup stops before replacing the app. Removing QuarkFold also removes the matching managed menu package.
 
 **Windows 11 x64 preview in 0.11.0 and earlier** · The [Explorer MSIX](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Explorer-x64.msix) adds the same actions to the modern menu, sometimes under **App extensions**. It includes its own desktop executable and must be updated or removed separately. This unsigned package is for testing. Verify the download against the release checksums and only install it if you trust the source. From an administrator PowerShell window in the download directory, run `Add-AppxPackage -Path .\QuarkFold-Explorer-x64.msix -AllowUnsigned`. To remove the preview, run `Get-AppxPackage -Name La2o.QuarkFold.ExplorerPreview | Remove-AppxPackage`.
 
@@ -70,7 +70,7 @@ QuarkFold checks GitHub once at startup without a popup. **Check for updates** i
 
 On Windows x64, run Setup once to upgrade from 0.5.0 or earlier. From 0.6.0 onward, the standard per-user installation downloads the next installer directly from GitHub and verifies its size, SHA-256 and [QuarkFold signature](packaging/windows/UPDATES.md). You can cancel the download. Setup waits for this window's jobs and dialogs to finish, updates the existing installation, preserves the classic menu preference and reopens the app. Close other QuarkFold windows and CLI jobs first.
 
-Portable copies, Linux, macOS, the standalone 0.11.0 Explorer preview and releases without the required update metadata use the GitHub release page for manual updates.
+Portable copies, Linux, macOS, the standalone Explorer preview and releases without the required update metadata use the GitHub release page for manual updates.
 
 The request includes the app version. Filenames and archive contents stay on your device. The CLI works offline.
 

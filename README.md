@@ -76,7 +76,7 @@ In these two individual runs, **TAR + XZ** was smallest, **Snappy** created fast
 
 ### Install on Windows
 
-The 0.11.0 installer includes classic Explorer commands. The next Windows 11 installer also requires the modern right-click menu. Use **Open with** to choose QuarkFold for an extension. See [Windows 11 preview and removal](GUIDE.md#install-on-windows) and [in-app updates](GUIDE.md#check-for-updates).
+On Windows 11, Setup from 0.11.1 onward installs the modern right-click menu and requests administrator approval when needed. Classic Explorer commands remain optional. Use **Open with** to choose QuarkFold for an extension. See [Windows 11 preview and removal](GUIDE.md#install-on-windows) and [in-app updates](GUIDE.md#check-for-updates).
 
 ## Command line
 
@@ -95,7 +95,7 @@ QuarkFold creates [13 formats](GUIDE.md#formats), including ZIP, 7Z, compressed 
 
 **New QFold archives use v6.** The reader supports [v1 through v6](QFOLD.md#format-history-and-compatibility). V7 remains a research build.
 
-[QuarkFold 0.11.0](docs/desktop/README.md#choose-a-compression-level) lets you select files and folders together and adjust compression levels for nine formats. It carries Windows download marks to extracted files and can skip links with a report. Read the [limits on links, permissions and backup metadata](GUIDE.md#links-and-permissions) before archiving a project. Use trusted inputs.
+[QuarkFold 0.11.1](docs/desktop/README.md#choose-a-compression-level) lets you select files and folders together and adjust compression levels for nine formats. It carries Windows download marks to extracted files and can skip links with a report. Read the [limits on links, permissions and backup metadata](GUIDE.md#links-and-permissions) before archiving a project. Use trusted inputs.
 
 ## Archive benchmarks
 

@@ -2,7 +2,10 @@
 
 **[QuarkFold 0.11.0](https://github.com/La2o/QuarkFold/releases/tag/v0.11.0)** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
-## Next desktop update · local development
+## 0.11.1 · release checks
+
+- [x] Clear a file list selection with **Esc** or **Clear selection**, then start a fresh selection with **Add**. Verified both actions and minimum-size layouts in five languages and both themes. Passed 67 desktop tests, formatting, Clippy and the previous release updater check.
+- [x] Read QFold v1–v6, verify all 13 writable formats byte for byte, and upgrade the Android preview from 0.11.0 on the Android 15 x86-64 emulator.
 
 - [x] Fix [Add folder selection](docs/desktop/README.md#choose-folders-after-pressing-add). Reproduced 0.11.0 entering the selected folder after the Windows chooser returned. Verified the revised desktop with a single folder icon and **Open**, then with two folders from the native chooser. Passed 66 desktop tests (four ignored), including minimum-size light and dark layouts, formatting and Clippy.
 - [x] Bundle the [Windows 11 menu](packaging/windows/README.md) in Setup. Require the matching package for installs and updates before copying the app. Keep classic commands independent. Built the installer and tested package recognition, version mismatch and valid and invalid hashes without changing the installed app.

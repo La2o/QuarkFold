@@ -19,9 +19,11 @@ For important data, extract a copy to a new folder and check it against the orig
 
 ### Choose folders after pressing Add
 
-If nothing is selected, **Add** opens a picker. Check files or folders, then click **Open** to include them. Double-click a folder to see its contents. Changing locations clears the current selection.
+**Ctrl-click** a selected item to deselect it (⌘-click on macOS). In 0.11.1, **Clear selection** in the status bar or **Esc** clears every selected row. Press **Add** with no rows selected to start a new selection.
 
-In the next desktop build, clicking the folder icon also selects the folder. **Use this folder** includes the current folder when no rows are selected. **Browse** switches to Home or a drive. **Select folders…** opens the system folder chooser. Confirming there adds the folders alongside any checked items and takes you directly to **Create archive**. In 0.11.0, the system chooser under **Browse** changes location, so use the checkboxes in QuarkFold instead.
+In the picker, check files or folders, then click **Open** to include them. Double-click a folder to see its contents. Changing locations clears the current selection.
+
+In 0.11.1, clicking the folder icon also selects the folder. **Use this folder** includes the current folder when no rows are selected. **Browse** switches to Home or a drive. **Select folders…** opens the system folder chooser. Confirming there adds the folders alongside any checked items and takes you directly to **Create archive**. In 0.11.0, the system chooser under **Browse** changes location, so use the checkboxes in QuarkFold instead.
 
 ## Choose a compression level
 

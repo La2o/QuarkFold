@@ -590,6 +590,11 @@ impl App {
             && self.results.is_empty()
     }
 
+    fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.anchor = None;
+    }
+
     fn add(&mut self) {
         self.recommendation = None;
         self.pending = self.inputs();
@@ -655,13 +660,6 @@ impl eframe::App for App {
             }
             if ctx.input(|i| i.key_pressed(Key::Backspace)) && !ctx.wants_keyboard_input() {
                 self.up();
-            }
-            if self.extracting_selection()
-                && !ctx.wants_keyboard_input()
-                && ctx.input(|i| i.key_pressed(Key::Escape))
-            {
-                self.selected.clear();
-                self.anchor = None;
             }
         }
         self.panels(ctx);
