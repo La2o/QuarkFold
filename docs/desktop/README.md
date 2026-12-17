@@ -10,7 +10,7 @@
 
 ## Make your first archive
 
-1. Select files or folders in the main QuarkFold window, then click **Add**. Hold **Ctrl** while clicking to select several folders. In 0.10.0, clicking **Add** first opens a file picker where **Open** takes you inside the selected folder. You can also drag a folder into QuarkFold.
+1. Select files or folders in the main QuarkFold window, then click **Add**. Hold **Ctrl** while clicking to select several folders. You can also drag a folder into QuarkFold.
 2. Choose **QFold v6 Balanced** for a backup you will open in QuarkFold. Choose **ZIP** if you need to share it with someone using a standard file manager.
 3. Click **Estimate** for a preview, or go straight to **Choose destination…**. Save under a new name outside the input folder.
 4. Open the finished archive and click **Test**. A successful test shows the archive name, entry count, bytes checked and elapsed time. Press **Enter** or click **OK** to dismiss it.
@@ -19,7 +19,7 @@ For important data, extract a copy to a new folder and check it against the orig
 
 ## Choose a compression level
 
-**Coming after 0.10.0.** If you click **Add** with nothing selected, check the files and folders you want and click **Open**. Double-click a folder to see its contents. Use **Browse** to switch locations. Changing folders clears the selection.
+**New in 0.11.0.** If you click **Add** with nothing selected, check the files and folders you want and click **Open**. Double-click a folder to see its contents. Use **Browse** to switch locations. Changing folders clears the selection.
 
 Choose a preset or drag **Level** to a whole number. Lower levels usually finish sooner. Higher levels may save space and use much more memory. For example, choose **.tar.xz** and drag to **9** for the highest regular XZ preset. This does not enable XZ Extreme.
 
@@ -48,11 +48,11 @@ A manual ZIP level turns off automatic adjustment for large files. With 7z, star
 
 **Compare formats** takes longer and uses temporary disk space. It creates unencrypted copies, so it is unavailable while password protection is selected. See [how comparison works](../../README.md#compare-once-save-your-choice).
 
-In the 0.10.0 development build, compare **Create MiB/s** and **Test MiB/s** to see how quickly QuarkFold processes the original data. Testing checks the archive without writing a restored folder. **Saved MiB/s** measures the space saved for each second spent on creation. Read elapsed time in **Create ms** and **Test ms** or use **Copy results** for a spreadsheet.
+Compare **Create MiB/s** and **Test MiB/s** to see how quickly QuarkFold processes the original data. Testing checks the archive without writing a restored folder. **Saved MiB/s** measures the space saved for each second spent on creation. Read elapsed time in **Create ms** and **Test ms** or use **Copy results** for a spreadsheet.
 
 ## Folders with links
 
-In 0.10.0 development builds, **Stop and show path** identifies a link or junction that would interrupt creation. Select **Skip and report** to omit linked items. Review **Skipped links** and use **Copy list** to keep a record. Check that the missing paths are backed up elsewhere.
+**Stop and show path** identifies a link or junction that would interrupt creation. Select **Skip and report** to omit linked items. Review **Skipped links** and use **Copy list** to keep a record. Check that the missing paths are backed up elsewhere.
 
 With TAR or compressed TAR you can choose **Preserve** for relative symbolic links to included files. Choose it again when extracting a trusted archive. ZIP and TAR also offer skipping during extraction. See [link restrictions and permission handling](../../GUIDE.md#links-and-permissions).
 

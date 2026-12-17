@@ -14,7 +14,7 @@ New record types that break v6 decoding require a separately documented format a
 
 The version inside a `.qfold` file is separate from the app version. QuarkFold 0.1.0 reads v1 through v3. QuarkFold 0.2.0 reads v1 through v5. QuarkFold 0.5.0 reads v1 through v6. Opening an existing archive leaves it unchanged.
 
-| Format | What changed | 0.10.0 app support |
+| Format | What changed | 0.11.0 app support |
 |---|---|---|
 | [v1](https://github.com/La2o/QuarkFold/tree/6bd4e9d) | Up to 256 KiB per block. Numeric prediction for structured rows, Zstandard or raw bytes, with checksums. | Read only |
 | [v2](https://github.com/La2o/QuarkFold/tree/f6b5d24) | Up to 2 MiB per block, parallel compression and reversible binary filters. | Read only |
