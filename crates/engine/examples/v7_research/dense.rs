@@ -108,8 +108,8 @@ fn emit(output: &mut Candidate, raw: &[u8], kind: u8, data: &[u8]) -> Result<()>
 
 pub(super) fn pack(src: &Path, dir: &Path, op: &str) -> Result<NamedTempFile> {
     let file = File::open(src)?;
-    if matches!(op, "plan" | "plan-sha") {
-        return plan::repack(file, dir, op == "plan");
+    if matches!(op, "plan" | "plan-sha" | "plan-deep") {
+        return plan::repack(file, dir, op != "plan-sha", op != "plan");
     }
     if op == "refine" {
         // Reuse a verified Small trial to avoid repeating the expensive encoder search.

@@ -3,6 +3,7 @@
 use super::{Codec, Decoder, LIMIT, MAX, ans, filters::Profile};
 use anyhow::{Context, Result, ensure};
 use quarkfold_engine::{Entry, Job, v7_bundle as bridge};
+use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
@@ -14,7 +15,7 @@ use tempfile::NamedTempFile;
 use walkdir::WalkDir;
 
 const MAGIC: &[u8; 8] = b"Q7BND\r\n\x01";
-const INDEX_MAX: usize = 16 << 20;
+const INDEX_MAX: usize = 64 << 20;
 const ANS: u8 = 16;
 
 struct Member {
@@ -53,72 +54,118 @@ fn ordinary(meta: &fs::Metadata) -> bool {
     meta.is_dir() || meta.is_file()
 }
 
-fn write_contents(src: &Path, out: &mut dyn Write, job: &Job) -> Result<()> {
+fn encode_frame(
+    codec: &mut Codec,
+    block: &[u8],
+    profile: Option<Profile>,
+    offset: u64,
+) -> Result<super::Record> {
+    let mut frame = codec.encode(block, profile, offset)?;
+    if let Some(alternative) = ans::encode_with_limit(block, frame.payload.len().saturating_sub(1))
+    {
+        frame.kind = ANS;
+        frame.payload = alternative;
+    }
+    Ok(frame)
+}
+
+fn write_contents(sources: &[&Path], keep: bool, out: &mut dyn Write, job: &Job) -> Result<()> {
+    let mut out = io::BufWriter::with_capacity(256 << 10, out);
     let mut index = Vec::<u8>::new();
     let mut paths = Paths::default();
-    let mut codec = Codec::new(&[])?;
-    let mut buf = vec![0; MAX];
+    // Bound both the working set and the number of frames awaiting ordered output.
+    let width = job.options.threads.clamp(1, 4);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(width).build()?;
+    let mut codecs = (0..width)
+        .map(|_| Codec::new(&[]))
+        .collect::<Result<Vec<_>>>()?;
+    let mut buf = vec![0; MAX * width];
     out.write_all(MAGIC)?;
     // Walk in parent-before-child order. Avoid sorting unbounded source directories.
-    for item in WalkDir::new(src).follow_root_links(false).min_depth(1) {
-        let item = item?;
-        let path = item.path();
-        let meta = path.symlink_metadata()?;
-        ensure!(ordinary(&meta), "Link or special file: {}", path.display());
-        let name = path
-            .strip_prefix(src)?
-            .to_str()
-            .context("Expected a UTF-8 name")?
-            .replace(std::path::MAIN_SEPARATOR, "/");
-        let entry = Entry {
-            name,
-            dir: meta.is_dir(),
-            size: if meta.is_file() { meta.len() } else { 0 },
+    for &src in sources {
+        let base = if keep {
+            src.parent().context("Missing parent")?
+        } else {
+            src
         };
-        paths.register(&entry, job)?;
-        ensure!(
-            index.len() + 51 + entry.name.len() <= INDEX_MAX,
-            "Bundle index too large"
-        );
-        let mut packed = 0u64;
-        let mut sha = Sha256::new();
-        if !entry.dir {
-            let mut input = File::open(path)?;
-            let mut profile = None;
-            let mut offset = 0;
-            while offset < entry.size {
-                bridge::check(job)?;
-                let n = (entry.size - offset).min(MAX as u64) as usize;
-                let block = &mut buf[..n];
-                input.read_exact(block)?;
-                sha.update(&*block);
-                if profile.is_none() {
-                    profile = Some(Profile::detect(block));
+        for item in WalkDir::new(src)
+            .follow_root_links(false)
+            .min_depth(usize::from(!keep))
+        {
+            let item = item?;
+            let path = item.path();
+            let meta = path.symlink_metadata()?;
+            ensure!(ordinary(&meta), "Link or special file: {}", path.display());
+            let name = path
+                .strip_prefix(base)?
+                .to_str()
+                .context("Expected a UTF-8 name")?
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            let entry = Entry {
+                name,
+                dir: meta.is_dir(),
+                size: if meta.is_file() { meta.len() } else { 0 },
+            };
+            paths.register(&entry, job)?;
+            ensure!(
+                index.len() + 51 + entry.name.len() <= INDEX_MAX,
+                "Bundle index too large"
+            );
+            let mut packed = 0u64;
+            let mut sha = Sha256::new();
+            if !entry.dir {
+                let mut input = File::open(path)?;
+                let mut profile = None;
+                let mut offset = 0;
+                while offset < entry.size {
+                    bridge::check(job)?;
+                    let n = (entry.size - offset).min(buf.len() as u64) as usize;
+                    let batch = &mut buf[..n];
+                    input.read_exact(batch)?;
+                    sha.update(&*batch);
+                    if profile.is_none() {
+                        profile = Some(Profile::detect(&batch[..n.min(MAX)]));
+                    }
+                    let mut write_frame = |frame: super::Record| -> Result<()> {
+                        out.write_all(&[frame.kind])?;
+                        out.write_all(&u32::try_from(frame.payload.len())?.to_le_bytes())?;
+                        out.write_all(&frame.payload)?;
+                        packed += 5 + frame.payload.len() as u64;
+                        Ok(())
+                    };
+                    if n <= MAX {
+                        write_frame(encode_frame(&mut codecs[0], batch, profile, offset)?)?;
+                    } else {
+                        let frames = pool.install(|| {
+                            batch
+                                .par_chunks(MAX)
+                                .zip(codecs.par_iter_mut())
+                                .enumerate()
+                                .map(|(i, (block, codec))| {
+                                    encode_frame(codec, block, profile, offset + (i * MAX) as u64)
+                                })
+                                .collect::<Result<Vec<_>>>()
+                        })?;
+                        for frame in frames {
+                            write_frame(frame)?;
+                        }
+                    }
+                    offset += n as u64;
                 }
-                let mut frame = codec.encode(block, profile, offset)?;
-                let alternative = ans::encode(block);
-                if !alternative.is_empty() && alternative.len() < frame.payload.len() {
-                    frame.kind = ANS;
-                    frame.payload = alternative;
-                }
-                out.write_all(&[frame.kind])?;
-                out.write_all(&u32::try_from(frame.payload.len())?.to_le_bytes())?;
-                out.write_all(&frame.payload)?;
-                packed += 5 + frame.payload.len() as u64;
-                offset += n as u64;
+                ensure!(input.read(&mut [0])? == 0, "Source size changed");
             }
-            ensure!(input.read(&mut [0])? == 0, "Source size changed");
+            index.push(u8::from(entry.dir));
+            index.extend(entry.size.to_le_bytes());
+            index.extend(packed.to_le_bytes());
+            index.extend(sha.finalize());
+            index.extend(u16::try_from(entry.name.len())?.to_le_bytes());
+            index.extend(entry.name.as_bytes());
         }
-        index.push(u8::from(entry.dir));
-        index.extend(entry.size.to_le_bytes());
-        index.extend(packed.to_le_bytes());
-        index.extend(sha.finalize());
-        index.extend(u16::try_from(entry.name.len())?.to_le_bytes());
-        index.extend(entry.name.as_bytes());
     }
     out.write_all(&index)?;
     out.write_all(&Sha256::digest(&index))?;
     out.write_all(&(index.len() as u32).to_le_bytes())?;
+    out.flush()?;
     Ok(())
 }
 
@@ -231,12 +278,11 @@ fn restore_file(
 fn job() -> Job {
     let mut job = Job::default();
     job.options.max_bytes = LIMIT;
-    job.options.max_entries = 65_536;
+    job.options.max_entries = 262_144;
     job
 }
 
-fn process(pack: bool, src: &Path, dst: &Path, selection: Option<&Path>, job: &Job) -> Result<()> {
-    bridge::check(job)?;
+fn destination(dst: &Path) -> Result<std::path::PathBuf> {
     let parent = dst
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -247,6 +293,59 @@ fn process(pack: bool, src: &Path, dst: &Path, selection: Option<&Path>, job: &J
         matches!(dst.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound),
         "Choose a new destination"
     );
+    Ok(dst)
+}
+
+pub(super) fn roots(dst: &Path, sources: &[std::ffi::OsString]) -> Result<()> {
+    let dst = destination(dst)?;
+    ensure!(
+        !sources.is_empty() && dst.extension().is_some_and(|s| s == "q7lab"),
+        "Select directories and a .q7lab destination"
+    );
+    let parent = dst.parent().context("Missing parent")?;
+    // Strip trailing separators before symlink_metadata so a directory
+    // symlink with a trailing slash is checked as a link on Unix.
+    let dirs: Vec<_> = sources
+        .iter()
+        .map(|s| Path::new(s).components().as_path())
+        .collect();
+    let job = job();
+    let mut names = bridge::Names::default();
+    for &src in &dirs {
+        let meta = src.symlink_metadata()?;
+        ensure!(
+            ordinary(&meta) && meta.is_dir(),
+            "Expected a regular directory"
+        );
+        ensure!(
+            !parent.starts_with(src.canonicalize()?),
+            "Choose an archive outside all sources"
+        );
+        let name = src
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("Expected a named UTF-8 directory")?;
+        names.register(
+            &Entry {
+                name: name.to_owned(),
+                dir: true,
+                size: 0,
+            },
+            &job,
+        )?;
+    }
+    let mut file = NamedTempFile::new_in(parent)?;
+    bridge::write(file.as_file_mut(), &job, |out| {
+        write_contents(&dirs, true, out, &job)
+    })?;
+    file.persist_noclobber(dst)?;
+    Ok(())
+}
+
+fn process(pack: bool, src: &Path, dst: &Path, selection: Option<&Path>, job: &Job) -> Result<()> {
+    bridge::check(job)?;
+    let dst = destination(dst)?;
+    let parent = dst.parent().context("Missing parent")?;
     let meta = src.symlink_metadata()?;
     ensure!(
         ordinary(&meta) && meta.is_dir() == pack,
@@ -262,7 +361,9 @@ fn process(pack: bool, src: &Path, dst: &Path, selection: Option<&Path>, job: &J
             "Choose an archive outside the source directory"
         );
         let mut file = NamedTempFile::new_in(parent)?;
-        bridge::write(file.as_file_mut(), job, |out| write_contents(src, out, job))?;
+        bridge::write(file.as_file_mut(), job, |out| {
+            write_contents(&[src], false, out, job)
+        })?;
         file.persist_noclobber(dst)?;
     } else {
         let (mut input, create) = bridge::open(src, job)?;
@@ -286,7 +387,7 @@ fn process(pack: bool, src: &Path, dst: &Path, selection: Option<&Path>, job: &J
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(fs::Permissions::from_mode(0o700));
         }
-        let stage = builder.prefix(".q7bundle-").tempdir_in(&parent)?;
+        let stage = builder.prefix(".q7bundle-").tempdir_in(parent)?;
         let mut decoder = Decoder::new(&[])?;
         for m in members {
             bridge::check(job)?;
@@ -377,6 +478,72 @@ pub(super) fn run(op: &str, src: &Path, dst: &Path, selection: Option<&Path>) ->
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn roots_preserve_only_selected_directories() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let p = root.path();
+        fs::create_dir_all(p.join("left/alpha"))?;
+        fs::create_dir_all(p.join("right/beta/empty"))?;
+        fs::write(p.join("left/alpha/file"), b"first")?;
+        fs::write(p.join("right/beta/file"), b"second")?;
+        fs::write(p.join("left/other"), b"omit")?;
+        let dirs = [
+            p.join("left/alpha").into_os_string(),
+            p.join("right/beta/").into_os_string(),
+        ];
+        let archive = p.join("out.q7lab");
+        roots(&archive, &dirs)?;
+        let all = p.join("all");
+        process(false, &archive, &all, None, &job())?;
+        assert_eq!(fs::read_dir(&all)?.count(), 2);
+        assert_eq!(fs::read(all.join("alpha/file"))?, b"first");
+        assert_eq!(fs::read(all.join("beta/file"))?, b"second");
+        assert!(all.join("beta/empty").is_dir());
+        let partial = p.join("partial");
+        process(
+            false,
+            &archive,
+            &partial,
+            Some(Path::new("beta/file")),
+            &job(),
+        )?;
+        assert_eq!(fs::read(partial.join("beta/file"))?, b"second");
+        assert!(!partial.join("alpha").exists());
+        assert!(roots(&archive, &dirs).is_err());
+        let invalid = p.join("right/beta/empty/out.q7lab");
+        assert!(roots(&invalid, &dirs).is_err() && !invalid.exists());
+        let bad = p.join("bad.q7lab");
+        assert!(roots(&bad, &[]).is_err());
+        assert!(roots(&bad, &[dirs[0].clone(), dirs[0].clone()]).is_err());
+        assert!(roots(&bad, &[p.join("left/other").into_os_string()]).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(p.join("left/alpha"), p.join("link"))?;
+            assert!(roots(&bad, &[p.join("link/").into_os_string()]).is_err());
+        }
+        assert!(!bad.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn batch_preserves_frame_order_and_bytes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        let data: Vec<_> = (0..(9 * MAX + 123))
+            .map(|i| (i / MAX + i % 233) as u8)
+            .collect();
+        fs::write(dir.join("ordered"), data)?;
+        let mut serial = Vec::new();
+        let mut parallel = Vec::new();
+        let mut j = job();
+        j.options.threads = 1;
+        write_contents(&[dir], false, &mut serial, &j)?;
+        j.options.threads = 4;
+        write_contents(&[dir], false, &mut parallel, &j)?;
+        assert!(serial == parallel);
+        Ok(())
+    }
 
     #[test]
     fn round_trip_and_selected_directory() -> Result<()> {

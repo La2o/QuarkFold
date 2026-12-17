@@ -8,9 +8,17 @@ const SCALE: u32 = 1 << BITS;
 const LOW: u32 = 1 << 16;
 const LANES: usize = 4;
 
-fn frequencies(input: &[u8]) -> [u32; 256] {
-    let mut counts = [0u32; 256];
-    for &byte in input {
+fn frequencies(input: &[u8]) -> ([u32; 256], usize) {
+    // Break the dependency between increments on runs of equal bytes.
+    let mut hist = [[0u32; 256]; LANES];
+    let (groups, tail) = input.as_chunks::<LANES>();
+    for group in groups {
+        for (h, &byte) in hist.iter_mut().zip(group) {
+            h[byte as usize] += 1;
+        }
+    }
+    let mut counts = std::array::from_fn(|i| hist.iter().map(|h| h[i]).sum::<u32>());
+    for &byte in tail {
         counts[byte as usize] += 1;
     }
     // Allocate rare symbols first. Each gets at least one slot and the
@@ -19,30 +27,68 @@ fn frequencies(input: &[u8]) -> [u32; 256] {
     order.sort_unstable_by_key(|&i| (counts[i], i));
     let mut remaining = input.len() as u64;
     let mut slots = SCALE;
+    let mut half_bits = 0;
     for i in order {
-        let count = counts[i] as u64;
+        let count = counts[i];
         if count != 0 {
-            let share = (count * slots as u64 + remaining / 2) / remaining;
+            let share = (count as u64 * slots as u64 + remaining / 2) / remaining;
             counts[i] = (share as u32).max(1);
             slots -= counts[i];
-            remaining -= count;
+            remaining -= count as u64;
+
+            // Let B = 65536 on a flush, 1 otherwise. For frequency f,
+            // q = floor(x / (B*f)) >= 16, so the next state is at least
+            // 4096*q >= (x/B) * 65536/(17*f). It is also >= x/B since
+            // replacing f by 4096 in q*f + remainder adds at least 16
+            // for a nonconstant alphabet. Round down in half-bit units.
+            let squared = (1u64 << 32) / (17 * u64::from(counts[i])).pow(2);
+            half_bits += count * squared.checked_ilog2().unwrap_or(0);
         }
     }
     debug_assert_eq!(slots, 0);
-    counts
+    (counts, half_bits as usize)
 }
 
-/// Input comes from the bounded frame writer.
+#[cfg(test)]
 pub(crate) fn encode(input: &[u8]) -> Vec<u8> {
-    assert!(input.len() <= MAX_FRAME);
-    if input.is_empty() {
-        return Vec::new();
+    encode_with_limit(input, usize::MAX).expect("Expected a bounded frame")
+}
+
+/// Reject only when the exact payload cannot fit the inclusive budget.
+pub(crate) fn encode_with_limit(input: &[u8], limit: usize) -> Option<Vec<u8>> {
+    if input.len() > MAX_FRAME {
+        return None;
     }
-    let freq = frequencies(input);
-    let symbols = freq.iter().filter(|&&f| f != 0).count();
-    // Avoid growing to two frames when a nearly uniform source expands
-    // by the model header. Constant runs only need a two-byte payload.
-    let mut out = Vec::with_capacity(if symbols == 1 { 2 } else { input.len() + 560 });
+    if input.is_empty() {
+        return Some(Vec::new());
+    }
+    if limit < 2 {
+        return None;
+    }
+    let (freq, half_bits) = frequencies(input);
+    let mut symbols = 0;
+    let mut header = 0;
+    let mut previous = 0;
+    for &f in &freq {
+        if f != 0 {
+            symbols += 1;
+            // Each symbol adds its byte and the preceding count. For
+            // the first symbol, count the alphabet size instead.
+            header += 2 + usize::from(previous >= 128);
+            previous = f;
+        }
+    }
+    if symbols == 1 {
+        return Some(vec![0, input[0]]);
+    }
+    // Each lane starts at 2^16 and ends below 2^32. It can therefore
+    // absorb less than 16 bits of growth without emitting a 16-bit word.
+    // The final states themselves occupy four bytes each.
+    let words = (half_bits / 32).saturating_sub(LANES - 1);
+    if header + 4 * LANES + 2 * words > limit {
+        return None;
+    }
+    let mut out = Vec::with_capacity(limit.min(input.len() + 560));
     out.push((symbols - 1) as u8);
     // Increasing symbols, unsigned one- or two-byte counts, last count implicit.
     let mut start = [0u32; 256];
@@ -62,16 +108,17 @@ pub(crate) fn encode(input: &[u8]) -> Vec<u8> {
             }
         }
     }
-    if symbols == 1 {
-        return out;
-    }
-    let header = out.len();
+    debug_assert_eq!(header, out.len());
+    let body_limit = limit - 4 * LANES;
     let mut states = [LOW; LANES];
     for (i, &byte) in input.iter().enumerate().rev() {
         let x = &mut states[i % LANES];
         let f = freq[byte as usize];
         // f < 4096. The quotient must fit in 20 bits before shifting.
         if *x >= f << (32 - BITS) {
+            if out.len() + 2 > body_limit {
+                return None;
+            }
             out.extend_from_slice(&(*x as u16).to_be_bytes());
             *x >>= 16;
         }
@@ -81,7 +128,7 @@ pub(crate) fn encode(input: &[u8]) -> Vec<u8> {
         out.extend_from_slice(&state.to_be_bytes());
     }
     out[header..].reverse();
-    out
+    Some(out)
 }
 
 fn byte(input: &mut &[u8]) -> Result<u8> {
@@ -204,6 +251,38 @@ pub(crate) fn decode(mut input: &[u8], size: usize) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn check_limits(raw: &[u8]) {
+        let full = encode(raw);
+        let size = full.len();
+        for limit in [0, 1, 2, size / 2, size.saturating_sub(1), size, size + 1] {
+            let expected = (size <= limit).then_some(full.as_slice());
+            assert_eq!(encode_with_limit(raw, limit).as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn bounded_encoder_keeps_exact_fits() {
+        check_limits(&[]);
+        check_limits(&[19; 513]);
+        let mut seed = 0x7665_7279u32;
+        for size in [2, 3, 4, 5, 31, 64, 129, 257, 4095, 8193] {
+            for alphabet in [2, 3, 16, 31, 32, 33, 255, 256] {
+                let mut raw: Vec<u8> = (0..size)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        ((seed >> 16) % alphabet) as u8
+                    })
+                    .collect();
+                check_limits(&raw);
+                raw.sort_unstable();
+                check_limits(&raw);
+                raw[..size - 1].fill(0);
+                check_limits(&raw);
+            }
+        }
+        assert!(encode_with_limit(&vec![0; MAX_FRAME + 1], usize::MAX).is_none());
+    }
 
     #[test]
     fn round_trip() -> Result<()> {

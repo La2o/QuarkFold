@@ -508,7 +508,7 @@ fn run(op: &str, src: &Path, dst: &Path, base: Option<&Path>) -> Result<Stats> {
     let base = base.map(File::open).transpose()?;
     let (file, stats) = match op {
         #[cfg(feature = "v7-lab")]
-        "small" | "compact" | "refine" | "plan" | "plan-sha" => {
+        "small" | "compact" | "refine" | "plan" | "plan-sha" | "plan-deep" => {
             ensure!(base.is_none(), "Standalone archive cannot use a base");
             ensure!(
                 dst.extension().is_some_and(|s| s == "q7lab"),
@@ -553,6 +553,10 @@ fn run(op: &str, src: &Path, dst: &Path, base: Option<&Path>) -> Result<Stats> {
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().collect();
     #[cfg(feature = "v7-lab")]
+    if args.len() >= 4 && args[1] == "bundle-roots" {
+        return bundle::roots(Path::new(&args[2]), &args[3..]);
+    }
+    #[cfg(feature = "v7-lab")]
     if let [_, op, src] = args.as_slice()
         && let Some(mode @ ("bundle-list" | "bundle-list-protected")) = op.to_str()
     {
@@ -560,7 +564,7 @@ fn main() -> Result<()> {
     }
     ensure!(
         (4..=5).contains(&args.len()),
-        "Usage: v7_research <pack|train|control|baseline|unpack|small|compact|refine|plan|plan-sha|unpack-parallel (v7-lab)> INPUT OUTPUT [RAW_BASE]\n       v7_research retain INPUT OUTPUT_STEM [BASE.qfold]\n       v7_research recover INPUT OUTPUT [BASE.qfold]\n       v7_research bundle[-protected] DIRECTORY OUTPUT.q7lab\n       v7_research bundle-list[-protected] INPUT.q7lab\n       v7_research unbundle[-protected] INPUT.q7lab DIRECTORY [MEMBER]"
+        "Usage: v7_research <pack|train|control|baseline|unpack|small|compact|refine|plan|plan-deep|plan-sha|unpack-parallel (v7-lab)> INPUT OUTPUT [RAW_BASE]\n       v7_research retain INPUT OUTPUT_STEM [BASE.qfold]\n       v7_research recover INPUT OUTPUT [BASE.qfold]\n       v7_research bundle-roots OUTPUT.q7lab DIRECTORY...\n       v7_research bundle[-protected] DIRECTORY OUTPUT.q7lab\n       v7_research bundle-list[-protected] INPUT.q7lab\n       v7_research unbundle[-protected] INPUT.q7lab DIRECTORY [MEMBER]"
     );
     let op = args[1].to_str().context("Bad operation")?;
     let src = Path::new(&args[2]);

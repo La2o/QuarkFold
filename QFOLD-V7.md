@@ -8,10 +8,11 @@ Before allocating record buffers or starting workers, the reader checks that the
 
 ## Indexed bundles
 
-Build the example with `cargo build --locked --release -p quarkfold-engine --example v7_research --features v7-lab`. The commands below use the executable in `target/release/examples`. Use `.exe` on Windows. A bundle's root is the content of the source folder. Place the archive outside that folder.
+Build the example with `cargo build --locked --release -p quarkfold-engine --example v7_research --features v7-lab`. The commands below use the executable in `target/release/examples`. Use `.exe` on Windows. The `bundle` command stores the contents of one source folder. The `bundle-roots` command preserves the names of several folders as top-level directories in a single unencrypted archive. Place the archive outside every source directory.
 
 ```sh
 v7_research bundle documents backup.q7lab
+v7_research bundle-roots projects.q7lab project-a project-b
 v7_research bundle-list backup.q7lab
 v7_research unbundle backup.q7lab restored
 v7_research unbundle backup.q7lab selected reports/june.txt
@@ -19,9 +20,9 @@ v7_research unbundle backup.q7lab selected reports/june.txt
 
 For a password, use `bundle-protected`, `bundle-list-protected` and `unbundle-protected`. Each reads one UTF-8 password line from piped standard input. Use a password manager or another trusted input source. Avoid command-line arguments and shell history. The existing age envelope covers member names, the index and the payloads.
 
-[Bundles](crates/engine/examples/v7_research/bundle.rs) use the `Q7BND` signature and layout version 1. A directory at the end records relative UTF-8 paths, lengths, types and SHA-256 digests. Select an exact relative file or folder. The reader checks the index and the selected members, stages them privately and publishes the tree only on success. A selected restore skips other members. Use a full restore to check every file. Links and special files are rejected. Limits are 65,536 entries, 64 GiB of original content and a 16 MiB index.
+[Bundles](crates/engine/examples/v7_research/bundle.rs) use the `Q7BND` signature and layout version 1. A directory at the end records relative UTF-8 paths, lengths, types and SHA-256 digests. Select an exact relative file or folder. The reader checks the index and the selected members, stages them privately and publishes the tree only on success. A selected restore skips other members. Use a full restore to check every file. Links and special files are rejected. Limits are 262,144 entries, 64 GiB of original content and a 64 MiB index.
 
-Each file starts a new sequence of independent blocks up to 512 KiB. The existing portable encoder competes with order-zero rANS. The smaller payload wins. This path never dispatches to native BSC. The single-file Compact benchmarks do not measure bundle performance.
+Each file starts a new sequence of independent blocks up to 512 KiB. The writer processes up to four blocks at once and writes them in order. The index and name checks grow with the number and length of paths. The existing portable encoder competes with order-zero rANS. The smaller payload wins. This path never dispatches to native BSC. The single-file Compact benchmarks do not measure bundle performance.
 
 ## Planning a Compact archive
 
@@ -31,7 +32,7 @@ v7_research plan original.q7lab planned.q7lab
 v7_research unpack planned.q7lab restored.bin
 ```
 
-[The planner](crates/engine/examples/v7_research/plan.rs) verifies an existing revision 8 archive before publishing its revision 9 replacement. It tries four-lane byte rANS and Zstandard alongside the original encoding for each 4 MiB frame. A trial must fit the old payload, reproduce the bytes and improve measured decode time by 5%, or use fewer bytes with no measured slowdown. Local timings mean choices can differ between runs. For files larger than 4 MiB and up to 32 MiB it may try a single Zstandard stream across frame boundaries. Accepting that alternative requires a size check and a 5% improvement in a staged serial restore. This extra work increases creation time. See [benchmarks and limits](benchmarks/v7-architecture/README.md).
+[The planner](crates/engine/examples/v7_research/plan.rs) verifies an existing revision 8 archive before publishing its revision 9 replacement. It tries four-lane byte rANS and Zstandard alongside the original encoding for each 4 MiB frame. A trial must fit the old payload, reproduce the bytes and improve measured decode time by 5%, or use fewer bytes with no measured slowdown. Local timings mean choices can differ between runs. For files larger than 4 MiB and up to 32 MiB it may try a single Zstandard stream across frame boundaries. Accepting that alternative requires a size check and a 5% improvement in a staged serial restore. The default planner first rules out rANS streams that cannot fit. For dense frames it repeats the level 19 Zstandard search only if the level 3 trial is within 10% of the frame budget. Level 22 solid trials use a 22-bit hash table. These search choices are heuristics. `plan-deep` keeps the full previous search. The hard size cap is the input Compact archive. See [creation and memory results](benchmarks/v7-cost/README.md) and [benchmarks and limits](benchmarks/v7-architecture/README.md).
 
 Revision 9 keeps the 57-byte file overhead. The first of five flag bytes selects SHA-256 (0) or BLAKE3 (1). The remaining four must be zero. The normal `plan` command writes BLAKE3. The `plan-sha` comparison uses SHA-256 and the initial size-only rule for the solid alternative. Both retain the outer CRC32. Ordinary `Q7LAB` records keep per-frame CRC32 and allow tag 23 for [rANS](crates/engine/examples/v7_research/ans.rs). The separate `Q7SOL` signature requires one bounded Zstandard stream with no trailing bytes. Earlier revisions keep their original digest requirements. Use only locally encoded archives with independent encoder fingerprints for any native BSC frames, including those retained in planned archives.
 

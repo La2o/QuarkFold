@@ -58,10 +58,11 @@ fn start(dir: &Path, len: u64, magic: &[u8; 8], fast: bool) -> Result<Candidate>
     Ok(output)
 }
 
-// Solid files have a distinct magic and exactly one Zstd stream. Bulk
-// decompression uses the destination as history. Never allocate from a
-// Zstd content size without enforcing the outer limit first.
+// Keep only the Zstd history window and two transfer buffers. The caller
+// writes to a private staging file, discarded if any late check fails.
 pub(super) fn restore_solid(mut input: Reader, out: &mut File) -> Result<()> {
+    use zstd::stream::raw::{DParameter, Decoder, Operation};
+
     let len = usize::try_from(u64::from_le_bytes(input.field()?))?;
     ensure!(
         (FRAME + 1..=MAX_SOLID).contains(&len),
@@ -73,21 +74,42 @@ pub(super) fn restore_solid(mut input: Reader, out: &mut File) -> Result<()> {
         .checked_sub(57)
         .context("Short solid record")?;
     ensure!((1..=len).contains(&size), "Invalid solid size");
-    let mut bytes = vec![0; size];
-    input.get(&mut bytes)?;
-    let digest = input.finish()?;
-    ensure!(
-        zstd::zstd_safe::find_frame_compressed_size(&bytes) == Ok(size),
-        "Trailing or damaged solid data"
-    );
-    let raw = zstd::bulk::decompress(&bytes, len)?;
+    let mut decoder = Decoder::new()?;
+    // Enforce the history limit before Zstd sees the frame header.
+    decoder.set_parameter(DParameter::WindowLogMax(MAX_SOLID.ilog2()))?;
+    let mut packed = vec![0; size.min(128 << 10)];
+    let mut raw = vec![0; 256 << 10];
     let mut hash = FileHash::new(fast);
-    hash.update(&raw);
-    ensure!(
-        raw.len() == len && hash.finish() == digest,
-        "Solid digest mismatch"
-    );
-    out.write_all(&raw)?;
+    let (mut unread, mut remaining) = (size, len);
+    let mut pending: &[u8] = &[];
+    loop {
+        if pending.is_empty() && unread != 0 {
+            let n = unread.min(packed.len());
+            input.get(&mut packed[..n])?;
+            unread -= n;
+            pending = &packed[..n];
+        }
+        // A final call can consume a frame checksum or drain buffered output
+        // even with no new input. One spare byte exposes excess output.
+        let cap = raw.len().min(remaining + 1);
+        let step = decoder.run_on_buffers(pending, &mut raw[..cap])?;
+        ensure!(step.bytes_written <= remaining, "Oversized solid output");
+        pending = &pending[step.bytes_read..];
+        remaining -= step.bytes_written;
+        let chunk = &raw[..step.bytes_written];
+        hash.update(chunk);
+        out.write_all(chunk)?;
+        if step.remaining == 0 {
+            ensure!(unread == 0 && pending.is_empty(), "Trailing solid data");
+            break;
+        }
+        ensure!(
+            step.bytes_read != 0 || step.bytes_written != 0,
+            "Short solid stream"
+        );
+    }
+    ensure!(remaining == 0, "Short solid output");
+    ensure!(input.finish()? == hash.finish(), "Solid digest mismatch");
     Ok(())
 }
 
@@ -97,10 +119,19 @@ fn solid(
     digest: &Hash,
     dir: &Path,
     fast: bool,
+    deep: bool,
 ) -> Result<Option<NamedTempFile>> {
     let limit = (budget - 57).min(raw.len() as u64) as usize;
     for level in [19, 22] {
-        let bytes = zstd::bulk::compress(raw, level)?;
+        let bytes = if !deep && level == 22 {
+            // Cap the match table independently of the history window.
+            // This avoids the default level-22 hash table for a near miss.
+            let mut encoder = zstd::bulk::Compressor::new(level)?;
+            encoder.set_parameter(zstd::zstd_safe::CParameter::HashLog(22))?;
+            encoder.compress(raw)?
+        } else {
+            zstd::bulk::compress(raw, level)?
+        };
         println!("solid={level} bytes={} limit={limit}", bytes.len());
         if bytes.len() <= limit {
             ensure!(
@@ -161,7 +192,7 @@ fn measure(tag: u8, bytes: &[u8], raw: &[u8], crc: u32) -> Result<u128> {
     Ok(median(times))
 }
 
-fn choose(raw: &[u8], kind: u8, data: Vec<u8>, crc: u32) -> Result<(u8, Vec<u8>)> {
+fn choose(raw: &[u8], kind: u8, data: Vec<u8>, crc: u32, deep: bool) -> Result<(u8, Vec<u8>)> {
     let limit = data.len();
     let mut best = (kind, data);
     let mut best_ns = None;
@@ -185,17 +216,24 @@ fn choose(raw: &[u8], kind: u8, data: Vec<u8>, crc: u32) -> Result<(u8, Vec<u8>)
         }
         Ok(())
     };
-    offer(ANS, ans::encode(raw))?;
+    if let Some(bytes) = ans::encode_with_limit(raw, if deep { usize::MAX } else { limit }) {
+        offer(ANS, bytes)?;
+    }
     // Zstandard uses FSE for sequences. Compare the whole codec including
     // the match finder and literal coding, never report this as standalone FSE.
-    offer(ZSTD, zstd::bulk::compress(raw, 3)?)?;
-    if kind != ZSTD && raw.len() >= 4096 {
+    let quick = zstd::bulk::compress(raw, 3)?;
+    // Compact already tried a tuned level 19 before selecting dense codecs.
+    // A second search with default parameters is useful only near the budget.
+    // This is a heuristic. plan-deep retains the exhaustive comparison.
+    let close = quick.len() <= limit + limit / 10;
+    offer(ZSTD, quick)?;
+    if kind != ZSTD && raw.len() >= 4096 && (deep || kind < 9 || close) {
         offer(ZSTD, zstd::bulk::compress(raw, 19)?)?;
     }
     Ok(best)
 }
 
-pub(super) fn repack(file: File, dir: &Path, fast: bool) -> Result<NamedTempFile> {
+pub(super) fn repack(file: File, dir: &Path, fast: bool, deep: bool) -> Result<NamedTempFile> {
     let original = file_size(&file)?;
     let mut input = Reader {
         stream: BufReader::new(file),
@@ -226,7 +264,7 @@ pub(super) fn repack(file: File, dir: &Path, fast: bool) -> Result<NamedTempFile
         if let Some(buf) = &mut whole {
             buf.extend_from_slice(&raw);
         }
-        let (tag, body) = choose(&raw, kind, data, crc)?;
+        let (tag, body) = choose(&raw, kind, data, crc, deep)?;
         ensure!(body.len() <= packed, "Exceeded frame budget");
         println!(
             "selection={tag} old={kind} bytes={} limit={packed}",
@@ -246,7 +284,14 @@ pub(super) fn repack(file: File, dir: &Path, fast: bool) -> Result<NamedTempFile
     );
     if expensive
         && let Some(raw) = whole
-        && let Some(trial) = solid(&raw, file.as_file().metadata()?.len(), &digest, dir, fast)?
+        && let Some(trial) = solid(
+            &raw,
+            file.as_file().metadata()?.len(),
+            &digest,
+            dir,
+            fast,
+            deep,
+        )?
     {
         // plan-sha preserves the initial size-only solid trial as a control.
         if !fast || faster_solid(&file, &trial, dir)? {
@@ -308,11 +353,61 @@ mod tests {
     }
 
     #[test]
+    fn solid_stream_crosses_buffers_and_checks_terminators() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut raw = vec![0; FRAME + 123];
+        let mut x = 91u32;
+        for byte in &mut raw[..333_333] {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            *byte = (x >> 24) as u8;
+        }
+        let mut encoder = zstd::stream::Encoder::new(Vec::new(), 1)?;
+        encoder.include_checksum(true)?;
+        encoder.include_contentsize(false)?;
+        encoder.write_all(&raw)?;
+        let z = encoder.finish()?;
+        assert!(z.len() > 2 * (128 << 10));
+        assert_eq!(z[4] & 32, 0); // Explicit window descriptor.
+        let digest = *blake3::hash(&raw).as_bytes();
+        let archive = |n: usize, bytes: &[u8]| -> Result<NamedTempFile> {
+            let mut candidate = start(dir.path(), n as u64, SOLID, true)?;
+            candidate.emit(bytes)?;
+            candidate.finish(&digest)
+        };
+        let good = archive(raw.len(), &z)?;
+        let dest = dir.path().join("ok");
+        run("unpack", good.path(), &dest, None)?;
+        assert_eq!(fs::read(dest)?, raw);
+
+        // All of these have a valid outer checksum and output digest.
+        // The truncated frame lacks only the last byte of its Zstd checksum.
+        let mut too_wide = z.clone();
+        too_wide[5] = 16 << 3; // 64 MiB.
+        let rejected = dir.path().join("bad");
+        for file in [
+            archive(raw.len() + 1, &z)?,
+            archive(raw.len(), &too_wide)?,
+            archive(raw.len(), &z[..z.len() - 1])?,
+        ] {
+            assert!(run("unpack", file.path(), &rejected, None).is_err());
+            assert!(!rejected.exists());
+        }
+
+        // Corrupt just the outer CRC after every output byte has been staged.
+        let mut damaged = fs::read(good.path())?;
+        *damaged.last_mut().unwrap() ^= 1;
+        fs::write(good.path(), damaged)?;
+        assert!(run("unpack", good.path(), &rejected, None).is_err());
+        assert!(!rejected.exists());
+        Ok(())
+    }
+
+    #[test]
     fn solid_is_bounded_and_rejects_second_stream() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let raw = vec![41; FRAME + 71];
         let digest: Hash = Sha256::digest(&raw).into();
-        let good = solid(&raw, raw.len() as u64, &digest, dir.path(), false)?.unwrap();
+        let good = solid(&raw, raw.len() as u64, &digest, dir.path(), false, false)?.unwrap();
         for op in ["unpack", "unpack-parallel"] {
             let dest = dir.path().join(op);
             run(op, good.path(), &dest, None)?;

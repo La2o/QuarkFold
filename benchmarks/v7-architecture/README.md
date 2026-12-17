@@ -65,4 +65,4 @@ python -B "$dir/bench.py" @common @read --repeat --csv "$work/confirm.csv"
 python -B "$dir/compat.py" @common --previous-lab 'artifacts/entropy-next/rebuilt.exe' --csv "$work/plans.csv"
 ```
 
-For the first design, use a separate directory and add `--sha` to `prepare.py`. This reproduces the initial format and selection rule using the current reader. Timing-dependent decisions may differ. Run `python -B benchmarks/v7-architecture/report.py` to validate both checked-in datasets and regenerate the tables.
+The reproduction script selects `plan-deep` to keep all original candidate trials. Use the reader from `9393303` to reproduce the original extraction path. For the first design, use a separate directory and add `--sha` to `prepare.py`. This reproduces the initial format and selection rule using the current reader. Timing-dependent decisions may differ. Run `python -B benchmarks/v7-architecture/report.py` to validate both checked-in datasets and regenerate the tables.
