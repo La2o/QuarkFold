@@ -21,7 +21,23 @@ function Invoke-SetupCheck([string]$File) {
     $process = Start-Process -FilePath $File -ArgumentList '/S' -WindowStyle Hidden -PassThru -Wait
     if ($process.ExitCode -ne 0) { throw "$File failed with exit code $($process.ExitCode)" }
 }
-# Check Open with independently of the optional Explorer context menu.
+# Native Windows 11 registration must be independent of the classic checkbox.
+$windows = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+$modern = $windows.InstallationType -eq 'Client' -and [int]$windows.CurrentBuildNumber -ge 22000
+$family = 'La2o.QuarkFold.ExplorerPreview_s5jzf6qwcf2dg'
+function Get-ModernMenu {
+    Get-AppxPackage -Name La2o.QuarkFold.ExplorerPreview | Where-Object PackageFamilyName -eq $family
+}
+if ($modern -and (Get-ModernMenu)) { throw 'Existing Explorer package' }
+function Assert-ModernMenu {
+    if ((Get-ItemPropertyValue -LiteralPath $arp -Name ModernMenu) -ne [int]$modern) { throw 'Wrong menu requirement' }
+    if (!$modern) { return }
+    $package = Get-ModernMenu
+    if (!$package -or $package.Status -ne 'Ok' -or $package.Version -ne "$version.0") { throw 'Registration missing or stale' }
+    $desktop = Join-Path $package.InstallLocation 'quarkfold-desktop.exe'
+    if ((Get-FileHash $desktop).Hash -ne (Get-FileHash "$dir\quarkfold-desktop.exe").Hash) { throw 'Explorer desktop differs' }
+}
+# Check Open with independently of the classic Explorer context menu.
 $types = '.qfold','.zip','.7z','.rar','.tar','.cab','.tgz','.epub','.cbz','.gz','.xz'
 $zipDefault = (Get-Item 'Registry::HKEY_CLASSES_ROOT\.zip').GetValue('')
 function Assert-Viewer([bool]$Installed) {
@@ -77,6 +93,7 @@ foreach ($path in $owned) {
     if (-not (Test-Path -LiteralPath $path)) { throw "Missing $path" }
 }
 Assert-Viewer $true
+Assert-ModernMenu
 $entry = Get-Item -LiteralPath $menu
 if ($entry.GetValue('MultiSelectModel') -ne 'Player' -or $entry.GetValue('ExplorerCommandHandler') -ne $id) {
     throw 'Missing multi-selection Explorer handler'
@@ -98,12 +115,14 @@ foreach ($enabled in 0, 1) {
     Set-ItemProperty -LiteralPath $arp -Name ExplorerMenus -Value $enabled
     Invoke-SetupCheck $installer.FullName
     Assert-Viewer $true
+    Assert-ModernMenu
     foreach ($key in $keys) {
         if ((Test-Path -LiteralPath $key) -ne [bool]$enabled) { throw "Unexpected Explorer registration for $key" }
     }
 }
 Invoke-SetupCheck "$dir\Uninstall.exe"
 Assert-Viewer $false
+if ($modern -and (Get-ModernMenu)) { throw "Explorer package left after uninstall" }
 foreach ($path in $owned) {
     if (Test-Path -LiteralPath $path) { throw "Uninstall left $path" }
 }

@@ -17,9 +17,13 @@
 
 For important data, extract a copy to a new folder and check it against the originals before removing anything. A successful archive test checks the data and integrity information available inside the archive. It cannot tell you whether you included every file you intended to back up.
 
-## Choose a compression level
+### Choose folders after pressing Add
 
-**New in 0.11.0.** If you click **Add** with nothing selected, check the files and folders you want and click **Open**. Double-click a folder to see its contents. Use **Browse** to switch locations. Changing folders clears the selection.
+If nothing is selected, **Add** opens a picker. Check files or folders, then click **Open** to include them. Double-click a folder to see its contents. Changing locations clears the current selection.
+
+In the next desktop build, clicking the folder icon also selects the folder. **Use this folder** includes the current folder when no rows are selected. **Browse** switches to Home or a drive. **Select folders…** opens the system folder chooser. Confirming there adds the folders alongside any checked items and takes you directly to **Create archive**. In 0.11.0, the system chooser under **Browse** changes location, so use the checkboxes in QuarkFold instead.
+
+## Choose a compression level
 
 Choose a preset or drag **Level** to a whole number. Lower levels usually finish sooner. Higher levels may save space and use much more memory. For example, choose **.tar.xz** and drag to **9** for the highest regular XZ preset. This does not enable XZ Extreme.
 

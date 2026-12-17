@@ -12,6 +12,7 @@ Var Updating
 !define ARP "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuarkFold"
 !define SHELL "Software\Classes"
 !include "associations.nsh"
+!include "modern-menu.nsh"
 !define LOGO "..\..\assets\quarkfold.ico"
 Name "QuarkFold"
 OutFile "..\..\artifacts\QuarkFold-${VERSION}-Windows-x64-Setup.exe"
@@ -27,7 +28,7 @@ VIAddVersionKey "LegalCopyright" "QuarkFold contributors"
 !define MUI_ICON "${LOGO}"
 !define MUI_UNICON "${LOGO}"
 !define MUI_ABORTWARNING
-!define MUI_COMPONENTSPAGE_TEXT_TOP "Install QuarkFold for your account. Choose whether to add right-click actions in File Explorer. Open with will offer QuarkFold. Your default apps will stay the same."
+!define MUI_COMPONENTSPAGE_TEXT_TOP "Install QuarkFold for your account. Windows 11 includes the right-click menu and requires administrator approval for it. The classic menu is separate. Your default apps stay the same."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP}"
 !define MUI_FINISHPAGE_RUN_TEXT "Open QuarkFold"
 !define MUI_FINISHPAGE_TEXT "QuarkFold is installed for your account.$\r$\n$\r$\nQuarkFold and the .qfold archive format were created by La2o."
@@ -74,6 +75,7 @@ Section "QuarkFold desktop and command line" Program
   SectionIn RO
   SetRegView 64
   SetShellVarContext current
+  Call InstallModernMenu
   SetOutPath "$INSTDIR"
   SetOverwrite on
   ; Only retire known DLLs from prior releases. Explorer may
@@ -100,11 +102,12 @@ Section "QuarkFold desktop and command line" Program
   WriteRegStr HKCU "${ARP}" "URLInfoAbout" "https://github.com/La2o/QuarkFold"
   WriteRegStr HKCU "${ARP}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${ARP}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
+  WriteRegDWORD HKCU "${ARP}" "ModernMenu" $ModernMenu
   WriteRegDWORD HKCU "${ARP}" "NoModify" 1
   WriteRegDWORD HKCU "${ARP}" "NoRepair" 1
 SectionEnd
 
-Section "File Explorer right-click actions" Menus
+Section "Classic right-click menu (Show more options)" Menus
   !insertmacro RemoveLegacyMenus
   SetOutPath "$INSTDIR"
   SetOverwrite ifdiff
@@ -172,6 +175,10 @@ Function .onInit
   Abort
 
   regular:
+  Call DetectModernMenu
+  ${If} $ModernMenu == 1
+    SectionSetText ${Program} "QuarkFold with Windows 11 right-click menu"
+  ${EndIf}
   ReadRegDWORD $0 HKCU "${ARP}" "ExplorerMenus"
   ${If} $0 == "0"
     !insertmacro UnselectSection ${Menus}
@@ -186,6 +193,7 @@ FunctionEnd
 Section "Uninstall"
   SetRegView 64
   SetShellVarContext current
+  Call un.RemoveModernMenu
   retry:
   ClearErrors
   Delete "$INSTDIR\${APP}"

@@ -216,6 +216,8 @@
   "Stopping work and cleaning up…": "إيقاف العمل وتنظيف الملفات المؤقتة…",
   "ZIP is the smallest. Save the tested copy without recompressing.": "نسخة ZIP هي الأصغر. احفظها دون إعادة الضغط.",
   "Save the smallest copy or choose ZIP for sharing. No recompression needed.": "احفظ النسخة الأصغر أو اختر ZIP للمشاركة دون إعادة الضغط.",
+  "Select folders…": "تحديد مجلدات…",
+  "Use this folder": "استخدام هذا المجلد",
   "Choose files and folders": "اختيار الملفات والمجلدات",
   "Click to select. Double-click a folder to look inside.": "انقر للتحديد، وانقر مرتين لعرض محتويات المجلد.",
   "selected": "محدد",

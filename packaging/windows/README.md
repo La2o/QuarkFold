@@ -2,7 +2,11 @@
 
 [Windows x64 Setup](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64.zip) · [Desktop guide](../../docs/desktop/README.md) · [Release checksums](https://github.com/La2o/QuarkFold/releases/latest/download/SHA256SUMS.txt)
 
-## Choose your installation
+## Next installer
+
+On Windows 11, the modern File Explorer menu is part of the required program component. Setup and in-app updates check its status and version. If it needs installing or updating, Windows requests administrator approval for the embedded unsigned MSIX. Approve for the same Windows account. Cancelling stops the upgrade before the app is replaced. The checkbox affects only the classic menu. Uninstall removes the matching managed package. Portable ZIPs remain registration-free.
+
+## Published 0.11.0 packages
 
 | Package | What it provides | How to update |
 | --- | --- | --- |
@@ -34,10 +38,10 @@ The app checks GitHub at startup. The bottom-right button changes when a newer s
 
 The update signature is specific to QuarkFold. Windows may still report an unknown publisher. See [update verification](UPDATES.md) for details.
 
-Remove the main installation in **Settings → Apps → Installed apps**. See the [Windows 11 preview instructions](../../README.md#install-on-windows) for the separate MSIX installation and removal commands.
+Remove the main installation in **Settings → Apps → Installed apps**. For older standalone packages, see the [Windows 11 preview instructions](../../GUIDE.md#install-on-windows).
 
 ## For maintainers
 
 [Build instructions](../../README.md#development) · [Installer source](setup.nsi) · [Open with registration](associations.nsh) · [Explorer extension](explorer/command.cpp) · [Signing and update tests](UPDATES.md)
 
-The [installer integration test](test-install.ps1) upgrades a pinned predecessor, checks the installed payload and registry entries, switches classic menus off and on, then uninstalls. It runs on a disposable Windows CI profile.
+The [installer integration test](test-install.ps1) upgrades a pinned predecessor, checks the installed payload and registry entries, switches classic menus off and on, then uninstalls. On Windows 11 clients it also checks the registered package and bundled desktop through reinstall and removal. Windows Server runners exercise only the classic menu. Run in a disposable profile. Before wide distribution, migrate the preview identity to a [trusted signed MSIX](https://learn.microsoft.com/en-us/windows/msix/package/unsigned-package).

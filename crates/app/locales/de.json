@@ -216,6 +216,8 @@
   "Stopping work and cleaning up…": "Anhalten und aufräumen…",
   "ZIP is the smallest. Save the tested copy without recompressing.": "ZIP ist am kleinsten. Ohne erneute Komprimierung speichern.",
   "Save the smallest copy or choose ZIP for sharing. No recompression needed.": "Kleinstes Archiv oder ZIP ohne erneute Komprimierung speichern.",
+  "Select folders…": "Ordner wählen…",
+  "Use this folder": "Diesen Ordner verwenden",
   "Choose files and folders": "Dateien und Ordner auswählen",
   "Click to select. Double-click a folder to look inside.": "Ein Klick wählt aus. Ein Doppelklick öffnet den Ordner.",
   "selected": "ausgewählt",

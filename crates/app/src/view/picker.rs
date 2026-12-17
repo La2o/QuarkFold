@@ -53,9 +53,19 @@ impl Picker {
             .collect()
     }
 
-    fn show(&mut self, ui: &mut Ui, c: Palette) -> bool {
+    fn with_folders(&self, folders: Vec<PathBuf>) -> Option<Vec<PathBuf>> {
+        if folders.is_empty() {
+            return None;
+        }
+        let mut inputs = self.paths();
+        let mut seen: BTreeSet<_> = inputs.iter().cloned().collect();
+        inputs.extend(folders.into_iter().filter(|path| seen.insert(path.clone())));
+        Some(inputs)
+    }
+
+    fn show(&mut self, ui: &mut Ui, c: Palette) -> Option<Vec<PathBuf>> {
         let mut navigate = None;
-        let mut accept = false;
+        let mut accept = None;
         ui.set_width(582.);
         dialog_title(ui, Icon::Add, "Choose files and folders", c);
         ui.label(tr(
@@ -70,8 +80,26 @@ impl Picker {
             if up.clicked() {
                 navigate = self.dir.parent().map(Path::to_owned);
             }
-            if ui.button(tr(ui.ctx(), "Browse")).clicked() {
-                navigate = FileDialog::new().set_directory(&self.dir).pick_folder();
+            ui.menu_button(tr(ui.ctx(), "Browse"), |ui| {
+                if ui.button(tr(ui.ctx(), "Home")).clicked() {
+                    navigate = Some(home());
+                    ui.close();
+                }
+                for root in drives::roots() {
+                    if ui.button(root.display().to_string()).clicked() {
+                        navigate = Some(root);
+                        ui.close();
+                    }
+                }
+            });
+            let label = tr(ui.ctx(), "Select folders…");
+            if ui.button(label).clicked()
+                && let Some(folders) = FileDialog::new()
+                    .set_title(label)
+                    .set_directory(&self.dir)
+                    .pick_folders()
+            {
+                accept = self.with_folders(folders);
             }
             let dir = self.dir.display().to_string();
             ui.add(Label::new(&dir).truncate()).on_hover_text(dir);
@@ -96,8 +124,8 @@ impl Picker {
                     let (toggle, res) = ui
                         .horizontal(|ui| {
                             let toggle = ui.checkbox(&mut selected, "").changed();
-                            let (rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(18.), Sense::hover());
+                            let (rect, icon) =
+                                ui.allocate_exact_size(Vec2::splat(18.), Sense::click());
                             draw(
                                 ui.painter(),
                                 rect.center(),
@@ -113,7 +141,7 @@ impl Picker {
                                         .truncate(),
                                 )
                                 .on_hover_text(&name);
-                            (toggle, res)
+                            (toggle, res.union(icon))
                         })
                         .inner;
                     if res.double_clicked()
@@ -133,12 +161,24 @@ impl Picker {
                 !self.selected.is_empty(),
                 Button::new(RichText::new(tr(ui.ctx(), "Open")).color(Color32::WHITE)).fill(ACCENT),
             );
-            accept = open.clicked()
+            if open.clicked()
                 || (!self.selected.is_empty()
                     && !ui.ctx().wants_keyboard_input()
-                    && ui.input(|i| i.key_pressed(Key::Enter)));
+                    && ui.input(|i| i.key_pressed(Key::Enter)))
+            {
+                accept = Some(self.paths());
+            }
             if ui.button(tr(ui.ctx(), "Cancel")).clicked() {
                 ui.close();
+            }
+            if ui
+                .add_enabled(
+                    self.dir.parent().is_some() && self.selected.is_empty(),
+                    Button::new(tr(ui.ctx(), "Use this folder")),
+                )
+                .clicked()
+            {
+                accept = Some(vec![self.dir.clone()]);
             }
             ui.label(format!(
                 "{} {}",
@@ -148,7 +188,7 @@ impl Picker {
         });
         if let Some(dir) = navigate {
             *self = Self::new(dir);
-            return false;
+            return None;
         }
         accept
     }
@@ -158,8 +198,8 @@ impl App {
     pub(super) fn pick_inputs(&mut self, ctx: &Context, c: Palette) {
         let picker = self.picker.as_mut().unwrap();
         let res = dialog(ctx, "pick-inputs", c).show(ctx, |ui| picker.show(ui, c));
-        if res.inner {
-            self.pending = picker.paths();
+        if let Some(paths) = res.inner {
+            self.pending = paths;
             self.picker = None;
         } else if res.should_close() {
             self.picker = None;
@@ -261,6 +301,67 @@ mod tests {
         app.selected.insert(0);
         app.add();
         assert_eq!(app.pending, [sub]);
+        Ok(())
+    }
+
+    #[test]
+    fn folder_dialog_adds_whole_folders_and_keeps_checked_items() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let photos = root.join("Photos");
+        let extra = root.join("Travel");
+        fs::create_dir(&photos)?;
+        fs::create_dir(&extra)?;
+        fs::write(photos.join("example.txt"), b"sample")?;
+        let mut picker = Picker::new(root.to_owned());
+        picker.select(0, false, false);
+        assert_eq!(picker.with_folders(vec![]), None);
+        assert_eq!(
+            picker.with_folders(vec![extra.clone(), photos.clone()]),
+            Some(vec![photos, extra])
+        );
+        assert_eq!(picker.dir, root);
+        Ok(())
+    }
+
+    #[test]
+    fn icon_then_open_and_current_folder_both_choose_the_directory() -> anyhow::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().to_owned();
+        let sub = root.join("Photos");
+        fs::create_dir(&sub)?;
+        for dark in [false, true] {
+            let ctx = Context::default();
+            let mut app = App::with_args(&ctx, std::iter::once(root.clone()));
+            app.dark = dark;
+            theme::apply(&ctx, dark);
+            app.add();
+            let out = stable(&ctx, &mut app);
+            let pos = visible_label(&out, "Photos");
+            let icon = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == "Photos" => {
+                        Some(pos2(t.pos.x - 29., pos.y))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            click(&ctx, &mut app, icon, Modifiers::NONE);
+            assert_eq!(
+                app.picker.as_ref().unwrap().paths().as_slice(),
+                std::slice::from_ref(&sub)
+            );
+            let open = visible_label(&stable(&ctx, &mut app), "Open");
+            click(&ctx, &mut app, open, Modifiers::NONE);
+            assert_eq!(app.pending.as_slice(), std::slice::from_ref(&sub));
+            app.pending.clear();
+            app.picker = Some(Picker::new(sub.clone()));
+            let here = visible_label(&stable(&ctx, &mut app), "Use this folder");
+            click(&ctx, &mut app, here, Modifiers::NONE);
+            assert_eq!(app.pending.as_slice(), std::slice::from_ref(&sub));
+        }
         Ok(())
     }
 

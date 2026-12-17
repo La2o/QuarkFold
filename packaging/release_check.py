@@ -69,6 +69,13 @@ def windows_assets():
     installer = Path(f"artifacts/QuarkFold-{VERSION}-Windows-x64-Setup.exe")
     shutil.copyfile(installer, OUT / "QuarkFold-Windows-x64-Setup.exe")
     package = Path("artifacts/explorer/QuarkFold-Explorer-x64.msix")
+    # Hosted Windows builds run on Server, where the Windows 11 menu
+    # does not register. Verify the actual installer payload there too.
+    seven_zip = shutil.which("7z") or r"C:\Program Files\7-Zip\7z.exe"
+    embedded = subprocess.check_output([
+        seven_zip, "x", "-so", str(installer), "-r", f"Explorer-{sha(package).upper()}.msix"
+    ])
+    check(embedded == package.read_bytes(), "Missing or mismatched Explorer MSIX in Setup")
     with zipfile.ZipFile(package) as z:
         check(z.testzip() is None, "Damaged MSIX")
         check(f'Version="{VERSION}.0"'.encode() in z.read("AppxManifest.xml"), "MSIX version")

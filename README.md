@@ -76,7 +76,7 @@ In these two individual runs, **TAR + XZ** was smallest, **Snappy** created fast
 
 ### Install on Windows
 
-Setup adds optional Explorer commands. Use **Open with** to choose QuarkFold for an extension. See [Windows 11 preview and removal](GUIDE.md#install-on-windows) and [in-app updates](GUIDE.md#check-for-updates).
+The 0.11.0 installer includes classic Explorer commands. The next Windows 11 installer also requires the modern right-click menu. Use **Open with** to choose QuarkFold for an extension. See [Windows 11 preview and removal](GUIDE.md#install-on-windows) and [in-app updates](GUIDE.md#check-for-updates).
 
 ## Command line
 
