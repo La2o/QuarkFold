@@ -64,6 +64,16 @@ VIAddVersionKey "LegalCopyright" "QuarkFold contributors"
   DeleteRegKey HKCU "Software\Classes\SystemFileAssociations\.lz4\shell\QuarkFold.extract"
 !macroend
 
+!macro RetireClassicLibraries
+  Delete "$INSTDIR\QuarkFoldExplorer-0.5.0.dll"
+  Delete "$INSTDIR\QuarkFoldExplorer-0.6.0.dll"
+  Delete "$INSTDIR\QuarkFoldExplorer-0.7.0.dll"
+  Delete "$INSTDIR\QuarkFoldExplorer-0.8.0.dll"
+  Delete "$INSTDIR\QuarkFoldExplorer-0.9.0.dll"
+  Delete "$INSTDIR\QuarkFoldExplorer-0.10.0.dll"
+  Delete "$INSTDIR\QuarkFoldExplorer-0.11.0.dll"
+!macroend
+
 !macro RemoveMenu
   !insertmacro RemoveLegacyMenus
   DeleteRegKey HKCU "${MENU_KEY}"
@@ -80,9 +90,7 @@ Section "QuarkFold desktop and command line" Program
   SetOverwrite on
   ; Only retire known DLLs from prior releases. Explorer may
   ; retain its handle until logout, so retry on uninstall as well.
-  Delete "$INSTDIR\QuarkFoldExplorer-0.5.0.dll"
-  Delete "$INSTDIR\QuarkFoldExplorer-0.6.0.dll"
-  Delete "$INSTDIR\QuarkFoldExplorer-0.7.0.dll"
+  !insertmacro RetireClassicLibraries
   File "..\..\target\release\${APP}"
   File "..\..\target\release\quarkfold.exe"
   File "..\..\LICENSE.md"
@@ -135,9 +143,9 @@ SectionEnd
 
 ; Probe the existing binaries without truncating them. Another window
 ; or a command-line job must not leave a partially updated installation.
-!macro CheckWritable filename
+!macro CheckWritable filename failure
   System::Call 'kernel32::CreateFileW(w "$INSTDIR\${filename}", i 0x40000000, i 1, p 0, i 3, i 0x80, p 0) p.r2'
-  StrCmp $2 -1 update_failed
+  StrCmp $2 -1 ${failure}
   System::Call 'kernel32::CloseHandle(p r2)'
 !macroend
 
@@ -165,8 +173,8 @@ Function .onInit
   System::Call 'kernel32::CloseHandle(p r2)'
   StrCmp $3 0 check_files update_failed
   check_files:
-  !insertmacro CheckWritable "${APP}"
-  !insertmacro CheckWritable "quarkfold.exe"
+  !insertmacro CheckWritable "${APP}" update_failed
+  !insertmacro CheckWritable "quarkfold.exe" update_failed
   StrCpy $Updating 1
   Goto regular
 
@@ -193,8 +201,15 @@ FunctionEnd
 Section "Uninstall"
   SetRegView 64
   SetShellVarContext current
-  Call un.RemoveModernMenu
   retry:
+  ; Do not unregister the menu while the desktop or CLI is still in use.
+  ${If} ${FileExists} "$INSTDIR\${APP}"
+    !insertmacro CheckWritable "${APP}" locked
+  ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\quarkfold.exe"
+    !insertmacro CheckWritable "quarkfold.exe" locked
+  ${EndIf}
+  Call un.RemoveModernMenu
   ClearErrors
   Delete "$INSTDIR\${APP}"
   IfErrors locked
@@ -212,9 +227,7 @@ Section "Uninstall"
   Abort
   removed:
   !insertmacro UnregisterArchiveViewer
-  Delete "$INSTDIR\QuarkFoldExplorer-0.5.0.dll"
-  Delete "$INSTDIR\QuarkFoldExplorer-0.6.0.dll"
-  Delete "$INSTDIR\QuarkFoldExplorer-0.7.0.dll"
+  !insertmacro RetireClassicLibraries
   !insertmacro RemoveMenu
   Delete "$SMPROGRAMS\QuarkFold.lnk"
   Delete "$INSTDIR\Uninstall.exe"
