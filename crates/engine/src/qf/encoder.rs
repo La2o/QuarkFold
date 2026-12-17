@@ -6,8 +6,21 @@ use std::{
     sync::mpsc::{self, Receiver},
 };
 
-/// A slot travels with a block until it is written. Recycle its buffers and
-/// compression context only after ordered emission, even when jobs finish early.
+type Compressor = zstd::bulk::Compressor<'static>;
+
+fn compressor(level: i32, serial: bool) -> io::Result<Compressor> {
+    let mut encoder = Compressor::new(level)?;
+    // The QFold block header already specifies the exact output length.
+    encoder.set_parameter(zstd::zstd_safe::CParameter::ContentSizeFlag(false))?;
+    if level == 4 && serial {
+        // Use a longer minimum match on the compact double-fast path.
+        encoder.set_parameter(zstd::zstd_safe::CParameter::MinMatch(6))?;
+    }
+    Ok(encoder)
+}
+
+/// A slot travels with a block until it is written. Its buffers remain in
+/// order even when the worker has already started compressing another block.
 struct Slot {
     restore_overhead: u8,
     hybrid: Option<super::hybrid::Task>,
@@ -16,22 +29,19 @@ struct Slot {
     constant: Option<(usize, u8)>,
     raw: Vec<u8>,
     packed: Vec<u8>,
-    encoder: zstd::bulk::Compressor<'static>,
+    encoder: Option<Compressor>,
     kind: u8,
     crc: crc32fast::Hasher,
 }
 
 impl Slot {
     fn new(plan: &Plan, position: usize, raw: Vec<u8>) -> io::Result<Self> {
-        let size = plan.size;
         let level = plan.level_for(position);
-        let mut encoder = zstd::bulk::Compressor::new(level)?;
-        // The QFold block header already specifies the exact output length.
-        encoder.set_parameter(zstd::zstd_safe::CParameter::ContentSizeFlag(false))?;
-        if level == 4 && plan.workers == 1 {
-            // Use a longer minimum match on the compact double-fast path.
-            encoder.set_parameter(zstd::zstd_safe::CParameter::MinMatch(6))?;
-        }
+        // Keep per-slot settings on short mixed-level plans. A dedicated
+        // single-level pool can instead reuse a workspace on each worker.
+        let encoder = (plan.workers == 1 || plan.first_level != plan.later_level)
+            .then(|| compressor(level, plan.workers == 1))
+            .transpose()?;
         Ok(Self {
             hybrid: None,
             restore_overhead: 0,
@@ -39,10 +49,27 @@ impl Slot {
             level,
             constant: None,
             raw,
-            packed: Vec::with_capacity(zstd::zstd_safe::compress_bound(size)),
+            packed: Vec::new(),
             encoder,
             kind: RAW,
             crc: crc32fast::Hasher::new(),
+        })
+    }
+
+    fn on_worker(mut self, cache: Option<std::sync::Arc<super::Cache>>) -> io::Result<Self> {
+        if self.encoder.is_some() {
+            return self.with_checkpoint(cache);
+        }
+        // This archive owns its Rayon threads. Release their workspaces when
+        // the pool exits, and never park them on queued or completed slots.
+        thread_local! {
+            static WORKSPACE: std::cell::Cell<Option<Compressor>> = const { std::cell::Cell::new(None) };
+        }
+        WORKSPACE.with(|workspace| {
+            self.encoder = workspace.take();
+            let mut done = self.with_checkpoint(cache)?;
+            workspace.set(done.encoder.take());
+            Ok(done)
         })
     }
 
@@ -85,17 +112,22 @@ impl Slot {
         }
         self.crc.reset();
         self.crc.update(raw);
-        self.packed.clear();
-        if self.packed.capacity() < zstd::zstd_safe::compress_bound(raw.len()) {
-            self.packed
-                .reserve(zstd::zstd_safe::compress_bound(raw.len()));
+        if self.level == 12 && self.hybrid.take().is_some() {
+            // Dense replaces the output vector with its winning candidate.
+            // Release the prior payload before allocating any model memory.
+            self.packed = Vec::new();
+            self.kind = super::dense::encode(raw, &mut self.packed, self.restore_overhead)?;
+            return Ok(self);
         }
+        self.packed.clear();
+        self.packed
+            .reserve_exact(zstd::zstd_safe::compress_bound(raw.len()));
+        let encoder = match &mut self.encoder {
+            Some(encoder) => encoder,
+            None => self.encoder.insert(compressor(self.level, false)?),
+        };
         if let Some(task) = self.hybrid.take() {
-            if self.level == 12 {
-                self.kind = super::dense::encode(raw, &mut self.packed, self.restore_overhead)?;
-                return Ok(self);
-            }
-            if let Some(kind) = task.encode(raw, &mut self.encoder, &mut self.packed)? {
+            if let Some(kind) = task.encode(raw, encoder, &mut self.packed)? {
                 self.kind = kind;
                 return Ok(self);
             }
@@ -107,7 +139,7 @@ impl Slot {
             }
         }
         let raw = &self.raw;
-        self.encoder.compress_to_buffer(raw, &mut self.packed)?;
+        encoder.compress_to_buffer(raw, &mut self.packed)?;
         self.kind = if self.packed.len() < raw.len() {
             ZSTD
         } else {
@@ -129,7 +161,7 @@ impl Slot {
             }
             if delta::promising(raw) {
                 let transformed = delta::forward(raw);
-                let candidate = self.encoder.compress(&transformed)?;
+                let candidate = encoder.compress(&transformed)?;
                 if candidate.len() < best {
                     self.kind = DELTA16;
                     self.packed.clear();
@@ -137,7 +169,7 @@ impl Slot {
                 }
             } else if let Some(stride) = shuffle::detect(raw) {
                 let transformed = shuffle::forward(raw, stride);
-                let candidate = self.encoder.compress(&transformed)?;
+                let candidate = encoder.compress(&transformed)?;
                 if candidate.len() + 1 < best {
                     self.kind = SHUFFLE;
                     self.packed.clear();
@@ -402,7 +434,7 @@ impl Encoder<'_> {
             let (tx, rx) = mpsc::channel();
             let cache = self.checkpoint.clone();
             pool.spawn_fifo(move || {
-                let _ = tx.send(slot.with_checkpoint(cache));
+                let _ = tx.send(slot.on_worker(cache));
             });
             self.pending.push_back(rx);
         } else {
@@ -518,6 +550,43 @@ impl Write for Encoder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pooled_workspaces_preserve_v6_frames_across_parameter_changes() -> anyhow::Result<()> {
+        // Both plans use the same level and frame size. Alternate content
+        // that changes sticky Zstd parameters, then finish with a short tail.
+        let text: Vec<_> = b"content from a file "
+            .iter()
+            .copied()
+            .cycle()
+            .take(BLOCK)
+            .collect();
+        let mut binary = text.clone();
+        for word in binary.as_chunks_mut::<4>().0 {
+            word[0] = 0;
+        }
+        let write = |threads| -> anyhow::Result<Vec<u8>> {
+            let mut output = Vec::new();
+            encode(
+                &mut output,
+                3,
+                threads,
+                (10 * BLOCK + 77) as u64,
+                6,
+                |writer| {
+                    for _ in 0..5 {
+                        writer.write_all(&text)?;
+                        writer.write_all(&binary)?;
+                    }
+                    writer.write_all(&text[..77])?;
+                    Ok(())
+                },
+            )?;
+            Ok(output)
+        };
+        assert!(write(1)? == write(2)?);
+        Ok(())
+    }
 
     #[test]
     fn fill_reuse_checks_the_tail_value_and_length() -> io::Result<()> {

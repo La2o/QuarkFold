@@ -301,6 +301,10 @@ fn build(
     } else {
         collect(inputs, Some(&output), job)?
     };
+    // The duplicate-path set is needed only while collecting. Do not keep
+    // another copy of every normalized path through matching and encoding.
+    let mut summary = index.summary(0);
+    drop(index);
     if let Some(cache) = &job.checkpoint {
         ensure!(
             !sources.iter().any(|s| cache.path.starts_with(&s.path))
@@ -311,7 +315,7 @@ fn build(
         cache.prepare()?;
     }
     job.phase("Archiving", sources.len());
-    job.total.store(index.bytes, Relaxed);
+    job.total.store(summary.bytes, Relaxed);
     job.done.store(0, Relaxed);
     let parent = output.parent().unwrap();
     let mut stage = if format == Qf
@@ -397,7 +401,7 @@ fn build(
     }
     job.phase("Saving archive", sources.len());
     job.check()?;
-    let summary = index.summary(stage.file_mut().metadata()?.len());
+    summary.packed = stage.file_mut().metadata()?.len();
     if edits.is_some() {
         let checked = crate::test(stage.edit_path()?, job)?;
         ensure!(

@@ -489,11 +489,13 @@ impl Index {
                 "Unsafe or nonportable path: {name:?}"
             );
         }
-        ensure!(
-            self.names
-                .insert(name.nfc().collect::<String>().to_lowercase()),
-            "Duplicate path: {name}"
-        );
+        // ASCII is already NFC. Avoid an intermediate string for common paths.
+        let key = if name.is_ascii() {
+            name.to_ascii_lowercase()
+        } else {
+            name.nfc().collect::<String>().to_lowercase()
+        };
+        ensure!(self.names.insert(key), "Duplicate path: {name}");
         self.bytes = self
             .bytes
             .checked_add(entry.size)
