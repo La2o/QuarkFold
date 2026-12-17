@@ -7,8 +7,32 @@ use io::{Seek, SeekFrom};
 use std::{cell::RefCell, rc::Rc};
 
 #[cfg(windows)]
+const WIDE_TREE: usize = 1024;
+
+#[cfg(windows)]
+fn batch_writers(threads: usize, files: usize, background_dirs: usize) -> usize {
+    // On wide trees keep even short file batches moving alongside folder
+    // creation. Otherwise avoid a handoff until every writer has two files.
+    let limit = threads.min(4);
+    if background_dirs >= WIDE_TREE {
+        limit.min(files / 2).max(1)
+    } else if files >= limit * 2 {
+        limit
+    } else {
+        1
+    }
+}
+
+#[cfg(windows)]
 fn batch_candidate(r: &Record) -> bool {
     matches!(r.kind, Kind::File | Kind::Directory) && r.entry.size <= 2 << 20
+}
+
+// Only earlier ordinary files can supply recipe bytes, even when the
+// archive already contains metadata for every later entry.
+fn recipe_source(earlier: &[Record], id: u64) -> Option<&Record> {
+    let source = earlier.get(usize::try_from(id).ok()?)?;
+    (matches!(source.kind, Kind::File) && source.entry.size >= 64 << 10).then_some(source)
 }
 
 impl Scan<'_> {
@@ -31,7 +55,7 @@ impl Scan<'_> {
         records: &[Record],
         at: usize,
         data: &mut qf::Decoder<impl Read>,
-        directories_staged: bool,
+        background_dirs: usize,
     ) -> Result<usize> {
         use rayon::prelude::*;
 
@@ -66,7 +90,7 @@ impl Scan<'_> {
                 n += 1;
                 continue;
             }
-            if directories_staged {
+            if background_dirs != 0 {
                 continue;
             }
             job.check()?;
@@ -87,10 +111,7 @@ impl Scan<'_> {
             job.finished_item(at + i);
             result.with_context(|| format!("Restoring {name}"))
         };
-        // Keep at least two files per writer, including on short batches.
-        // Split by writer index. A minimum chunk length rounded up can
-        // prevent Rayon from splitting both halves of an uneven batch.
-        let writers = pool.current_num_threads().min(4).min(n / 2);
+        let writers = batch_writers(pool.current_num_threads(), n, background_dirs);
         if writers < 2 {
             files.iter().try_for_each(write)?;
         } else {
@@ -142,9 +163,12 @@ impl Scan<'_> {
         }
         self.job.total.store(total, Relaxed);
         self.read_totals(dir.records.len(), || Some(total));
-        // A lone frame has no next payload to read ahead. Let its bulk
-        // read go directly to the frame buffer after the short header.
-        let capacity = if dir.frames.len() <= 1 {
+        // The underlying reader already buffers small reads. For large
+        // payloads, a 256 KiB refill for each short frame header would copy
+        // most of that refill into a second buffer. Keep read-ahead for
+        // small packed frames where one refill covers multiple entries.
+        let bulk = dir.hybrid && dir.end >= (dir.frames.len() as u64) * (512 << 10);
+        let capacity = if dir.frames.len() <= 1 || bulk {
             8 << 10
         } else {
             256 << 10
@@ -156,9 +180,10 @@ impl Scan<'_> {
                 return false;
             }
             let count = dir.records.iter().filter(|r| r.entry.dir).count();
-            // Taking a decoder worker away only makes sense for sustained
-            // directory work. Keep smaller, file-heavy workloads inline.
-            count >= 1024 && count >= dir.records.len().div_ceil(4)
+            // A large output also gives the worker time to prepare folders
+            // alongside long file writes, even with fewer directories.
+            let sustained = count >= WIDE_TREE || (count >= 128 && total >= 1 << 30);
+            sustained && count >= dir.records.len().div_ceil(4)
         });
         #[cfg(windows)]
         let workers = workers - usize::from(parallel_dirs.is_some());
@@ -177,32 +202,40 @@ impl Scan<'_> {
             // Both paths use create_dir_all and never replace an entry.
             let job = self.job;
             let stop = std::sync::atomic::AtomicBool::new(false);
-            self.directories = std::thread::scope(|scope| -> Result<_> {
-                let dirs = std::thread::Builder::new().spawn_scoped(scope, || -> Result<_> {
-                    let mut dirs = Vec::new();
+            std::thread::scope(|scope| -> Result<()> {
+                let dirs = std::thread::Builder::new().spawn_scoped(scope, || -> Result<()> {
                     for r in records.iter().filter(|r| r.entry.dir) {
                         if stop.load(Relaxed) {
                             break;
                         }
                         job.check()?;
-                        let path = base.join(&r.entry.name);
-                        fs::create_dir_all(&path)
+                        fs::create_dir_all(base.join(&r.entry.name))
                             .inspect_err(|_| stop.store(true, Relaxed))
                             .with_context(|| format!("Restoring {}", r.entry.name))?;
-                        let time = FileTime::from_unix_time(r.mtime, 0);
-                        dirs.push((path, Some(time), None));
                     }
-                    Ok(dirs)
+                    Ok(())
                 })?;
                 let result = self.restore_records(records, dir.hybrid, data, Some(&stop));
                 if result.is_err() {
                     stop.store(true, Relaxed);
                 }
-                let metadata = dirs
-                    .join()
+                dirs.join()
                     .map_err(|_| io::Error::other("Directory worker stopped"))??;
-                result?;
-                Ok(metadata)
+                result
+            })?;
+            // The verified index is still live. Use its relative paths and
+            // timestamps directly instead of retaining every joined path
+            // alongside the decoder buffers. Both workers have finished.
+            indexed_directory_times(job, records, |r| {
+                if r.entry.dir {
+                    job.check()?;
+                    let time = FileTime::from_unix_time(r.mtime, 0);
+                    fs::set_times(
+                        base.join(&r.entry.name),
+                        fs::FileTimes::new().set_modified(time.into()),
+                    )?;
+                }
+                Ok(())
             })?;
         } else {
             self.restore_records(records, dir.hybrid, data, None)?;
@@ -223,17 +256,19 @@ impl Scan<'_> {
         mut data: qf::Decoder<impl Read>,
         #[cfg(windows)] directory_worker: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<()> {
-        let mut originals = recipe::Originals::new();
         let stage = self.stage;
         #[cfg(windows)]
         let mut staged_until = 0;
         #[cfg(windows)]
-        let batch_stage = stage.filter(|_| {
-            // On trees dominated by directories, single-file batches have
-            // little work to distribute. Keep the ordinary streaming path.
-            hybrid
-                && data.worker_pool().is_some()
-                && records.iter().filter(|r| r.entry.dir).count() <= records.len() / 2
+        let batch_stage = stage.and_then(|base| {
+            if !hybrid || data.worker_pool().is_none() {
+                return None;
+            }
+            // On trees dominated by directories, there is little work
+            // to distribute. Keep the ordinary streaming path.
+            let dirs = records.iter().filter(|r| r.entry.dir).count();
+            let background = if directory_worker.is_some() { dirs } else { 0 };
+            (dirs <= records.len() / 2).then_some((base, background))
         });
         for (i, r) in records.iter().enumerate() {
             let entry = &r.entry;
@@ -244,30 +279,13 @@ impl Scan<'_> {
                     continue;
                 }
             }
-            // Register each potential recipe source, including files that
-            // were staged together by an earlier iteration.
-            if matches!(r.kind, Kind::File) && entry.size >= 64 << 10 {
-                originals.insert(
-                    i as u64,
-                    recipe::Original {
-                        size: entry.size,
-                        clean: stage.map(|_| entry.name.clone().into_boxed_str()),
-                    },
-                );
-            }
             #[cfg(windows)]
             {
                 if i >= staged_until
-                    && let Some(base) = batch_stage
+                    && let Some((base, background)) = batch_stage
                     && batch_candidate(r)
                 {
-                    staged_until = i + self.write_batch(
-                        base,
-                        records,
-                        i,
-                        &mut data,
-                        directory_worker.is_some(),
-                    )?;
+                    staged_until = i + self.write_batch(base, records, i, &mut data, background)?;
                 }
                 if i < staged_until {
                     continue;
@@ -297,7 +315,10 @@ impl Scan<'_> {
                             recipe::read_u64(&mut payload)? == entry.size,
                             "Invalid QFold recipe length"
                         );
-                        recipe::restore(payload, &originals, stage, to)?;
+                        recipe::restore_with(payload, stage, to, |id| {
+                            let entry = &recipe_source(&records[..i], id)?.entry;
+                            Some((entry.size, Some(entry.name.as_str())))
+                        })?;
                     }
                 }
                 Ok(())
@@ -384,14 +405,12 @@ impl Scan<'_> {
                             "Invalid QFold recipe length"
                         );
                         recipe::process(payload, to, |id, offset, len, to| {
-                            ensure!(id < i as u64, "Invalid QFold origin");
-                            let source = &dir.records[id as usize];
+                            let source = recipe_source(&dir.records[..i], id)
+                                .context("Invalid QFold origin")?;
                             ensure!(
-                                matches!(source.kind, Kind::File)
-                                    && source.entry.size >= 64 << 10
-                                    && offset
-                                        .checked_add(len)
-                                        .is_some_and(|n| n <= source.entry.size),
+                                offset
+                                    .checked_add(len)
+                                    .is_some_and(|n| n <= source.entry.size),
                                 "Invalid QFold copy range"
                             );
                             deps.copy(source.offset + offset, len, to)
@@ -524,6 +543,48 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn batch_handoff_depends_on_tree_width_and_available_workers() {
+        for dirs in [0, WIDE_TREE - 1] {
+            assert_eq!(batch_writers(8, 7, dirs), 1);
+            assert_eq!(batch_writers(8, 8, dirs), 4);
+        }
+        assert_eq!(batch_writers(8, 3, WIDE_TREE), 1);
+        assert_eq!(batch_writers(8, 4, WIDE_TREE), 2);
+        assert_eq!(batch_writers(8, 7, WIDE_TREE), 3);
+        assert_eq!(batch_writers(2, 12, WIDE_TREE), 2);
+        assert_eq!(batch_writers(1, 8, WIDE_TREE), 1);
+    }
+
+    #[test]
+    fn recipe_lookup_requires_an_earlier_eligible_file() {
+        let record = |kind, size| Record {
+            entry: Entry {
+                name: "sample".into(),
+                size,
+                dir: matches!(kind, Kind::Directory),
+            },
+            mtime: 0,
+            offset: 0,
+            kind,
+        };
+        let n = 64 << 10;
+        let records = [
+            record(Kind::File, n),
+            record(Kind::File, n - 1),
+            record(Kind::Directory, 0),
+            record(Kind::Copy(0), n),
+            record(Kind::Recipe(29), n),
+            record(Kind::File, n),
+        ];
+        let earlier = &records[..5];
+        assert_eq!(recipe_source(earlier, 0).unwrap().entry.size, n);
+        for id in [1, 2, 3, 4, 5, u64::MAX] {
+            assert!(recipe_source(earlier, id).is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn v6_batches_stage_marked_files_before_references_and_roll_back_on_error() -> Result<()> {
         check_windows_batch(0)
     }
@@ -623,7 +684,15 @@ mod tests {
         fs::write(&archive, &bytes)?;
         let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
         fs::write(temp.path().join("data.qfold:Zone.Identifier"), mark)?;
-        let result = extract(&archive, &dest, &job)?;
+        let result = staged(&dest, &job, |scan| {
+            let summary = scan.run(&archive)?;
+            if width >= 1024 {
+                // The worker used the checked index for directory times.
+                // No duplicate absolute paths remain for the final pass.
+                assert!(scan.directories.is_empty());
+            }
+            Ok(summary)
+        })?;
         assert_eq!(result.bytes, size * 3 + 9);
         assert!(job.progress().unwrap().active.is_empty());
         assert_eq!(job.done.load(Relaxed), result.bytes);

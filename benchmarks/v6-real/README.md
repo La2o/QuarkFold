@@ -1,6 +1,8 @@
 # V6 on a mixed 10 GiB backup
 
-**[Latest Windows backup and source-code results](pipeline/README.md)** · Full extraction after creation took 2.05% less time, saved-archive extraction took 1.66% less time and compressed bytes were unchanged.
+**[Latest Windows extraction memory and table-data tests](memory/README.md)** · The new reader reduced peak memory on the mixed backup by about 1.8 MiB. Full restores were faster, but tables were slower.
+
+**[Previous Windows backup and source-code results](pipeline/README.md)** · Full extraction after creation took 2.05% less time, saved-archive extraction took 1.66% less time and compressed bytes were unchanged.
 
 **[Previous comparison of document, Silesia and full restores](restore/README.md)** · Includes all six build orders and CLI timings.
 

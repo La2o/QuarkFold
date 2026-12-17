@@ -131,6 +131,26 @@ pub fn extract_selected(
     staged(output, job, |scan| scan.selected(path, names))
 }
 
+// Call only once all indexed children are closed. Windows directory times
+// can be set independently. Fall back to one thread if a pool is unavailable.
+#[cfg(windows)]
+fn indexed_directory_times<T: Sync>(
+    job: &Job,
+    items: &[T],
+    apply: impl Fn(&T) -> io::Result<()> + Send + Sync,
+) -> io::Result<()> {
+    use rayon::prelude::*;
+    if job.options.threads > 1
+        && let Ok(pool) = rayon::ThreadPoolBuilder::new()
+            .num_threads(job.options.threads.min(4))
+            .build()
+    {
+        pool.install(|| items.par_iter().try_for_each(apply))
+    } else {
+        items.iter().try_for_each(apply)
+    }
+}
+
 fn staged(
     output: &Path,
     job: &Job,
@@ -151,28 +171,14 @@ fn staged(
     let summary = run(&mut scan)?;
     // Children and symbolic links change parent timestamps. Apply directory
     // metadata last, keeping the owner able to clean up on cancellation.
-    // On Windows the indexed reader has finished creating all children.
-    // Setting a directory time changes no child names or parent access modes.
-    // Apply these independent operations in a bounded pool on large trees.
     #[cfg(windows)]
-    if scan.indexed
-        && scan.directories.len() >= 256
-        && job.options.threads > 1
-        && let Ok(pool) = rayon::ThreadPoolBuilder::new()
-            .num_threads(job.options.threads.min(4))
-            .build()
-    {
-        use rayon::prelude::*;
-        pool.install(|| {
-            scan.directories
-                .par_iter()
-                .try_for_each(|(dir, mtime, _)| -> Result<()> {
-                    job.check()?;
-                    if let Some(time) = mtime {
-                        fs::set_times(dir, fs::FileTimes::new().set_modified((*time).into()))?;
-                    }
-                    Ok(())
-                })
+    if scan.indexed && scan.directories.len() >= 128 {
+        indexed_directory_times(job, &scan.directories, |(dir, mtime, _)| {
+            job.check()?;
+            if let Some(time) = mtime {
+                fs::set_times(dir, fs::FileTimes::new().set_modified((*time).into()))?;
+            }
+            Ok(())
         })?;
         scan.directories.clear();
     }

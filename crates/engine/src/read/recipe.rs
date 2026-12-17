@@ -11,22 +11,26 @@ pub(super) struct Original {
 
 impl Original {
     pub(super) fn open(&self, base: &Path) -> Result<File> {
-        let path = base.join(self.clean.as_deref().context("Missing QFold source")?);
-        let meta = path.symlink_metadata()?;
-        ensure!(
-            meta.is_file() && meta.len() == self.size,
-            "Invalid staged QFold source"
-        );
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            ensure!(
-                meta.file_attributes() & 0x400 == 0,
-                "Invalid staged reparse point"
-            );
-        }
-        Ok(File::open(path)?)
+        open_source(base, self.clean.as_deref(), self.size)
     }
+}
+
+fn open_source(base: &Path, clean: Option<&str>, size: u64) -> Result<File> {
+    let path = base.join(clean.context("Missing QFold source")?);
+    let meta = path.symlink_metadata()?;
+    ensure!(
+        meta.is_file() && meta.len() == size,
+        "Invalid staged QFold source"
+    );
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(
+            meta.file_attributes() & 0x400 == 0,
+            "Invalid staged reparse point"
+        );
+    }
+    Ok(File::open(path)?)
 }
 
 pub(super) fn read_u64(input: &mut impl Read) -> io::Result<u64> {
@@ -76,20 +80,32 @@ pub(super) fn restore(
     stage: Option<&Path>,
     to: &mut Target,
 ) -> Result<()> {
+    restore_with(input, stage, to, |index| {
+        let source = originals.get(&index)?;
+        Some((source.size, source.clean.as_deref()))
+    })
+}
+
+// Streaming formats keep a source map. Indexed readers can instead borrow
+// the original names and sizes from the validated prefix of the directory.
+pub(super) fn restore_with<'a>(
+    input: io::Take<impl Read>,
+    stage: Option<&Path>,
+    to: &mut Target,
+    lookup: impl Fn(u64) -> Option<(u64, Option<&'a str>)>,
+) -> Result<()> {
     // Adjacent copy operations often use the same file. Keep at most one open.
     let mut cached: Option<(u64, File, u64)> = None;
     let mut scratch = Vec::new();
     process(input, to, |index, offset, len, to| {
-        let source = originals.get(&index).context("Invalid QFold copy target")?;
+        let (size, clean) = lookup(index).context("Invalid QFold copy target")?;
         ensure!(
-            offset
-                .checked_add(len)
-                .is_some_and(|end| end <= source.size),
+            offset.checked_add(len).is_some_and(|end| end <= size),
             "Invalid QFold copy range"
         );
         if let Some(base) = stage {
             if cached.as_ref().is_none_or(|(id, _, _)| *id != index) {
-                cached = Some((index, source.open(base)?, 0));
+                cached = Some((index, open_source(base, clean, size)?, 0));
             }
             let (_, file, cursor) = cached.as_mut().context("Missing staged QFold source")?;
             if offset != *cursor {
