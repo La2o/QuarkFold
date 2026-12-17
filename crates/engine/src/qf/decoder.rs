@@ -46,9 +46,11 @@ impl Block {
             return Err(invalid());
         }
         self.kind = kind;
-        self.len = u32::from_le_bytes(take(input)?) as usize;
-        let packed = u32::from_le_bytes(take(input)?) as usize;
-        self.crc = u32::from_le_bytes(take(input)?);
+        let header = take::<12>(input)?;
+        let (fields, _) = header.as_chunks::<4>();
+        self.len = u32::from_le_bytes(fields[0]) as usize;
+        let packed = u32::from_le_bytes(fields[1]) as usize;
+        self.crc = u32::from_le_bytes(fields[2]);
         let limit = if legacy { 256 << 10 } else { BLOCK };
         let limit = if v6 { LARGE } else { limit };
         if !(1..=limit).contains(&self.len) || !(1..=self.len).contains(&packed) {
@@ -144,7 +146,16 @@ impl Block {
                     // the low byte plane instead of holding a third buffer.
                     delta::inverse_with_scratch(&mut self.bytes, &mut self.payload);
                 } else if self.kind == SHUFFLE {
-                    self.bytes = shuffle::inverse(&self.bytes, stride);
+                    // Use a full-size recycled payload as the destination.
+                    // Otherwise free it before allocating the restored records.
+                    if self.payload.capacity() >= self.len {
+                        self.payload.resize(self.len, 0);
+                        shuffle::inverse_into(&self.bytes, stride, &mut self.payload);
+                        std::mem::swap(&mut self.bytes, &mut self.payload);
+                    } else {
+                        self.payload = Vec::new();
+                        self.bytes = shuffle::inverse(&self.bytes, stride);
+                    }
                 } else if self.kind == super::hybrid::BRANCH {
                     super::branch::transform(&mut self.bytes, true);
                 }
@@ -484,17 +495,53 @@ impl<R: Read> Decoder<R> {
         })
     }
 
+    fn ensure_current(&mut self) -> io::Result<()> {
+        if self
+            .current
+            .as_ref()
+            .is_none_or(|b| self.pos == b.bytes.len())
+        {
+            self.next()?;
+        }
+        Ok(())
+    }
+
+    // Borrow only the remaining bytes of a checksum-verified frame. The
+    // indexed reader can write several small files without a second buffer
+    // or a second worker pool. The borrow expires before we recycle the block.
+    #[cfg(windows)]
+    pub(crate) fn worker_pool(&self) -> Option<&rayon::ThreadPool> {
+        self.pool.as_ref()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn ready_bytes(&mut self) -> io::Result<(&[u8], Option<&rayon::ThreadPool>)> {
+        self.ensure_current()?;
+        let bytes = self
+            .current
+            .as_ref()
+            .map_or(&[][..], |b| &b.bytes[self.pos..]);
+        Ok((bytes, self.worker_pool()))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn consume_ready(&mut self, n: usize) -> io::Result<()> {
+        let available = self
+            .current
+            .as_ref()
+            .map_or(0, |b| b.bytes.len() - self.pos);
+        if n > available {
+            return Err(invalid());
+        }
+        self.pos += n;
+        Ok(())
+    }
+
     /// Write validated slices without bouncing through io::copy's small buffer.
     /// A frame can contain several entries or end in the middle of a file.
     pub(crate) fn copy_entry(&mut self, mut n: u64, output: &mut impl io::Write) -> io::Result<()> {
         while n > 0 {
-            if self
-                .current
-                .as_ref()
-                .is_none_or(|b| self.pos == b.bytes.len())
-            {
-                self.next()?;
-            }
+            self.ensure_current()?;
             let block = self.current.as_ref().ok_or_else(invalid)?;
             let len = n.min((block.bytes.len() - self.pos) as u64) as usize;
             output.write_all(&block.bytes[self.pos..self.pos + len])?;
@@ -830,6 +877,43 @@ mod parser_fuzz {
             }
         });
     }
+}
+
+#[cfg(test)]
+#[test]
+fn shuffled_frames_use_spent_storage_and_check_the_restored_bytes() -> io::Result<()> {
+    for stride in [2, 3, 4, 8, 17] {
+        let data: Vec<u8> = (0..131071).map(|i| (i * 137 + i / 13) as u8).collect();
+        let lanes = shuffle::forward(&data, stride);
+        let payload = zstd::bulk::compress(&lanes, 1)?;
+        let mut block = Block::new()?;
+        block.kind = SHUFFLE;
+        block.len = data.len();
+        block.crc = crc32fast::hash(&data);
+        for recycle in [false, true] {
+            block.payload = Vec::with_capacity(if recycle {
+                data.len()
+            } else {
+                payload.len() + 1
+            });
+            block.payload.push(stride as u8);
+            block.payload.extend_from_slice(&payload);
+            let storage = block.payload.as_ptr();
+            block = block.decode()?;
+            assert_eq!(block.bytes, data);
+            if recycle {
+                assert_eq!(block.bytes.as_ptr(), storage);
+            } else {
+                assert_eq!(block.payload.capacity(), 0);
+            }
+        }
+        block.payload.clear();
+        block.payload.push(stride as u8);
+        block.payload.extend_from_slice(&payload);
+        block.crc ^= 1;
+        assert!(block.decode().is_err());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1443,13 +1527,7 @@ impl<R: Read> Read for Decoder<R> {
         if out.is_empty() {
             return Ok(0);
         }
-        if self
-            .current
-            .as_ref()
-            .is_none_or(|b| self.pos == b.bytes.len())
-        {
-            self.next()?;
-        }
+        self.ensure_current()?;
         let Some(block) = &self.current else {
             return Ok(0);
         };

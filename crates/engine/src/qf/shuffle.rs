@@ -35,6 +35,36 @@ pub(super) fn forward(raw: &[u8], stride: usize) -> Vec<u8> {
 
 pub(super) fn inverse(raw: &[u8], stride: usize) -> Vec<u8> {
     let mut out = vec![0; raw.len()];
+    inverse_into(raw, stride, &mut out);
+    out
+}
+
+// Fixed-width destination records give the compiler contiguous stores and
+// independent input lanes. Handle an incomplete last record outside the loop.
+fn interleave<const N: usize>(raw: &[u8], out: &mut [u8]) {
+    let (records, tail) = out.as_chunks_mut::<N>();
+    let rows = records.len();
+    let lanes: [&[u8]; N] = std::array::from_fn(|i| {
+        let offset = i * rows + i.min(tail.len());
+        if i < tail.len() {
+            tail[i] = raw[offset + rows];
+        }
+        &raw[offset..offset + rows]
+    });
+    for (i, record) in records.iter_mut().enumerate() {
+        *record = std::array::from_fn(|field| lanes[field][i]);
+    }
+}
+
+pub(super) fn inverse_into(raw: &[u8], stride: usize, out: &mut [u8]) {
+    debug_assert_eq!(out.len(), raw.len());
+    match stride {
+        2 => return interleave::<2>(raw, out),
+        3 => return interleave::<3>(raw, out),
+        4 => return interleave::<4>(raw, out),
+        8 => return interleave::<8>(raw, out),
+        _ => {}
+    }
     let rows = raw.len() / stride;
     let tail = raw.len() % stride;
     // The first 'tail' fields have one extra byte from the partial record.
@@ -65,7 +95,6 @@ pub(super) fn inverse(raw: &[u8], stride: usize) -> Vec<u8> {
     for i in 0..tail {
         out[rows * stride + i] = raw[offset(i) + rows];
     }
-    out
 }
 
 #[test]

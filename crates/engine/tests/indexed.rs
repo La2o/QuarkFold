@@ -357,3 +357,48 @@ fn v6_wide_directory_times_survive_parallel_and_serial_restores() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn v6_mixed_tree_crosses_batch_and_frame_boundaries() -> Result<()> {
+    use std::time::{Duration, UNIX_EPOCH};
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("files");
+    fs::create_dir(&source)?;
+    let stamp = |i: u32| UNIX_EPOCH + Duration::from_secs(1_655_000_000 + 2 * u64::from(i));
+    let data = noise(3 << 20);
+    // More than 128 independent entries fit in the first frame. Later entries
+    // cross a frame, span several frames, and reference earlier staged bytes.
+    for i in 0..270u32 {
+        let name = source.join(format!("{i:03}"));
+        let contents = match i {
+            261 => &data[..],
+            262 => &data[..],
+            263 => &data[..70_000],
+            269 => &[][..],
+            _ => &data[i as usize..i as usize + 1537],
+        };
+        fs::write(&name, contents)?;
+        fs::set_times(name, fs::FileTimes::new().set_modified(stamp(i)))?;
+    }
+    let archive = dir.path().join("many.qfold");
+    let expected = create(&archive, std::slice::from_ref(&source), &Job::default())?;
+    assert_eq!(expected.count, 271);
+    for threads in [1, 4] {
+        let mut job = Job::default();
+        job.options.threads = threads;
+        job.track_items();
+        let dest = dir.path().join(format!("restored-{threads}"));
+        assert_eq!(extract(&archive, &dest, &job)?, expected);
+        assert_eq!(
+            job.done.load(std::sync::atomic::Ordering::Relaxed),
+            expected.bytes
+        );
+        for i in 0..270 {
+            let name = format!("{i:03}");
+            let output = dest.join("files").join(&name);
+            assert_eq!(fs::metadata(&output)?.modified()?, stamp(i));
+            assert_eq!(fs::read(output)?, fs::read(source.join(name))?);
+        }
+    }
+    Ok(())
+}

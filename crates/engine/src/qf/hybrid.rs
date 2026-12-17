@@ -439,6 +439,9 @@ fn copy_count(input: &mut impl Read) -> io::Result<usize> {
     Ok(count)
 }
 
+const COPY_BYTES: usize = 13;
+const COPY_BATCH: usize = 128;
+
 // Probe only the copy table and optional dictionary ID. Never trust an
 // unchecked distance as a frame number, including on the second read.
 pub(super) fn dependencies(mut input: impl Read) -> io::Result<u8> {
@@ -450,14 +453,31 @@ pub(super) fn dependencies(mut input: impl Read) -> io::Result<u8> {
         mask |= 1u8 << (back - 1);
         Ok(())
     };
-    for _ in 0..copy_count(&mut input)? {
-        add(take::<13>(&mut input)?[0])?;
+    // A selected extraction may be probing a file, not a memory buffer.
+    // Read up to 128 commands per request, stopping before the literals.
+    let mut left = copy_count(&mut input)?;
+    let mut batch = [0; COPY_BATCH * COPY_BYTES + 1];
+    loop {
+        let n = left.min(COPY_BATCH);
+        left -= n;
+        let size = n * COPY_BYTES;
+        input.read_exact(&mut batch[..size + usize::from(left == 0)])?;
+        for command in batch[..size].as_chunks::<COPY_BYTES>().0 {
+            add(command[0])?;
+        }
+        if left == 0 {
+            let dict = batch[size];
+            if dict > 1 {
+                add(dict - 1)?;
+            }
+            return Ok(mask);
+        }
     }
-    let [dict] = take(&mut input)?;
-    if dict > 1 {
-        add(dict - 1)?;
-    }
-    Ok(mask)
+}
+
+fn copy_fields(command: &[u8; COPY_BYTES]) -> (u8, usize, usize, usize) {
+    let word = |at| u32::from_le_bytes(command[at..at + 4].try_into().unwrap()) as usize;
+    (command[0], word(1), word(5), word(9))
 }
 
 pub(super) fn restore_with<'a>(
@@ -467,32 +487,51 @@ pub(super) fn restore_with<'a>(
     history: impl Fn(u8) -> io::Result<&'a [u8]>,
 ) -> io::Result<()> {
     let count = copy_count(&mut data)?;
-    let mut copies = Vec::with_capacity(count);
+    let (table, payload) = data
+        .split_at_checked(count * COPY_BYTES)
+        .ok_or_else(invalid)?;
+    let (&kind, data) = payload.split_first().ok_or_else(invalid)?;
+    let commands = table.as_chunks::<COPY_BYTES>().0;
+    // Resolve each previous frame at most once. Keep the compact on-disk
+    // commands as our copy plan instead of allocating a vector of slices.
+    // A valid copy source always contains at least MIN bytes.
+    let mut sources = [&[][..]; WINDOW + 1];
+    let mut resolve = |back: u8| -> io::Result<&'a [u8]> {
+        if !(1..=WINDOW as u8).contains(&back) {
+            return Err(invalid());
+        }
+        let slot = &mut sources[usize::from(back)];
+        if slot.is_empty() {
+            *slot = history(back)?;
+        }
+        Ok(*slot)
+    };
     let mut left = len;
     let mut next = 0;
-    for _ in 0..count {
-        let [back] = take(&mut data)?;
-        let start = u32::from_le_bytes(take(&mut data)?) as usize;
-        let source = u32::from_le_bytes(take(&mut data)?) as usize;
-        let n = u32::from_le_bytes(take(&mut data)?) as usize;
+    for command in commands {
+        let (back, start, source, n) = copy_fields(command);
         if start < next || start > len || n < MIN || n > len - start {
             return Err(invalid());
         }
+        let frame = resolve(back)?;
+        if source > frame.len() || n > frame.len() - source {
+            return Err(invalid());
+        }
         next = start + n;
-        let bytes = history(back)?
-            .get(source..)
-            .and_then(|s| s.get(..n))
-            .ok_or_else(invalid)?;
-        copies.push((start, bytes));
         left -= n;
     }
-    let [kind] = take(&mut data)?;
+    let dict = if kind > 1 {
+        dictionary(resolve(kind - 1)?).ok_or_else(invalid)?
+    } else {
+        &[][..]
+    };
+    // Only replay the immutable table after checking every source and
+    // destination range. Both paths use portable bulk slice copies.
+    let copies = commands.iter().map(|command| {
+        let (back, start, source, n) = copy_fields(command);
+        (start, &sources[usize::from(back)][source..source + n])
+    });
     if kind != 0 {
-        let dict = if kind == 1 {
-            &[][..]
-        } else {
-            dictionary(history(kind - 1)?).ok_or_else(invalid)?
-        };
         // Decode into the final buffer's tail. Each reference fills part
         // of the gap between the write cursor and the unread literals.
         // The trailing literals are already in their final positions.
@@ -548,6 +587,70 @@ mod tests {
                 state as u8
             })
             .collect()
+    }
+
+    #[test]
+    fn copy_batches_stop_before_literals_and_resolve_each_frame_once() {
+        use std::cell::Cell;
+
+        struct Probe<'a> {
+            data: &'a [u8],
+            reads: usize,
+        }
+        impl Read for Probe<'_> {
+            fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+                self.reads += 1;
+                self.data.read(dst)
+            }
+        }
+
+        let frames: [[u8; MIN]; WINDOW] = std::array::from_fn(|i| [i as u8; MIN]);
+        for count in [COPY_BATCH - 1, COPY_BATCH, COPY_BATCH + 1, MAX_MATCHES] {
+            let mut patch = (count as u16).to_le_bytes().to_vec();
+            for i in 0..count {
+                patch.push((i % WINDOW + 1) as u8);
+                for value in [i * MIN, 0, MIN] {
+                    patch.extend((value as u32).to_le_bytes());
+                }
+            }
+            patch.push(0);
+            // Include a literal when the copy table leaves space for one.
+            if count < MAX_MATCHES {
+                patch.push(42);
+            }
+            let mut probe = Probe {
+                data: &patch,
+                reads: 0,
+            };
+            assert_eq!(dependencies(&mut probe).unwrap(), u8::MAX);
+            assert_eq!(probe.reads, 1 + count.div_ceil(COPY_BATCH));
+            let tail = probe.data;
+            assert_eq!(tail.len(), usize::from(count < MAX_MATCHES));
+            let len = count * MIN + tail.len();
+            let lookups = Cell::new(0);
+            let mut out = Vec::new();
+            restore_with(&patch, len, &mut out, |back| {
+                lookups.set(lookups.get() + 1);
+                Ok(&frames[usize::from(back) - 1])
+            })
+            .unwrap();
+            assert_eq!(lookups.get(), WINDOW);
+            assert_eq!(out.len(), len);
+            for (i, chunk) in out.as_chunks::<MIN>().0.iter().enumerate() {
+                assert_eq!(chunk, &frames[i % WINDOW]);
+            }
+            assert_eq!(&out[count * MIN..], tail);
+
+            // Even a bad final entry must fail before applying the first copy.
+            let last = 2 + (count - 1) * COPY_BYTES;
+            patch[last + 5..last + 9].copy_from_slice(&u32::MAX.to_le_bytes());
+            out.clear();
+            out.push(55);
+            assert!(restore_with(&patch, len, &mut out, |_| Ok(&frames[0])).is_err());
+            assert_eq!(out, [55]);
+            patch[last] = 0;
+            assert!(dependencies(&patch[..]).is_err());
+        }
     }
 
     #[test]

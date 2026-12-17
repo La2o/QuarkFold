@@ -1,5 +1,7 @@
 # V6 on a mixed 10 GiB backup
 
+**[Follow-up with three builds and longer document and source tests](reader/README.md)** · The original comparison follows below.
+
 **A 5.73 GiB archive, byte-identical in both builds.** On this Windows PC the final v6 changes saved about a second on a full restore and about 10 MiB of peak memory during creation. This is a local development comparison. The installed 0.10.0 app is unchanged.
 
 | Median of four runs | Before | Revised | Change |

@@ -6,7 +6,95 @@ use crate::protection::ReadSeek;
 use io::{Seek, SeekFrom};
 use std::{cell::RefCell, rc::Rc};
 
+#[cfg(windows)]
+fn batch_candidate(r: &Record) -> bool {
+    matches!(r.kind, Kind::File | Kind::Directory) && r.entry.size <= 2 << 20
+}
+
 impl Scan<'_> {
+    #[cfg(windows)]
+    fn stage_small(&self, path: &Path, record: &Record, bytes: &[u8]) -> Result<()> {
+        // The parent may be implicit or later in the index.
+        // Retry only a missing path, never a failed download mark.
+        let mut file = self.zone.create(path).or_else(|err| {
+            let cause: &(dyn std::error::Error + Send + Sync) = err.as_ref();
+            if cause.downcast_ref::<io::Error>().map(io::Error::kind)
+                != Some(io::ErrorKind::NotFound)
+            {
+                return Err(err);
+            }
+            fs::create_dir_all(path.parent().unwrap())?;
+            self.zone.create(path)
+        })?;
+        file.write_all(bytes)?;
+        file.set_modified(FileTime::from_unix_time(record.mtime, 0).into())?;
+        self.job.done.fetch_add(record.entry.size, Relaxed);
+        Ok(())
+    }
+
+    /// Stage a run of independent entries from one verified v6 frame. Files that
+    /// span frames and references stay on the streaming path. The pool joins
+    /// before the next record, so references always read closed, complete files.
+    #[cfg(windows)]
+    fn write_batch(
+        &mut self,
+        stage: &Path,
+        records: &[Record],
+        at: usize,
+        data: &mut qf::Decoder<impl Read>,
+    ) -> Result<usize> {
+        use rayon::prelude::*;
+
+        self.job.check()?;
+        let (bytes, Some(pool)) = data.ready_bytes()? else {
+            return Ok(0);
+        };
+        // Directory::load checked offsets and total size. Only ordinary files
+        // and zero-length directories advance through this contiguous slice.
+        let start = records[at].offset;
+        let count = records[at..]
+            .iter()
+            .take(128)
+            .take_while(|r| {
+                batch_candidate(r) && r.offset - start + r.entry.size <= bytes.len() as u64
+            })
+            .count();
+        if count < 2 {
+            return Ok(0);
+        }
+        let batch = &records[at..at + count];
+        let job = self.job;
+        job.phase("Extracting", records.len());
+        // Preserve archive order for directories to avoid racing parent creates.
+        for r in batch.iter().filter(|r| r.entry.dir) {
+            job.check()?;
+            let path = stage.join(&r.entry.name);
+            fs::create_dir_all(&path).with_context(|| format!("Restoring {}", r.entry.name))?;
+            let time = FileTime::from_unix_time(r.mtime, 0);
+            self.directories.push((path, Some(time), None));
+        }
+        pool.install(|| {
+            batch
+                .par_iter()
+                .with_min_len(batch.len().div_ceil(4))
+                .enumerate()
+                .filter(|(_, r)| !r.entry.dir)
+                .try_for_each(|(i, r)| -> Result<()> {
+                    job.check()?;
+                    let name = &r.entry.name;
+                    job.parallel_item(at + i, name);
+                    let offset = (r.offset - start) as usize;
+                    let payload = &bytes[offset..offset + r.entry.size as usize];
+                    let result = self.stage_small(&stage.join(name), r, payload);
+                    job.finished_item(at + i);
+                    result.with_context(|| format!("Restoring {name}"))
+                })
+        })?;
+        let last = &batch[count - 1];
+        data.consume_ready((last.offset - start + last.entry.size) as usize)?;
+        Ok(count)
+    }
+
     // Directory::load already registered every member with the same job.
     // Reuse those exact, immutable names without retaining a second normalized
     // path set while decoding. Keep cancellation and progress per selected item.
@@ -57,8 +145,41 @@ impl Scan<'_> {
         )?;
         let mut originals = recipe::Originals::new();
         let stage = self.stage;
+        #[cfg(windows)]
+        let mut staged_until = 0;
+        #[cfg(windows)]
+        let batch_stage = stage.filter(|_| {
+            // On trees dominated by directories, single-file batches have
+            // little work to distribute. Keep the ordinary streaming path.
+            dir.hybrid
+                && data.worker_pool().is_some()
+                && dir.records.iter().filter(|r| r.entry.dir).count() <= dir.records.len() / 2
+        });
         for (i, r) in dir.records.iter().enumerate() {
             let entry = &r.entry;
+            // Register each potential recipe source, including files that
+            // were staged together by an earlier iteration.
+            if matches!(r.kind, Kind::File) && entry.size >= 64 << 10 {
+                originals.insert(
+                    i as u64,
+                    recipe::Original {
+                        size: entry.size,
+                        clean: stage.map(|_| entry.name.clone().into_boxed_str()),
+                    },
+                );
+            }
+            #[cfg(windows)]
+            {
+                if i >= staged_until
+                    && let Some(base) = batch_stage
+                    && batch_candidate(r)
+                {
+                    staged_until = i + self.write_batch(base, &dir.records, i, &mut data)?;
+                }
+                if i < staged_until {
+                    continue;
+                }
+            }
             self.visit_record(i, r, |to| {
                 match r.kind {
                     Kind::Directory => {}
@@ -69,7 +190,9 @@ impl Scan<'_> {
                     Kind::Copy(source) => {
                         if let Some(base) = stage {
                             let origin = base.join(&dir.records[source].entry.name);
-                            io::copy(&mut crate::volumes::open_file(&origin)?, to)?;
+                            let mut source = crate::volumes::open_file(&origin)?;
+                            recipe::copy_range(&mut source, entry.size, to)?;
+                            ensure!(source.read(&mut [0])? == 0, "Unexpected staged QFold data");
                         } else {
                             to.job.done.fetch_add(entry.size, Relaxed);
                             to.remaining = 0;
@@ -86,15 +209,6 @@ impl Scan<'_> {
                 }
                 Ok(())
             })?;
-            if matches!(r.kind, Kind::File) && entry.size >= 64 << 10 {
-                originals.insert(
-                    i as u64,
-                    recipe::Original {
-                        size: entry.size,
-                        clean: stage.map(|_| entry.name.clone().into_boxed_str()),
-                    },
-                );
-            }
         }
         ensure!(data.read(&mut [0])? == 0, "Unexpected QFold payload");
         Ok(Summary {
@@ -318,6 +432,96 @@ impl Read for Ranges<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn v6_batches_stage_marked_files_before_references_and_roll_back_on_error() -> Result<()> {
+        // First file has an implicit parent. The directory record follows its
+        // empty child. One file crosses the frame boundary. A copy and a recipe
+        // must both see their previously batched original.
+        let size = 65536u64;
+        let original = vec![9u8; size as usize];
+        let mut payload = original.clone();
+        payload.extend(b"abc");
+        payload.extend(size.to_le_bytes());
+        payload.push(1);
+        payload.extend((size as u32).to_le_bytes());
+        payload.extend([0u8; 16]);
+        let records = [
+            ("implicit/base", Kind::File, size),
+            ("later/empty", Kind::File, 0),
+            ("later", Kind::Directory, 0),
+            ("cross", Kind::File, 3),
+            ("copy", Kind::Copy(0), size),
+            ("recipe", Kind::Recipe(29), size),
+            ("last", Kind::File, 0),
+            ("another", Kind::File, 0),
+        ];
+        let mut builder = indexed::Builder::new(records.len())?;
+        for (name, kind, size) in records {
+            let entry = Entry {
+                name: name.into(),
+                dir: matches!(kind, Kind::Directory),
+                size,
+            };
+            builder.push(&entry, 1_700_000_000, kind)?;
+        }
+        let mut bytes = indexed::V6.to_vec();
+        let mut frames = Vec::new();
+        for raw in payload.chunks(size as usize + 1) {
+            let len = raw.len() as u32;
+            let crc = crc32fast::hash(raw);
+            bytes.push(0);
+            for n in [len, len, crc] {
+                bytes.extend(n.to_le_bytes());
+            }
+            bytes.extend(raw);
+            frames.push(Frame {
+                raw: len,
+                packed: len,
+                crc,
+            });
+        }
+        bytes.push(qf::END);
+        bytes.extend((payload.len() as u64).to_le_bytes());
+        let checksum = bytes.len();
+        bytes.extend(crc32fast::hash(&payload).to_le_bytes());
+        builder.finish(&mut bytes, &frames)?;
+        let temp = tempfile::tempdir()?;
+        let archive = temp.path().join("data.qfold");
+        let dest = temp.path().join("out");
+        let mut job = Job::default();
+        job.options.threads = 4;
+        job.track_items();
+        bytes[checksum] ^= 1;
+        fs::write(&archive, &bytes)?;
+        assert!(extract(&archive, &dest, &job).is_err());
+        assert_eq!(fs::read_dir(temp.path())?.count(), 1);
+        bytes[checksum] ^= 1;
+        fs::write(&archive, &bytes)?;
+        let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        fs::write(temp.path().join("data.qfold:Zone.Identifier"), mark)?;
+        let result = extract(&archive, &dest, &job)?;
+        assert_eq!(result.bytes, size * 3 + 3);
+        assert_eq!(job.done.load(Relaxed), result.bytes);
+        for (name, kind, _) in records {
+            if matches!(kind, Kind::Directory) {
+                continue;
+            }
+            let file = dest.join(name);
+            let expected: &[u8] = match name {
+                "cross" => b"abc",
+                "later/empty" | "last" | "another" => b"",
+                _ => &original,
+            };
+            assert_eq!(fs::read(&file)?, expected);
+            assert_eq!(
+                fs::read(dest.join(format!("{name}:Zone.Identifier")))?,
+                mark
+            );
+        }
+        Ok(())
+    }
 
     // Construct an indexed archive with a real original and a copy. The
     // builder also lets us exercise invalid names with valid checksums.

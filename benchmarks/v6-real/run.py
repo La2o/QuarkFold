@@ -84,8 +84,16 @@ def run(a):
         root.resolve()
     ):
         raise ValueError("Keep work and results outside input")
-    if a.before.samefile(a.after):
-        raise ValueError("Provide two distinct executables")
+    builds = ["before", "after"]
+    if a.original:
+        builds.insert(0, "original")
+    for i, name in enumerate(builds):
+        if any(getattr(a, name).samefile(getattr(a, b)) for b in builds[:i]):
+            raise ValueError("Provide distinct executables")
+    if a.rounds < len(builds) or a.rounds % len(builds):
+        raise ValueError(
+            "Use a positive multiple of the build count for measured rounds"
+        )
     flags = ["--threads", str(a.threads), "--preset", "balanced"]
     cases = [root] if not a.groups else sorted(root.iterdir())
     if not cases or not all(src.is_dir() for src in cases):
@@ -100,9 +108,8 @@ def run(a):
             label = f"group-{i + 1}" if a.groups else "mix"
             signature = None
             for trial in range(a.rounds + 1):
-                order = ["before", "after"]
-                if (i + trial) % 2:
-                    order.reverse()
+                start = (i + trial) % len(builds)
+                order = builds[start:] + builds[:start]
                 for pos, build in enumerate(order, 1):
                     cli = getattr(a, build).resolve(strict=True)
                     with tempfile.TemporaryDirectory(dir=work) as tmp:
@@ -151,6 +158,9 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     for arg in ("before", "after", "source", "work", "csv"):
         p.add_argument("--" + arg, type=Path, required=True)
+    p.add_argument(
+        "--original", type=Path, help="Optional third build as an earlier control"
+    )
     p.add_argument("--threads", type=int, default=8)
     p.add_argument("--rounds", type=int, default=4)
     p.add_argument(
@@ -159,6 +169,4 @@ if __name__ == "__main__":
         help="Measure each immediate subfolder separately",
     )
     args = p.parse_args()
-    if args.rounds < 2 or args.rounds % 2:
-        p.error("Choose a positive even number of measured rounds")
     run(args)

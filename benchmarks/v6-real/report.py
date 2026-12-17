@@ -30,15 +30,17 @@ def read(path, fixed=False):
     for i, (case, rows) in enumerate(groups.items()):
         if fixed:
             i = int(case.removeprefix("group-")) - 1
-        if len(rows) < 6 or len(rows) % 4 != 2:
+        builds = ["before", "after"]
+        if not fixed and any(r["build"] == "original" for r in rows):
+            builds.insert(0, "original")
+        n = len(builds)
+        if len(rows) < n * (n + 1) or (len(rows) - n) % (n * n):
             raise ValueError(f"{case}: missing comparison rounds")
         for j, r in enumerate(rows):
             same = ("bytes", "archive_bytes", "threads")
             if not fixed:
                 same += ("files", "folders")
-            expected = (
-                "before" if (i + j // 2 + j % 2 + int(fixed)) % 2 == 0 else "after"
-            )
+            expected = builds[(i + j // n + j % n + int(fixed)) % n]
             if (
                 r["verified"] != "yes"
                 or (not fixed and r["same_archive"] != "yes")
@@ -46,8 +48,8 @@ def read(path, fixed=False):
                 or (not fixed and not r["create_ms"])
                 or any(r[k] != rows[0][k] or int(r[k]) < 0 for k in same)
                 or r["build"] != expected
-                or int(r["round"]) != j // 2
-                or int(r["position"]) != j % 2 + 1
+                or int(r["round"]) != j // n
+                or int(r["position"]) != j % n + 1
                 or not all(
                     math.isfinite(float(r[k])) and float(r[k]) > 0
                     for k in METRICS
@@ -59,7 +61,7 @@ def read(path, fixed=False):
 
 
 def metrics(rows, build):
-    samples = [r for r in rows[2:] if r["build"] == build]
+    samples = [r for r in rows if r["round"] != "0" and r["build"] == build]
     return [
         median(float(r[k]) for r in samples) if all(r[k] for r in samples) else None
         for k in METRICS
@@ -78,8 +80,11 @@ def show(paths, labels=False):
             if labels and case.startswith("group-"):
                 case = CATEGORIES[int(case[6:]) - 1]
             size = int(rows[0]["bytes"]) * 1000 / (1 << 20)
-            data = [metrics(rows, build) for build in ("before", "after")]
-            for build, values in zip(("before", "after"), data, strict=True):
+            builds = ["before", "after"]
+            if any(r["build"] == "original" for r in rows):
+                builds.insert(0, "original")
+            data = [metrics(rows, build) for build in builds]
+            for build, values in zip(builds, data, strict=True):
                 line = [
                     case,
                     build,
