@@ -140,7 +140,8 @@ fn indexed_directory_times<T: Sync>(
     apply: impl Fn(&T) -> io::Result<()> + Send + Sync,
 ) -> io::Result<()> {
     use rayon::prelude::*;
-    if job.options.threads > 1
+    if items.len() >= 32
+        && job.options.threads > 1
         && let Ok(pool) = rayon::ThreadPoolBuilder::new()
             .num_threads(job.options.threads.min(4))
             .build()
@@ -172,7 +173,7 @@ fn staged(
     // Children and symbolic links change parent timestamps. Apply directory
     // metadata last, keeping the owner able to clean up on cancellation.
     #[cfg(windows)]
-    if scan.indexed && scan.directories.len() >= 128 {
+    if scan.indexed && !scan.directories.is_empty() {
         indexed_directory_times(job, &scan.directories, |(dir, mtime, _)| {
             job.check()?;
             if let Some(time) = mtime {

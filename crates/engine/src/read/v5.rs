@@ -10,17 +10,10 @@ use std::{cell::RefCell, rc::Rc};
 const WIDE_TREE: usize = 1024;
 
 #[cfg(windows)]
-fn batch_writers(threads: usize, files: usize, background_dirs: usize) -> usize {
-    // On wide trees keep even short file batches moving alongside folder
-    // creation. Otherwise avoid a handoff until every writer has two files.
-    let limit = threads.min(4);
-    if background_dirs >= WIDE_TREE {
-        limit.min(files / 2).max(1)
-    } else if files >= limit * 2 {
-        limit
-    } else {
-        1
-    }
+fn batch_writers(threads: usize, files: usize) -> usize {
+    // One writer is the reader itself. Even on short runs it can start
+    // immediately without waiting for a free decoder worker.
+    threads.min(4).min(files / 2).max(1)
 }
 
 #[cfg(windows)]
@@ -55,9 +48,9 @@ impl Scan<'_> {
         records: &[Record],
         at: usize,
         data: &mut qf::Decoder<impl Read>,
-        background_dirs: usize,
+        directories_staged: bool,
     ) -> Result<usize> {
-        use rayon::prelude::*;
+        use std::sync::{OnceLock, atomic::AtomicUsize};
 
         self.job.check()?;
         let (bytes, Some(pool)) = data.ready_bytes()? else {
@@ -90,7 +83,7 @@ impl Scan<'_> {
                 n += 1;
                 continue;
             }
-            if background_dirs != 0 {
+            if directories_staged {
                 continue;
             }
             job.check()?;
@@ -111,17 +104,35 @@ impl Scan<'_> {
             job.finished_item(at + i);
             result.with_context(|| format!("Restoring {name}"))
         };
-        let writers = batch_writers(pool.current_num_threads(), n, background_dirs);
+        let writers = batch_writers(pool.current_num_threads(), n);
         if writers < 2 {
             files.iter().try_for_each(write)?;
         } else {
-            pool.install(|| {
-                (0..writers).into_par_iter().try_for_each(|i| {
-                    files[i * n / writers..(i + 1) * n / writers]
-                        .iter()
-                        .try_for_each(write)
-                })
-            })?;
+            // File sizes and close times vary. Let the reader start writing
+            // immediately while the remaining writers finish any decode work.
+            // A unique ticket grants one writer each file in this frame.
+            let next = AtomicUsize::new(0);
+            let failure = OnceLock::new();
+            let drain = || {
+                while failure.get().is_none() {
+                    let Some(index) = files.get(next.fetch_add(1, Relaxed)) else {
+                        break;
+                    };
+                    if let Err(err) = write(index) {
+                        let _ = failure.set(err);
+                        break;
+                    }
+                }
+            };
+            pool.in_place_scope(|scope| {
+                for _ in 1..writers {
+                    scope.spawn(|_| drain());
+                }
+                drain();
+            });
+            if let Some(err) = failure.into_inner() {
+                return Err(err);
+            }
         }
         let last = &batch[count - 1];
         data.consume_ready((last.offset - start + last.entry.size) as usize)?;
@@ -267,8 +278,7 @@ impl Scan<'_> {
             // On trees dominated by directories, there is little work
             // to distribute. Keep the ordinary streaming path.
             let dirs = records.iter().filter(|r| r.entry.dir).count();
-            let background = if directory_worker.is_some() { dirs } else { 0 };
-            (dirs <= records.len() / 2).then_some((base, background))
+            (dirs <= records.len() / 2).then_some(base)
         });
         for (i, r) in records.iter().enumerate() {
             let entry = &r.entry;
@@ -282,10 +292,16 @@ impl Scan<'_> {
             #[cfg(windows)]
             {
                 if i >= staged_until
-                    && let Some((base, background)) = batch_stage
+                    && let Some(base) = batch_stage
                     && batch_candidate(r)
                 {
-                    staged_until = i + self.write_batch(base, records, i, &mut data, background)?;
+                    staged_until = i + self.write_batch(
+                        base,
+                        records,
+                        i,
+                        &mut data,
+                        directory_worker.is_some(),
+                    )?;
                 }
                 if i < staged_until {
                     continue;
@@ -541,18 +557,42 @@ impl Read for Ranges<'_> {
 mod tests {
     use super::*;
 
+    // Used by benchmarks/v6-real/low_write.py with a locally generated
+    // archive. Read the input once outside the timer. No files are staged.
+    #[test]
+    #[ignore = "requires an explicit benchmark archive"]
+    fn verify_v6_from_memory() -> Result<()> {
+        use std::{io::Cursor, sync::Arc, time::Instant};
+        let path = std::env::var_os("QFOLD_BENCH_ARCHIVE").context("Missing archive")?;
+        let bytes: Arc<[u8]> = fs::read(path)?.into();
+        ensure!(bytes.starts_with(indexed::V6), "Expected plain v6");
+        let mut input = Cursor::new(bytes.clone());
+        let directory = Directory::load(&mut input, &Job::default())?;
+        let raw: u64 = directory.frames.iter().map(|f| u64::from(f.raw)).sum();
+        drop(directory);
+        for round in 0..=8 {
+            let mut job = Job::default();
+            job.options.threads = 8;
+            job.begin("Verifying", Qf);
+            let mut scan = Scan::new(&job, None, false);
+            scan.indexed = true;
+            let reader = Box::new(Cursor::new(bytes.clone()));
+            let start = Instant::now();
+            let summary = scan.v5(reader, bytes.len() as u64)?;
+            let ns = start.elapsed().as_nanos();
+            println!("QF_MEMORY {round} {ns} {raw} {}", summary.bytes);
+        }
+        Ok(())
+    }
+
     #[cfg(windows)]
     #[test]
-    fn batch_handoff_depends_on_tree_width_and_available_workers() {
-        for dirs in [0, WIDE_TREE - 1] {
-            assert_eq!(batch_writers(8, 7, dirs), 1);
-            assert_eq!(batch_writers(8, 8, dirs), 4);
+    fn batch_writers_stay_bounded_on_uneven_file_counts() {
+        for (files, expected) in [(0, 1), (1, 1), (3, 1), (4, 2), (7, 3), (8, 4), (127, 4)] {
+            assert_eq!(batch_writers(8, files), expected);
         }
-        assert_eq!(batch_writers(8, 3, WIDE_TREE), 1);
-        assert_eq!(batch_writers(8, 4, WIDE_TREE), 2);
-        assert_eq!(batch_writers(8, 7, WIDE_TREE), 3);
-        assert_eq!(batch_writers(2, 12, WIDE_TREE), 2);
-        assert_eq!(batch_writers(1, 8, WIDE_TREE), 1);
+        assert_eq!(batch_writers(2, 12), 2);
+        assert_eq!(batch_writers(1, 8), 1);
     }
 
     #[test]
