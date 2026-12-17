@@ -1,6 +1,8 @@
 # V6 on a mixed 10 GiB backup
 
-**[Latest Windows extraction memory and table-data tests](memory/README.md)** · The new reader reduced peak memory on the mixed backup by about 1.8 MiB. Full restores were faster, but tables were slower.
+**[1 GiB tests with the sample and outputs in RAM](low-write/README.md)** · Compares 19 categories and the mixed folder. Separates in-memory verification, CLI verification and full restore.
+
+**[Earlier Windows extraction memory and table-data tests](memory/README.md)** · The new reader reduced peak memory on the mixed backup by about 1.8 MiB. Full restores were faster, but tables were slower.
 
 **[Previous Windows backup and source-code results](pipeline/README.md)** · Full extraction after creation took 2.05% less time, saved-archive extraction took 1.66% less time and compressed bytes were unchanged.
 
