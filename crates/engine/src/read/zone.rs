@@ -96,7 +96,7 @@ impl Origin {
 
     pub(super) fn create(self, path: &Path) -> Result<File> {
         let mark = match self {
-            Self::Local => return Ok(File::create_new(path)?),
+            Self::Local => return Ok(File::options().create_new(true).write(true).open(path)?),
             Self::Internet => INTERNET,
             Self::Restricted => RESTRICTED,
         };

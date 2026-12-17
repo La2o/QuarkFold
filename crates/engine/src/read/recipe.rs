@@ -35,6 +35,27 @@ pub(super) fn read_u64(input: &mut impl Read) -> io::Result<u64> {
     Ok(u64::from_le_bytes(bytes))
 }
 
+// A Target also checks cancellation, bounds and progress. Keep those checks
+// on every write while reading contiguous staged ranges in larger pieces.
+pub(super) fn copy_range(file: &mut File, mut len: u64, to: &mut Target) -> Result<()> {
+    if len <= 16 << 10 {
+        ensure!(
+            io::copy(&mut file.take(len), to)? == len,
+            "Truncated staged QFold source"
+        );
+        return Ok(());
+    }
+    let mut buf = vec![0; len.min(256 << 10) as usize];
+    while len != 0 {
+        let n = len.min(buf.len() as u64) as usize;
+        file.read_exact(&mut buf[..n])
+            .context("Truncated staged QFold source")?;
+        to.write_all(&buf[..n])?;
+        len -= n as u64;
+    }
+    Ok(())
+}
+
 pub(super) fn restore(
     input: io::Take<impl Read>,
     originals: &Originals,
@@ -57,10 +78,7 @@ pub(super) fn restore(
             }
             let (_, file) = cached.as_mut().context("Missing staged QFold source")?;
             file.seek(SeekFrom::Start(offset))?;
-            ensure!(
-                io::copy(&mut file.take(len), to)? == len,
-                "Truncated staged QFold source"
-            );
+            copy_range(file, len, to)?;
         } else {
             to.job.done.fetch_add(len, Relaxed);
             to.remaining -= len;
