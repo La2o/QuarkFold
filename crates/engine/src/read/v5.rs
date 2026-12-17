@@ -31,6 +31,7 @@ impl Scan<'_> {
         records: &[Record],
         at: usize,
         data: &mut qf::Decoder<impl Read>,
+        directories_staged: bool,
     ) -> Result<usize> {
         use rayon::prelude::*;
 
@@ -65,6 +66,9 @@ impl Scan<'_> {
                 n += 1;
                 continue;
             }
+            if directories_staged {
+                continue;
+            }
             job.check()?;
             let path = stage.join(&r.entry.name);
             fs::create_dir_all(&path).with_context(|| format!("Restoring {}", r.entry.name))?;
@@ -83,18 +87,19 @@ impl Scan<'_> {
             job.finished_item(at + i);
             result.with_context(|| format!("Restoring {name}"))
         };
-        // A short run can finish directly on the reader while the workers
-        // decode upcoming frames. Avoid handing off single files or waiting
-        // for a busy pool until there are at least two files per writer.
-        let writers = pool.current_num_threads().min(4);
-        if n < writers * 2 {
+        // Keep at least two files per writer, including on short batches.
+        // Split by writer index. A minimum chunk length rounded up can
+        // prevent Rayon from splitting both halves of an uneven batch.
+        let writers = pool.current_num_threads().min(4).min(n / 2);
+        if writers < 2 {
             files.iter().try_for_each(write)?;
         } else {
             pool.install(|| {
-                files
-                    .par_iter()
-                    .with_min_len(n.div_ceil(writers))
-                    .try_for_each(write)
+                (0..writers).into_par_iter().try_for_each(|i| {
+                    files[i * n / writers..(i + 1) * n / writers]
+                        .iter()
+                        .try_for_each(write)
+                })
             })?;
         }
         let last = &batch[count - 1];
@@ -144,12 +149,80 @@ impl Scan<'_> {
         } else {
             256 << 10
         };
-        let mut data = qf::Decoder::open(
+        let workers = self.job.options.qfold_workers(true);
+        #[cfg(windows)]
+        let parallel_dirs = self.stage.filter(|_| {
+            if !dir.hybrid || workers < 3 || dir.frames.len() < 2 {
+                return false;
+            }
+            let count = dir.records.iter().filter(|r| r.entry.dir).count();
+            // Taking a decoder worker away only makes sense for sustained
+            // directory work. Keep smaller, file-heavy workloads inline.
+            count >= 1024 && count >= dir.records.len().div_ceil(4)
+        });
+        #[cfg(windows)]
+        let workers = workers - usize::from(parallel_dirs.is_some());
+        let data = qf::Decoder::open(
             BufReader::with_capacity(capacity, file.take(dir.end)),
-            self.job.options.qfold_workers(true),
+            workers,
             Some(dir.frames),
             self.job.options.memory_mib,
         )?;
+        let records = &dir.records;
+        #[cfg(windows)]
+        if let Some(base) = parallel_dirs {
+            // Reserve one worker for directory I/O while the reader writes
+            // files. The index was fully checked and contains no links.
+            // If a file wins the race, create_indexed creates its parents.
+            // Both paths use create_dir_all and never replace an entry.
+            let job = self.job;
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            self.directories = std::thread::scope(|scope| -> Result<_> {
+                let dirs = std::thread::Builder::new().spawn_scoped(scope, || -> Result<_> {
+                    let mut dirs = Vec::new();
+                    for r in records.iter().filter(|r| r.entry.dir) {
+                        if stop.load(Relaxed) {
+                            break;
+                        }
+                        job.check()?;
+                        let path = base.join(&r.entry.name);
+                        fs::create_dir_all(&path)
+                            .inspect_err(|_| stop.store(true, Relaxed))
+                            .with_context(|| format!("Restoring {}", r.entry.name))?;
+                        let time = FileTime::from_unix_time(r.mtime, 0);
+                        dirs.push((path, Some(time), None));
+                    }
+                    Ok(dirs)
+                })?;
+                let result = self.restore_records(records, dir.hybrid, data, Some(&stop));
+                if result.is_err() {
+                    stop.store(true, Relaxed);
+                }
+                let metadata = dirs
+                    .join()
+                    .map_err(|_| io::Error::other("Directory worker stopped"))??;
+                result?;
+                Ok(metadata)
+            })?;
+        } else {
+            self.restore_records(records, dir.hybrid, data, None)?;
+        }
+        #[cfg(not(windows))]
+        self.restore_records(records, dir.hybrid, data)?;
+        Ok(Summary {
+            count: dir.records.len(),
+            bytes: total,
+            packed,
+        })
+    }
+
+    fn restore_records(
+        &mut self,
+        records: &[Record],
+        hybrid: bool,
+        mut data: qf::Decoder<impl Read>,
+        #[cfg(windows)] directory_worker: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<()> {
         let mut originals = recipe::Originals::new();
         let stage = self.stage;
         #[cfg(windows)]
@@ -158,12 +231,19 @@ impl Scan<'_> {
         let batch_stage = stage.filter(|_| {
             // On trees dominated by directories, single-file batches have
             // little work to distribute. Keep the ordinary streaming path.
-            dir.hybrid
+            hybrid
                 && data.worker_pool().is_some()
-                && dir.records.iter().filter(|r| r.entry.dir).count() <= dir.records.len() / 2
+                && records.iter().filter(|r| r.entry.dir).count() <= records.len() / 2
         });
-        for (i, r) in dir.records.iter().enumerate() {
+        for (i, r) in records.iter().enumerate() {
             let entry = &r.entry;
+            #[cfg(windows)]
+            if let Some(stop) = directory_worker {
+                ensure!(!stop.load(Relaxed), "Could not prepare output folders");
+                if entry.dir {
+                    continue;
+                }
+            }
             // Register each potential recipe source, including files that
             // were staged together by an earlier iteration.
             if matches!(r.kind, Kind::File) && entry.size >= 64 << 10 {
@@ -181,7 +261,13 @@ impl Scan<'_> {
                     && let Some(base) = batch_stage
                     && batch_candidate(r)
                 {
-                    staged_until = i + self.write_batch(base, &dir.records, i, &mut data)?;
+                    staged_until = i + self.write_batch(
+                        base,
+                        records,
+                        i,
+                        &mut data,
+                        directory_worker.is_some(),
+                    )?;
                 }
                 if i < staged_until {
                     continue;
@@ -190,13 +276,13 @@ impl Scan<'_> {
             self.visit_record(i, r, |to| {
                 match r.kind {
                     Kind::Directory => {}
-                    Kind::File if dir.hybrid => data.copy_entry(entry.size, to)?,
+                    Kind::File if hybrid => data.copy_entry(entry.size, to)?,
                     Kind::File => {
                         io::copy(&mut (&mut data).take(entry.size), to)?;
                     }
                     Kind::Copy(source) => {
                         if let Some(base) = stage {
-                            let origin = base.join(&dir.records[source].entry.name);
+                            let origin = base.join(&records[source].entry.name);
                             let mut source = crate::volumes::open_file(&origin)?;
                             recipe::copy_range(&mut source, entry.size, to)?;
                             ensure!(source.read(&mut [0])? == 0, "Unexpected staged QFold data");
@@ -218,11 +304,7 @@ impl Scan<'_> {
             })?;
         }
         ensure!(data.read(&mut [0])? == 0, "Unexpected QFold payload");
-        Ok(Summary {
-            count: dir.records.len(),
-            bytes: total,
-            packed,
-        })
+        Ok(())
     }
 
     pub(super) fn selected(&mut self, path: &Path, names: &[String]) -> Result<Summary> {
@@ -443,6 +525,17 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn v6_batches_stage_marked_files_before_references_and_roll_back_on_error() -> Result<()> {
+        check_windows_batch(0)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn v6_prepares_wide_trees_with_late_and_implicit_parents() -> Result<()> {
+        check_windows_batch(1024)
+    }
+
+    #[cfg(windows)]
+    fn check_windows_batch(width: usize) -> Result<()> {
         // First file has an implicit parent. The directory record follows its
         // empty child. One file crosses the frame boundary. A copy and a recipe
         // must both see their previously batched original. The first eight
@@ -455,7 +548,7 @@ mod tests {
         payload.push(1);
         payload.extend((size as u32).to_le_bytes());
         payload.extend([0u8; 16]);
-        let records = [
+        let mut records = vec![
             ("implicit/base", Kind::File, size),
             ("later/empty", Kind::File, 0),
             ("later", Kind::Directory, 0),
@@ -465,14 +558,29 @@ mod tests {
             ("later/4", Kind::File, 1),
             ("later/5", Kind::File, 1),
             ("later/6", Kind::File, 1),
+        ];
+        // Interleave files and directories across multiple batches. Most
+        // parents are explicit, with a sibling group below an implicit one.
+        let tree = (0..width)
+            .map(|i| (format!("tree/{i}"), format!("tree/{i}/file")))
+            .collect::<Vec<_>>();
+        for (dir, child) in &tree {
+            records.push((child.as_str(), Kind::File, 0));
+            records.push((dir.as_str(), Kind::Directory, 0));
+        }
+        if width != 0 {
+            records.push(("tree/implicit/empty", Kind::Directory, 0));
+            records.push(("tree", Kind::Directory, 0));
+        }
+        records.extend([
             ("cross", Kind::File, 3),
             ("copy", Kind::Copy(0), size),
             ("recipe", Kind::Recipe(29), size),
             ("last", Kind::File, 0),
             ("another", Kind::File, 0),
-        ];
+        ]);
         let mut builder = indexed::Builder::new(records.len())?;
-        for (name, kind, size) in records {
+        for &(name, kind, size) in &records {
             let entry = Entry {
                 name: name.into(),
                 dir: matches!(kind, Kind::Directory),
@@ -519,14 +627,22 @@ mod tests {
         assert_eq!(result.bytes, size * 3 + 9);
         assert!(job.progress().unwrap().active.is_empty());
         assert_eq!(job.done.load(Relaxed), result.bytes);
-        for (name, kind, _) in records {
+        for (name, kind, size) in records {
             if matches!(kind, Kind::Directory) {
+                let dir = fs::metadata(dest.join(name))?;
+                assert!(dir.is_dir());
+                assert_eq!(
+                    dir.modified()?
+                        .duration_since(std::time::UNIX_EPOCH)?
+                        .as_secs(),
+                    1_700_000_000
+                );
                 continue;
             }
             let file = dest.join(name);
             let expected: &[u8] = match name {
                 "cross" => b"abc",
-                "later/empty" | "last" | "another" => b"",
+                _ if size == 0 => b"",
                 name if name.starts_with("later/") => &name.as_bytes()[6..],
                 _ => &original,
             };
