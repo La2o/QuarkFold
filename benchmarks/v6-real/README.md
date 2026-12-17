@@ -1,6 +1,8 @@
 # V6 on a mixed 10 GiB backup
 
-**[Latest comparison of document, Silesia and full restores](restore/README.md)** · Includes all six build orders and CLI timings.
+**[Latest Windows backup and source-code results](pipeline/README.md)** · Full extraction after creation took 2.05% less time, saved-archive extraction took 1.66% less time and compressed bytes were unchanged.
+
+**[Previous comparison of document, Silesia and full restores](restore/README.md)** · Includes all six build orders and CLI timings.
 
 **[Follow-up with three builds and longer document and source tests](reader/README.md)** · The original comparison follows below.
 

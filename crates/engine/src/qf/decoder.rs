@@ -15,6 +15,7 @@ struct Block {
     retain: bool,
     kind: u8,
     len: usize,
+    packed: usize,
     crc: u32,
     payload: Vec<u8>,
     bytes: Vec<u8>,
@@ -27,6 +28,7 @@ impl Block {
             retain: false,
             kind: RAW,
             len: 0,
+            packed: 0,
             crc: 0,
             payload: vec![],
             bytes: vec![],
@@ -78,6 +80,7 @@ impl Block {
             }
             self.bytes = Vec::new();
         }
+        let zstd = matches!(kind, ZSTD | DELTA16 | SHUFFLE | super::hybrid::BRANCH);
         // A slightly larger payload must not double every recycled allocation.
         if self.payload.capacity() < packed {
             // Slots normally return after one queue rotation. Nearby indexed
@@ -85,7 +88,7 @@ impl Block {
             // Patches may change the rotation, so use this only as a capacity
             // hint. Never exceed the current frame's rounded buffer budget.
             let reserve = if packed >= 256 << 10
-                && matches!(kind, ZSTD | DELTA16 | SHUFFLE | super::hybrid::BRANCH)
+                && zstd
                 && let Some((frames, stride)) = plan
             {
                 let limit = self.len.min(packed * 2);
@@ -102,13 +105,19 @@ impl Block {
             };
             self.payload = Vec::with_capacity(reserve.next_multiple_of(64 << 10));
         }
-        self.payload.resize(packed, 0);
-        input.read_exact(&mut self.payload)
+        // Keep the initialized tail of recycled Zstd inputs. Shrinking the
+        // vector would zero that tail on the next grow just before read_exact
+        // overwrites it. Other codecs still use the full vector as input.
+        if !zstd || self.payload.len() < packed {
+            self.payload.resize(packed, 0);
+        }
+        self.packed = packed;
+        input.read_exact(&mut self.payload[..packed])
     }
 
     fn matches(&self, frame: &Frame) -> bool {
         self.len == frame.raw as usize
-            && self.payload.len() == frame.packed as usize
+            && self.packed == frame.packed as usize
             && self.crc == frame.crc
     }
 
@@ -144,14 +153,15 @@ impl Block {
             RAW => std::mem::swap(&mut self.bytes, &mut self.payload),
             ROWS => self.bytes = rows::decode(&self.payload, self.len)?,
             ZSTD | DELTA16 | SHUFFLE | super::hybrid::BRANCH => {
+                let payload = &self.payload[..self.packed];
                 let (stride, data) = if self.kind == SHUFFLE {
-                    let stride = usize::from(self.payload[0]);
+                    let stride = usize::from(payload[0]);
                     if !(2..=64).contains(&stride) || stride > self.len {
                         return Err(invalid());
                     }
-                    (stride, &self.payload[1..])
+                    (stride, &payload[1..])
                 } else {
-                    (0, self.payload.as_slice())
+                    (0, payload)
                 };
                 // Zstd initializes Vec capacity directly. Still cap the
                 // output at the declared length for a larger recycled slot.
@@ -239,6 +249,7 @@ pub(super) fn decode_independent(
     let mut block = Block::new()?;
     block.kind = kind;
     block.payload = payload.into_owned();
+    block.packed = block.payload.len();
     block.len = len;
     block.crc = crc;
     Ok(block.decode()?.bytes)
@@ -927,6 +938,7 @@ fn shuffled_frames_use_spent_storage_and_check_the_restored_bytes() -> io::Resul
         let mut block = Block::new()?;
         block.kind = SHUFFLE;
         block.len = data.len();
+        block.packed = payload.len() + 1;
         block.crc = crc32fast::hash(&data);
         for recycle in [false, true] {
             block.payload = Vec::with_capacity(if recycle {
@@ -994,6 +1006,46 @@ fn indexed_slot_lookahead_is_bounded_and_never_reads_future_bytes() -> io::Resul
 
 #[cfg(test)]
 #[test]
+fn zstd_input_reuses_initialized_space_but_only_decodes_current_bytes() -> io::Result<()> {
+    let raw = vec![42; 8192];
+    let packed = zstd::bulk::compress(&raw, 1)?;
+    let mut frame = Frame {
+        raw: raw.len() as u32,
+        packed: packed.len() as u32,
+        crc: crc32fast::hash(&raw),
+    };
+    let mut wire = Vec::new();
+    for n in [frame.raw, frame.packed, frame.crc] {
+        wire.extend(n.to_le_bytes());
+    }
+    wire.extend(&packed);
+    let mut block = Block::new()?;
+    block.payload = vec![0xaa; raw.len()];
+    let ptr = block.payload.as_ptr();
+    block.load(&mut wire.as_slice(), ZSTD, false, true)?;
+    assert!(block.matches(&frame));
+    assert_eq!(block.payload.as_ptr(), ptr);
+    assert_eq!(block.payload.len(), raw.len());
+    assert_eq!(block.payload[packed.len()], 0xaa);
+    block = block.decode()?;
+    assert_eq!(block.bytes, raw);
+
+    // Even when the missing byte is still in the slot, it must come from
+    // the stream. A short body and a short declared length must both fail.
+    wire.pop();
+    assert!(block.load(&mut wire.as_slice(), ZSTD, false, true).is_err());
+    frame.packed -= 1;
+    wire[4..8].copy_from_slice(&frame.packed.to_le_bytes());
+    block.load(&mut wire.as_slice(), ZSTD, false, true)?;
+    assert!(block.matches(&frame));
+    frame.packed += 1;
+    assert!(!block.matches(&frame));
+    assert!(block.decode().is_err());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 fn zstd_slot_reuse_checks_exact_output_and_crc() -> io::Result<()> {
     let mut block = Block::new()?;
     for n in [65537, 65537, 1024, 65538] {
@@ -1002,6 +1054,7 @@ fn zstd_slot_reuse_checks_exact_output_and_crc() -> io::Result<()> {
         block.len = n;
         block.crc = crc32fast::hash(&bytes);
         block.payload = zstd::bulk::compress(&bytes, 1)?;
+        block.packed = block.payload.len();
         block = block.decode()?;
         assert_eq!(block.bytes, bytes);
     }
