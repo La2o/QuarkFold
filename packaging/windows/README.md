@@ -2,11 +2,11 @@
 
 [Windows x64 Setup](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64-Setup.exe) · [Portable ZIP](https://github.com/La2o/QuarkFold/releases/latest/download/QuarkFold-Windows-x64.zip) · [Desktop guide](../../docs/desktop/README.md) · [Release checksums](https://github.com/La2o/QuarkFold/releases/latest/download/SHA256SUMS.txt)
 
-## Next installer
+## Setup from 0.11.1
 
 On Windows 11, the modern File Explorer menu is part of the required program component. Setup and in-app updates check its status and version. If it needs installing or updating, Windows requests administrator approval for the embedded unsigned MSIX. Approve for the same Windows account. Cancelling stops the upgrade before the app is replaced. The checkbox affects only the classic menu. Uninstall removes the matching managed package. Portable ZIPs remain registration-free.
 
-## Published 0.11.0 packages
+## Older packages through 0.11.0
 
 | Package | What it provides | How to update |
 | --- | --- | --- |

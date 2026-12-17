@@ -178,6 +178,10 @@ mod tests {
                 ] {
                     view::visible_label(&output, tr(&ctx, key));
                 }
+                app.selected.insert(0);
+                let output = ctx.run(view::compact_input(1.), |ctx| app.panels(ctx));
+                view::visible_label(&output, tr(&ctx, "Clear selection"));
+                app.clear_selection();
                 app.pending = vec![root.clone()];
                 app.format = Some(Format::Qf);
                 let mut render = || ctx.run(view::compact_input(1.), |ctx| app.dialogs(ctx));

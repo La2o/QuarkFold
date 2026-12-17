@@ -223,6 +223,15 @@ fn section(ui: &mut Ui, text: &str) {
 
 impl App {
     pub fn panels(&mut self, ctx: &Context) {
+        if !self.selected.is_empty()
+            && self.browser_ready()
+            && !self.queue.showing()
+            && !ctx.wants_keyboard_input()
+            && !Popup::is_any_open(ctx)
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.clear_selection();
+        }
         let c = Palette::new(self.dark);
         TopBottomPanel::top("tools")
             .show_separator_line(false)
@@ -511,6 +520,7 @@ impl App {
                     );
                     let width = (ui.available_width()
                         - 402.
+                        - if self.selected.is_empty() { 0. } else { 160. }
                         - if self.destination.is_some() { 90. } else { 0. })
                     .max(80.);
                     ui.allocate_ui(vec2(width, 30.), |ui| {
@@ -528,6 +538,14 @@ impl App {
                         let idle = self.can_update();
                         self.updates.button(ui, idle);
                         ui.separator();
+                        if !self.selected.is_empty()
+                            && ui
+                                .button(tr(ctx, "Clear selection"))
+                                .on_hover_text("Esc")
+                                .clicked()
+                        {
+                            self.clear_selection();
+                        }
                         ui.label(
                             RichText::new(format!(
                                 "{}  {}    ·    {}  {}",
@@ -1175,6 +1193,53 @@ fn creation_actions_fit_the_minimum_window_in_both_themes() {
                 "{label} must remain visible"
             );
         }
+    }
+}
+
+#[test]
+fn clearing_browser_selection_reopens_add_picker() {
+    for keyboard in [true, false] {
+        let ctx = Context::default();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let mut app = App::with_args(&ctx, std::iter::empty());
+        app.browse(root);
+        app.selected.extend([0, 1]);
+        app.anchor = Some(1);
+        let mut render = |events| {
+            ctx.run(
+                RawInput {
+                    events,
+                    ..compact_input(1.)
+                },
+                |ctx| app.panels(ctx),
+            )
+        };
+        let _ = render(vec![]);
+        let pos = visible_label(&render(vec![]), "Clear selection");
+        if keyboard {
+            render(vec![Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+        } else {
+            for pressed in [true, false] {
+                render(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+        }
+        assert!(app.selected.is_empty() && app.anchor.is_none());
+        app.add();
+        assert!(app.picker.is_some() && app.pending.is_empty());
     }
 }
 

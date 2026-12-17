@@ -6,10 +6,10 @@
 
 ## Run and inspect
 
-Select **Desktop release check → Run workflow** on the branch or existing release tag to inspect. The optional expected tag must equal `v` plus the numeric workspace version. A tag selected as the workflow ref must also match. For example, on the 0.11.0 development branch run
+Select **Desktop release check → Run workflow** on the branch or existing release tag to inspect. The optional expected tag must equal `v` plus the numeric workspace version. A tag selected as the workflow ref must also match. For example, on the 0.11.1 development branch run
 
 ```sh
-gh workflow run release-check.yml --ref main -f expected_tag=v0.11.0
+gh workflow run release-check.yml --ref main -f expected_tag=v0.11.1
 ```
 
 Record the run ID and full commit SHA. Check the **review** job summary for that SHA and the candidate hashes. Use the combined `unsigned-review-<commit-sha>` artifact within seven days. In a new directory on Linux, run
