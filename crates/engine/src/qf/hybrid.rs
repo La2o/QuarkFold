@@ -157,19 +157,25 @@ impl Task {
             here.anchors();
             return found;
         }
-        let mut index = std::collections::HashMap::new();
-        for (back, src) in &self.prior {
+        // Frames are at most 4 MiB and the window is eight frames. Store
+        // compact positions instead of a reference and two word-sized fields.
+        // Keep the first occurrence, including when a word repeats in a frame.
+        let capacity = self.prior.iter().map(|(_, p)| p.anchors().len()).sum();
+        let mut index = std::collections::HashMap::with_capacity(capacity);
+        for (i, (_, src)) in self.prior.iter().enumerate() {
             for &(key, y) in src.anchors() {
-                index.entry(key).or_insert((*back, src, y));
+                index.entry(key).or_insert((i as u8, y as u32));
             }
         }
         for &(key, x) in here.anchors() {
             if x < lower {
                 continue;
             }
-            if let Some(&(back, src, y)) = index.get(&key)
-                && let Some(m) = extend(&here.bytes, &src.bytes, x, y, lower, back)
-            {
+            let Some(&(i, y)) = index.get(&key) else {
+                continue;
+            };
+            let (back, src) = &self.prior[i as usize];
+            if let Some(m) = extend(&here.bytes, &src.bytes, x, y as usize, lower, *back) {
                 lower = m.start + m.len;
                 found.push(m);
             }
@@ -178,49 +184,53 @@ impl Task {
     }
 
     fn patch(&self, raw: &[u8], hits: &[Match], out: &mut Vec<u8>) -> io::Result<()> {
-        let mut literals = Vec::new();
-        let mut next = 0;
         out.extend_from_slice(&(hits.len() as u16).to_le_bytes());
         for m in hits {
-            literals.extend_from_slice(&raw[next..m.start]);
-            next = m.start + m.len;
             out.push(m.back);
             for v in [m.start, m.source, m.len] {
                 out.extend_from_slice(&(v as u32).to_le_bytes());
             }
         }
-        literals.extend_from_slice(&raw[next..]);
+        // Gather literals directly into the worker's existing output slot.
+        // Incompressible residuals already occupy their final positions.
+        let tag = out.len();
+        out.push(0);
+        let mut next = 0;
+        for m in hits {
+            out.extend_from_slice(&raw[next..m.start]);
+            next = m.start + m.len;
+        }
+        out.extend_from_slice(&raw[next..]);
+        let literals = &out[tag + 1..];
+        if literals.len() < 512 {
+            return Ok(());
+        }
         // Only pay for a shared dictionary on compressible residuals.
         // Select the tail from the largest confirmed match, not the last block.
-        let mut kind = 0;
-        let mut payload = literals.as_slice();
-        let plain;
-        let shared;
-        if literals.len() >= 512 {
-            plain = zstd::bulk::compress(&literals, 3)?;
-            if plain.len() < payload.len() {
-                kind = 1;
-                payload = &plain;
-            }
-            if let Some(best) = hits.iter().max_by_key(|m| m.len)
-                && literals.len() >= 8192
-                && payload.len() * 10 < literals.len() * 9
-                && let Some((_, piece)) = self.prior.iter().find(|(b, _)| *b == best.back)
-                && let Some(dict) = dictionary(&piece.bytes)
-            {
-                let sample = &literals[..8192];
-                let mut coder = Compressor::with_dictionary(3, dict)?;
-                if coder.compress(sample)?.len() * 10 < zstd::bulk::compress(sample, 3)?.len() * 9 {
-                    shared = coder.compress(&literals)?;
-                    if shared.len() < payload.len() {
-                        kind = 1 + best.back;
-                        payload = &shared;
-                    }
+        let mut payload = zstd::bulk::compress(literals, 3)?;
+        if payload.len() >= literals.len() {
+            return Ok(());
+        }
+        let mut kind = 1;
+        if literals.len() >= 8192
+            && payload.len() * 10 < literals.len() * 9
+            && let Some(best) = hits.iter().max_by_key(|m| m.len)
+            && let Some((_, piece)) = self.prior.iter().find(|(b, _)| *b == best.back)
+            && let Some(dict) = dictionary(&piece.bytes)
+        {
+            let sample = &literals[..8192];
+            let mut coder = Compressor::with_dictionary(3, dict)?;
+            if coder.compress(sample)?.len() * 10 < zstd::bulk::compress(sample, 3)?.len() * 9 {
+                let shared = coder.compress(literals)?;
+                if shared.len() < payload.len() {
+                    kind = 1 + best.back;
+                    payload = shared;
                 }
             }
         }
-        out.push(kind);
-        out.extend_from_slice(payload);
+        out[tag] = kind;
+        out.truncate(tag + 1);
+        out.extend_from_slice(&payload);
         Ok(())
     }
 
@@ -477,23 +487,43 @@ pub(super) fn restore_with<'a>(
         left -= n;
     }
     let [kind] = take(&mut data)?;
-    let decoded;
-    let mut remaining = if kind != 0 {
+    if kind != 0 {
         let dict = if kind == 1 {
             &[][..]
         } else {
             dictionary(history(kind - 1)?).ok_or_else(invalid)?
         };
-        decoded = zstd::bulk::Decompressor::with_dictionary(dict)?.decompress(data, left)?;
-        decoded.as_slice()
-    } else {
-        data
-    };
+        // Decode into the final buffer's tail. Each reference fills part
+        // of the gap between the write cursor and the unread literals.
+        // The trailing literals are already in their final positions.
+        if out.capacity() < len {
+            *out = vec![0; len];
+        } else {
+            out.resize(len, 0);
+        }
+        let mut read = len - left;
+        let n = zstd::bulk::Decompressor::with_dictionary(dict)?
+            .decompress_to_buffer(data, &mut out[read..])?;
+        if n != left {
+            return Err(invalid());
+        }
+        let mut write = 0;
+        for (start, bytes) in copies {
+            let gap = start - write;
+            out.copy_within(read..read + gap, write);
+            read += gap;
+            write = start + bytes.len();
+            debug_assert!(write <= read);
+            out[start..write].copy_from_slice(bytes);
+        }
+        return Ok(());
+    }
+    let mut remaining = data;
     if remaining.len() != left {
         return Err(invalid());
     }
     out.clear();
-    out.reserve(len);
+    out.reserve_exact(len);
     for (start, bytes) in copies {
         let (prefix, rest) = remaining.split_at(start - out.len());
         out.extend_from_slice(prefix);
@@ -554,6 +584,66 @@ mod tests {
         let mut different = vec![0; source.len()];
         different[200..208].copy_from_slice(&source[200..208]);
         assert!(extend(&source, &different, 200, 200, 0, 1).is_none());
+    }
+
+    #[test]
+    fn patch_reuses_output_with_overlapping_literals() {
+        let source = noise(65536);
+        let prior = VecDeque::from([source.clone()]);
+        let task = History::default().prepare(&source, 3);
+        // Both gaps exceed the remaining copy bytes, so each move overlaps.
+        let hits = [
+            Match {
+                start: 16384,
+                source: 900,
+                len: MIN,
+                back: 1,
+            },
+            Match {
+                start: 40960,
+                source: 7000,
+                len: MIN,
+                back: 1,
+            },
+        ];
+        let mut packed = Vec::with_capacity(65536);
+        let mut restored = Vec::new();
+        for literals in [vec![23; 57344], noise(57344), vec![79; 57344]] {
+            let mut raw = literals[..16384].to_vec();
+            raw.extend_from_slice(&source[900..900 + MIN]);
+            raw.extend_from_slice(&literals[16384..36864]);
+            raw.extend_from_slice(&source[7000..7000 + MIN]);
+            raw.extend_from_slice(&literals[36864..]);
+            packed.clear();
+            task.patch(&raw, &hits, &mut packed).unwrap();
+            let plain = zstd::bulk::compress(&literals, 3).unwrap();
+            if plain.len() < literals.len() {
+                assert_eq!(packed[28], 1);
+                assert_eq!(&packed[29..], plain.as_slice());
+                assert!(restore(&packed, raw.len() - 1, &prior, &mut restored).is_err());
+                assert!(restore(&packed, raw.len() + 1, &prior, &mut restored).is_err());
+            } else {
+                assert_eq!(packed[28], 0);
+                assert_eq!(&packed[29..], literals.as_slice());
+            }
+            restore(&packed, raw.len(), &prior, &mut restored).unwrap();
+            assert_eq!(restored, raw);
+        }
+    }
+
+    #[test]
+    fn repeated_anchors_keep_nearest_frame_and_first_offset() {
+        let source = noise(1 << 17);
+        let mut history = History::default();
+        history.prepare(&source, 3);
+        history.prepare(&[0; 16384], 3);
+        history.prepare(&source, 3);
+        history.prepare(&[0; 16384], 3);
+        let task = history.prepare(&source, 3);
+        let hits = task.matches(task.present.as_ref().unwrap());
+        assert_eq!(hits.len(), 1);
+        let m = &hits[0];
+        assert_eq!((m.start, m.source, m.len, m.back), (0, 0, source.len(), 2));
     }
 
     #[test]

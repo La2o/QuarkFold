@@ -146,6 +146,9 @@ impl Directory {
             "QFold directory checksum failed"
         );
         let data = zstd::bulk::decompress(&buf, raw as usize)?;
+        // Directory validation builds a temporary set of normalized paths.
+        // Release the packed bytes before that set grows.
+        drop(buf);
         ensure!(data.len() == raw as usize, "Wrong QFold directory size");
         let mut s = &data[..];
         let count = u32::from_le_bytes(take(&mut s)?) as usize;
@@ -189,6 +192,11 @@ impl Directory {
                 3 if size >= 65536 && (29..size).contains(&extra) => (Kind::Recipe(extra), extra),
                 _ => anyhow::bail!("Invalid QFold record"),
             };
+            if i == records.capacity() && count - i < i {
+                // Keep gradual growth for untrusted counts, but bound the
+                // last allocation to the actual number of records.
+                records.reserve_exact(count - i);
+            }
             records.push(Record {
                 entry,
                 mtime,

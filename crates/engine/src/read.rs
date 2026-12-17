@@ -151,6 +151,31 @@ fn staged(
     let summary = run(&mut scan)?;
     // Children and symbolic links change parent timestamps. Apply directory
     // metadata last, keeping the owner able to clean up on cancellation.
+    // On Windows the indexed reader has finished creating all children.
+    // Setting a directory time changes no child names or parent access modes.
+    // Apply these independent operations in a bounded pool on large trees.
+    #[cfg(windows)]
+    if scan.indexed
+        && scan.directories.len() >= 256
+        && job.options.threads > 1
+        && let Ok(pool) = rayon::ThreadPoolBuilder::new()
+            .num_threads(job.options.threads.min(4))
+            .build()
+    {
+        use rayon::prelude::*;
+        pool.install(|| {
+            scan.directories
+                .par_iter()
+                .try_for_each(|(dir, mtime, _)| -> Result<()> {
+                    job.check()?;
+                    if let Some(time) = mtime {
+                        fs::set_times(dir, fs::FileTimes::new().set_modified((*time).into()))?;
+                    }
+                    Ok(())
+                })
+        })?;
+        scan.directories.clear();
+    }
     scan.directories
         .sort_unstable_by_key(|(path, _, _)| std::cmp::Reverse(path.components().count()));
     for (dir, mtime, _mode) in scan.directories {
@@ -282,7 +307,7 @@ impl<'a> Scan<'a> {
         name: &str,
         size: u64,
         dir: bool,
-        (mtime, _mode): (Option<FileTime>, Option<u32>),
+        metadata: (Option<FileTime>, Option<u32>),
         parse_on_list: bool,
         write: impl FnOnce(&mut Target) -> Result<()>,
     ) -> Result<()> {
@@ -311,9 +336,40 @@ impl<'a> Scan<'a> {
                 return Ok(());
             }
         }
+        self.write_validated(clean, size, dir, metadata, write)
+    }
+
+    // Callers must register the original path and sizes through Index before
+    // passing them here. Indexed QFold does that for the entire directory
+    // before extraction, while streaming formats register one member at a time.
+    fn write_validated(
+        &mut self,
+        clean: &str,
+        size: u64,
+        dir: bool,
+        (mtime, _mode): (Option<FileTime>, Option<u32>),
+        write: impl FnOnce(&mut Target) -> Result<()>,
+    ) -> Result<()> {
         let path = self.stage.map(|base| base.join(clean));
         if let Some(p) = &path {
-            fs::create_dir_all(if dir { p } else { p.parent().unwrap() })?;
+            // Many indexed files immediately follow their directory. Avoid
+            // issuing a redundant create for an already staged parent. A
+            // selection or a child preceding its parent still needs mkdir.
+            let parent = if dir {
+                p.as_path()
+            } else {
+                p.parent().unwrap()
+            };
+            if !self.indexed
+                || dir
+                || !(self.stage == Some(parent)
+                    || self
+                        .directories
+                        .last()
+                        .is_some_and(|(last, _, _)| last == parent))
+            {
+                fs::create_dir_all(parent)?;
+            }
         }
         if dir {
             if let Some(path) = path

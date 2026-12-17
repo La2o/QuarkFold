@@ -4,6 +4,11 @@
 
 ## Next desktop update · local development
 
+- [x] [Compare stable v6 on a 9.99 GiB mixed folder](benchmarks/v6-real/README.md). Borrow v7’s bounded workspace reuse, release redundant indexes and rebuild patches in their output buffers. Skip repeated parent creation and batch Windows directory timestamps. On this PC median creation time fell from 7.89 to 7.71 seconds, peak creation memory fell from 192.45 to 182.57 MiB and full extraction time fell from 10.93 to 9.88 seconds. All ten mixed archives were byte-identical. Results vary by workload.
+- [ ] Repeat the mixed-folder run on a second drive and another CPU. Check the slower source code and document restores. In 24 more pairs the document median increased 18.44%, with a median change of +0.86 ms within pairs.
+- [x] [Profile KittenRed’s block threshold on the same backup](benchmarks/v6-real/README.md#what-kittenred-suggests-for-v6). No compressed v6 frame saved fewer than 128 bytes. Keep the current rule.
+- [ ] Test batched validation of patch copies and the cost of decoding equal-size matches on a backup with many versions. Track dependencies, archive bytes and whole-folder restore time before changing the stable reader.
+
 - [x] Make **Add** accept files and folders together. Test multi-selection, double-click navigation, cancellation and the existing direct selection shortcut.
 - [x] Add [compression sliders](docs/desktop/README.md#choose-a-compression-level) for nine formats. Keep manual levels out of comparisons. Check the XZ level 9 dictionary and restore bytes for every adjustable format. Check unsupported levels before creating output.
 - [x] Simplify creation hints and translate the new controls in Spanish, Arabic, German and French. Check the picker and level controls at 830 × 480 in light and dark themes.

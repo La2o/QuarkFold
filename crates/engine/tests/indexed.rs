@@ -323,3 +323,37 @@ fn selected_small_file_checks_every_dense_frame_before_publication() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn v6_wide_directory_times_survive_parallel_and_serial_restores() -> Result<()> {
+    use std::time::{Duration, UNIX_EPOCH};
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("wide");
+    let stamp = |n: u64| UNIX_EPOCH + Duration::from_secs(1_650_000_000 + 2 * n);
+    for n in 0..260 {
+        let sub = source.join(n.to_string());
+        fs::create_dir_all(&sub)?;
+        fs::write(sub.join("one"), n.to_string())?;
+        fs::write(sub.join("two"), b"sample")?;
+        fs::set_times(sub, fs::FileTimes::new().set_modified(stamp(n)))?;
+    }
+    fs::set_times(&source, fs::FileTimes::new().set_modified(stamp(260)))?;
+    let archive = dir.path().join("test.qfold");
+    create(&archive, &[source], &Job::default())?;
+    for workers in [1, 4] {
+        let mut job = Job::default();
+        job.options.threads = workers;
+        let dest = dir.path().join(format!("restore-{workers}"));
+        let summary = extract(&archive, &dest, &job)?;
+        assert_eq!(summary.count, 781);
+        let root = dest.join("wide");
+        assert_eq!(fs::metadata(&root)?.modified()?, stamp(260));
+        for n in 0..260 {
+            let sub = root.join(n.to_string());
+            assert_eq!(fs::metadata(&sub)?.modified()?, stamp(n));
+            assert_eq!(fs::read_to_string(sub.join("one"))?, n.to_string());
+            assert_eq!(fs::read(sub.join("two"))?, b"sample");
+        }
+    }
+    Ok(())
+}
