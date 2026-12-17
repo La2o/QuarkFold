@@ -41,7 +41,7 @@ def prepare(a, case):
         env[TRUST] = trust
     start = time.perf_counter_ns()
     r = subprocess.run(
-        [a.lab, "plan-sha" if a.sha else "plan", paths["compact"], out],
+        [a.lab, "plan-sha" if a.sha else "plan-deep", paths["compact"], out],
         env=env,
         check=True,
         stdout=subprocess.PIPE,
