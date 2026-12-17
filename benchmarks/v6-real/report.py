@@ -88,7 +88,8 @@ def label(case, path, labels):
     if (
         labels
         and case == "mix"
-        and path.stem in ("versions", "silesia", "documents", "sources", "mixed")
+        and path.stem
+        in ("versions", "silesia", "documents", "sources", "mixed", "tables")
     ):
         return path.stem
     if labels and case.startswith("group-"):
@@ -165,9 +166,9 @@ def show(paths, labels=False):
 
 def fixed_report(path, labels):
     print(
-        "| Input | Before ms | After ms | Before MiB/s | After MiB/s | Time change | Paired change ms | After wins |"
+        "| Input | Before ms | After ms | Before MiB/s | After MiB/s | Time change | Paired change ms | After wins | Peak MiB (before → after) |"
     )
-    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for case, rows in read(path, fixed=True):
         case = label(case, path, labels)
         old, new = (
@@ -180,9 +181,15 @@ def fixed_report(path, labels):
             pair = {r["build"]: float(r["extract_ms"]) for r in rows[i : i + 2]}
             changes.append(pair["after"] - pair["before"])
         wins = sum(delta < 0 for delta in changes)
+        peak = "—"
+        if all(r.get("extract_peak_kib") for r in rows[2:]):
+            peak = " → ".join(
+                f"{median(float(r['extract_peak_kib']) for r in rows[2:] if r['build'] == name) / 1024:.2f}"
+                for name in ("before", "after")
+            )
         print(
             f"| {case} | {old:,.2f} | {new:,.2f} | {size / old:,.2f} | {size / new:,.2f} | {new / old - 1:+.2%} |"
-            f" {median(changes):+.2f} | {wins}/{len(changes)} |"
+            f" {median(changes):+.2f} | {wins}/{len(changes)} | {peak} |"
         )
 
 
