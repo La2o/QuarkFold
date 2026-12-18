@@ -42,9 +42,10 @@ def measure(args):
     for preset in ([args.pair] if args.pair else ("small", "balanced")):
         path = archives / f"{src.name}-{preset}.qfold"
         candidate = archives / f"{src.name}-{preset}-new.qfold"
-        if args.compare_small and preset == "small":
+        compare = args.compare_small if preset == "small" else args.compare_balanced
+        if compare:
             if candidate.stat().st_size > path.stat().st_size:
-                raise ValueError("Small regressed in size")
+                raise ValueError(f"{preset} regressed in size")
             cross_checks.extend([(before, candidate), (after, path)])
         elif digest(path) != digest(candidate):
             raise ValueError(f"Writer changed {preset} archive bytes")
@@ -102,6 +103,8 @@ if __name__ == "__main__":
         parser.add_argument("--" + arg, required=True, type=Path)
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--compare-balanced", action="store_true",
+                        help="Use each writer's Balanced output, reject growth and cross-restore")
     parser.add_argument("--compare-small", action="store_true",
                         help="Use each writer's Small output, reject growth and cross-restore")
     parser.add_argument("--pair", choices=("balanced", "small"),
@@ -109,4 +112,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.compare_small and args.pair == "balanced":
         parser.error("--compare-small needs both Small archives")
+    if args.compare_balanced and args.pair == "small":
+        parser.error("--compare-balanced needs both Balanced archives")
     measure(args)

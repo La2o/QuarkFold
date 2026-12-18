@@ -1,0 +1,5 @@
+case,preset,frames,marked_before,marked_after,changed_payloads,smaller_frames,payload_savings,archive_savings
+mix,balanced,224,144,45,17,17,1259256,1259238
+mix,small,863,436,83,0,0,0,0
+silesia,balanced,68,4,0,0,0,0,0
+silesia,small,106,9,0,0,0,0,0

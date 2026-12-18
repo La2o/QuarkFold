@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 use zstd::bulk::Compressor;
-pub(super) const RETAIN: u8 = 128;
+pub(crate) const RETAIN: u8 = 128;
 pub(super) const PATCH: u8 = 5;
 pub(super) const PACKED_ROWS: u8 = 6;
 pub(super) const FOUR: u8 = 7;
@@ -208,7 +208,7 @@ impl Task {
         found
     }
 
-    fn patch(&self, raw: &[u8], hits: &[Match], out: &mut Vec<u8>) -> io::Result<()> {
+    fn raw_patch(raw: &[u8], hits: &[Match], out: &mut Vec<u8>) -> usize {
         out.extend_from_slice(&(hits.len() as u16).to_le_bytes());
         for m in hits {
             out.push(m.back);
@@ -226,6 +226,11 @@ impl Task {
             next = m.start + m.len;
         }
         out.extend_from_slice(&raw[next..]);
+        tag
+    }
+
+    fn patch(&self, raw: &[u8], hits: &[Match], out: &mut Vec<u8>) -> io::Result<()> {
+        let tag = Self::raw_patch(raw, hits, out);
         let literals = &out[tag + 1..];
         if literals.len() < 512 {
             return Ok(());
@@ -264,6 +269,8 @@ impl Task {
         raw: &[u8],
         encoder: &mut Compressor<'_>,
         out: &mut Vec<u8>,
+        backup: &mut Option<Vec<u8>>,
+        serial: bool,
     ) -> io::Result<Option<u8>> {
         if let Some(here) = &self.present {
             let hits = self.matches(here);
@@ -271,6 +278,50 @@ impl Task {
                 self.patch(raw, &hits, out)?;
                 return Ok(Some(PATCH));
             }
+            // Sparse matches can still save tens of KiB in binary data.
+            // Keep the ordinary Balanced choice unless the complete patch
+            // beats it, including any transforms tried later in the slot.
+            if self.level == 3 && !hits.is_empty() {
+                let choice = self.independent(raw, encoder, out)?;
+                if choice == Some(RAW) {
+                    // Every match saves at least MIN bytes for a 13-byte
+                    // command. The full frame already failed the Zstd probe.
+                    Self::raw_patch(raw, &hits, out);
+                    return Ok(Some(PATCH));
+                }
+                // Multiple large, concurrent residual encodes can pin a full
+                // extra frame per worker. Compare the literal-only patch
+                // directly when the independent choice is already known.
+                if !serial {
+                    let saved = hits.iter().map(|m| m.len - COPY_BYTES).sum::<usize>();
+                    if choice.is_some() && raw.len() - saved + 3 < out.len() {
+                        out.clear();
+                        Self::raw_patch(raw, &hits, out);
+                        return Ok(Some(PATCH));
+                    }
+                    return Ok(choice);
+                }
+                let mut patch = Vec::with_capacity(raw.len());
+                self.patch(raw, &hits, &mut patch)?;
+                if choice.is_none() {
+                    *backup = Some(patch);
+                } else if patch.len() < out.len() {
+                    *out = patch;
+                    return Ok(Some(PATCH));
+                }
+                return Ok(choice);
+            }
+        }
+        self.independent(raw, encoder, out)
+    }
+
+    fn independent(
+        &self,
+        raw: &[u8],
+        encoder: &mut Compressor<'_>,
+        out: &mut Vec<u8>,
+    ) -> io::Result<Option<u8>> {
+        if self.present.is_some() {
             // A broad alphabet alone cannot rule out local repetition.
             // Use a fast full-block pass before deciding to store raw bytes.
             if raw.len() >= 65536
@@ -349,10 +400,8 @@ impl Task {
             && let Some(data) = rows::encode(raw)
             && data.len() * 6 < raw.len()
         {
-            let packed = zstd::bulk::compress(&data, 1)?;
-            if packed.len() + 4 < data.len() {
-                out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-                out.extend_from_slice(&packed);
+            if let Some(packed) = rows::pack_smaller(&data, data.len())? {
+                *out = packed;
                 return Ok(Some(PACKED_ROWS));
             }
             out.extend_from_slice(&data);
@@ -681,6 +730,52 @@ mod tests {
     }
 
     #[test]
+    fn balanced_preserves_sparse_reuse_below_the_direct_patch_cutoff() -> io::Result<()> {
+        const FRAME: usize = 2 << 20;
+        const REUSED: usize = 96 << 10;
+        let mut source = noise(2 * FRAME);
+        let mut next = source.split_off(FRAME);
+        next[..REUSED].copy_from_slice(&source[..REUSED]);
+        let mut history = History::default();
+        history.prepare(&source, 3);
+        let task = history.prepare(&next, 3);
+        let mut coder = Compressor::new(3)?;
+        let mut packed = Vec::new();
+        assert_eq!(task.independent(&next, &mut coder, &mut packed)?, Some(RAW));
+        let mut backup = None;
+        let kind = task.encode(&next, &mut coder, &mut packed, &mut backup, true)?;
+        assert_eq!(kind, Some(PATCH));
+        assert!(backup.is_none());
+        assert!(packed.len() > FRAME - FRAME / 16);
+        assert!(packed.len() <= FRAME - REUSED + COPY_BYTES + 3);
+        let mut out = Vec::new();
+        let prior = VecDeque::from([source]);
+        restore(&packed, FRAME, &prior, &mut out)?;
+        assert_eq!(out, next);
+
+        // A compressible suffix leaves the decision to the slot. It needs
+        // the original data and an empty output for its independent pass.
+        next[FRAME - REUSED..].fill(0);
+        let mut history = History::default();
+        history.prepare(&prior[0], 3);
+        let task = history.prepare(&next, 3);
+        packed.clear();
+        let kind = task.encode(&next, &mut coder, &mut packed, &mut backup, true)?;
+        assert_eq!(kind, None);
+        assert!(packed.is_empty());
+        let candidate = backup.take().unwrap();
+        assert!(candidate.len() < coder.compress(&next)?.len());
+        // A pool must be able to continue the independent pass without a
+        // speculative residual allocation or bytes from a prior attempt.
+        let kind = task.encode(&next, &mut coder, &mut packed, &mut backup, false)?;
+        assert_eq!(kind, None);
+        assert!(packed.is_empty() && backup.is_none());
+        restore(&candidate, FRAME, &prior, &mut out)?;
+        assert_eq!(out, next);
+        Ok(())
+    }
+
+    #[test]
     fn small_patch_includes_every_byte_and_preserves_dense_ties() -> io::Result<()> {
         let source = noise(128 << 10);
         let mut shifted = vec![42; 57];
@@ -845,7 +940,7 @@ mod tests {
         let task = History::default().prepare(raw.as_bytes(), 3);
         let mut coder = Compressor::new(3).unwrap();
         let kind = task
-            .encode(raw.as_bytes(), &mut coder, &mut data)
+            .encode(raw.as_bytes(), &mut coder, &mut data, &mut None, true)
             .unwrap()
             .unwrap();
         match kind {

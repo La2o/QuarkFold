@@ -25,6 +25,7 @@ fn compressor(level: i32, serial: bool) -> io::Result<Compressor> {
 /// A slot travels with a block until it is written. Its buffers remain in
 /// order even when the worker has already started compressing another block.
 struct Slot {
+    serial: bool,
     restore_overhead: u8,
     hybrid: Option<super::hybrid::Task>,
     retain: bool,
@@ -46,6 +47,7 @@ impl Slot {
             .then(|| compressor(level, plan.workers == 1))
             .transpose()?;
         Ok(Self {
+            serial: plan.workers == 1,
             hybrid: None,
             restore_overhead: 0,
             retain: false,
@@ -149,8 +151,12 @@ impl Slot {
             Some(encoder) => encoder,
             None => self.encoder.insert(compressor(self.level, false)?),
         };
+        let balanced = self.hybrid.is_some() && matches!(self.level, 3..=5);
+        let mut patch = None;
         if let Some(task) = self.hybrid.take() {
-            if let Some(kind) = task.encode(raw, encoder, &mut self.packed)? {
+            if let Some(kind) =
+                task.encode(raw, encoder, &mut self.packed, &mut patch, self.serial)?
+            {
                 self.kind = kind;
                 return Ok(self);
             }
@@ -162,7 +168,7 @@ impl Slot {
                 )?
             {
                 self.kind = super::hybrid::BRANCH;
-                return Ok(self);
+                return Ok(self.with_patch(patch));
             }
         }
         let raw = self.raw.as_slice();
@@ -181,10 +187,20 @@ impl Slot {
                 && let Some(candidate) = rows::encode(raw)
                 && candidate.len() < best
             {
-                self.kind = ROWS;
-                self.packed.clear();
-                self.packed.extend_from_slice(&candidate);
-                return Ok(self);
+                // Tables with headers and mixed text can miss the dense-digit
+                // shortcut. Only wrap a winning row stream if it shrinks again.
+                if balanced
+                    && candidate.len() >= 1024
+                    && let Some(packed) = rows::pack_smaller(&candidate, candidate.len())?
+                {
+                    self.kind = super::hybrid::PACKED_ROWS;
+                    self.packed = packed;
+                } else {
+                    self.kind = ROWS;
+                    self.packed.clear();
+                    self.packed.extend_from_slice(&candidate);
+                }
+                return Ok(self.with_patch(patch));
             }
             if delta::promising(raw) {
                 let transformed = delta::forward(raw);
@@ -205,7 +221,22 @@ impl Slot {
                 }
             }
         }
-        Ok(self)
+        Ok(self.with_patch(patch))
+    }
+
+    fn with_patch(mut self, patch: Option<Vec<u8>>) -> Self {
+        let best = if self.kind == RAW {
+            self.raw.len()
+        } else {
+            self.packed.len()
+        };
+        if let Some(candidate) = patch
+            && candidate.len() < best
+        {
+            self.kind = super::hybrid::PATCH;
+            self.packed = candidate;
+        }
+        self
     }
 
     fn emit(&mut self, out: &mut dyn Write, checksum: &mut crc32fast::Hasher) -> io::Result<()> {
@@ -358,6 +389,21 @@ pub(crate) fn encode(
     version: u8,
     fill: impl FnOnce(&mut Encoder<'_>) -> anyhow::Result<()>,
 ) -> anyhow::Result<Vec<Frame>> {
+    encode_tracked(out, level, threads, bytes, version, None, fill)
+}
+
+/// A seekable stage can postpone setting RETAIN until a patch really uses
+/// the frame. Record just one tag per frame. Streaming and encrypted outputs
+/// keep the original conservative tags and need no second pass.
+pub(crate) fn encode_tracked<'a>(
+    out: &'a mut dyn Write,
+    level: i32,
+    threads: usize,
+    bytes: u64,
+    version: u8,
+    tags: Option<&'a mut Vec<u8>>,
+    fill: impl FnOnce(&mut Encoder<'_>) -> anyhow::Result<()>,
+) -> anyhow::Result<Vec<Frame>> {
     let plan = Plan::new(level, threads, bytes);
     // Long balanced jobs have enough parallel waves to amortize larger frames.
     let plan = if version == 6 && level == 12 {
@@ -399,6 +445,7 @@ pub(crate) fn encode(
         _ => MAGIC,
     })?;
     let mut writer = Encoder {
+        tags,
         checkpoint: None,
         restore_overhead: 0,
         out,
@@ -426,6 +473,7 @@ pub(crate) fn encode(
 }
 
 pub(crate) struct Encoder<'a> {
+    tags: Option<&'a mut Vec<u8>>,
     pub(crate) restore_overhead: u8,
     pub(crate) checkpoint: Option<std::sync::Arc<super::Cache>>,
     out: &'a mut dyn Write,
@@ -486,6 +534,19 @@ impl Encoder<'_> {
     }
 
     fn emit(&mut self, slot: &mut Slot) -> io::Result<()> {
+        if let Some(tags) = &mut self.tags {
+            use super::hybrid::{PATCH, RETAIN, WINDOW, dependencies};
+            if slot.kind == PATCH {
+                let mask = dependencies(slot.packed.as_slice())?;
+                for (i, tag) in tags.iter_mut().rev().take(WINDOW).enumerate() {
+                    if mask & (1 << i) != 0 {
+                        *tag |= RETAIN;
+                    }
+                }
+            }
+            tags.push(slot.kind);
+            slot.retain = false;
+        }
         if let Some(frames) = &mut self.frames {
             frames.push(Frame {
                 raw: slot.raw.len() as u32,
@@ -756,6 +817,68 @@ mod tests {
     }
 
     #[test]
+    fn indexed_tags_keep_only_actual_sources_across_a_flush() -> anyhow::Result<()> {
+        use super::super::{
+            Decoder,
+            hybrid::{PATCH, RETAIN, WINDOW},
+        };
+        use std::io::Read;
+        let mut seed = 137u64;
+        let mut random = || {
+            let mut data = vec![0u8; 128 << 10];
+            for word in data.as_chunks_mut::<8>().0 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                word.copy_from_slice(&seed.to_le_bytes());
+            }
+            data
+        };
+        let first = random();
+        let mut blocks = vec![first.clone()];
+        blocks.extend((1..WINDOW).map(|_| random()));
+        blocks.push(first);
+        let expected = blocks.concat();
+        for workers in [1, 3] {
+            let mut wire = Vec::new();
+            let mut tags = Vec::new();
+            let frames = encode_tracked(
+                &mut wire,
+                3,
+                workers,
+                expected.len() as u64,
+                6,
+                Some(&mut tags),
+                |w| {
+                    for (i, block) in blocks.iter().enumerate() {
+                        w.write_all(block)?;
+                        w.submit()?;
+                        if i == 2 {
+                            w.flush()?;
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
+            assert_eq!(tags.len(), WINDOW + 1);
+            assert_ne!(tags[0] & RETAIN, 0);
+            assert!(tags[1..].iter().all(|tag| tag & RETAIN == 0));
+            assert_eq!(tags[WINDOW], PATCH);
+            let mut offset = crate::indexed::V6.len();
+            for (tag, frame) in tags.into_iter().zip(&frames) {
+                assert_eq!(wire[offset], tag & !RETAIN);
+                wire[offset] = tag;
+                offset += 13 + frame.packed as usize;
+            }
+            let mut reader = Decoder::open(&wire[..], workers, Some(frames), 64)?;
+            let mut restored = Vec::new();
+            reader.read_to_end(&mut restored)?;
+            assert!(restored == expected);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn retained_binary_frames_survive_slot_reuse() -> anyhow::Result<()> {
         // Force both direct reads and partial fills beyond the history window.
         let mut seed = 37u64;
@@ -807,6 +930,31 @@ mod tests {
             print!("{b:02x}");
         }
         println!();
+        Ok(())
+    }
+
+    fn balanced_frame(raw: &[u8]) -> io::Result<Slot> {
+        let plan = Plan::new(3, 1, raw.len() as u64);
+        let mut slot = Slot::new(&plan, 0, raw.to_vec())?;
+        let mut history = super::super::hybrid::History::default();
+        slot.hybrid = Some(history.prepare_shared(&slot.raw, slot.level));
+        slot.compress()
+    }
+
+    #[test]
+    fn balanced_packs_rows_with_text_labels() -> io::Result<()> {
+        let text: String = (0..12000)
+            .map(|i| format!("time={:010},sensor={:08}\n", i + 1000000, i * 37 + i % 7))
+            .collect();
+        let raw = text.as_bytes();
+        let slot = balanced_frame(raw)?;
+        let plain = rows::encode(raw).unwrap();
+        assert_eq!(slot.kind, super::super::hybrid::PACKED_ROWS);
+        assert!(slot.packed.len() < plain.len());
+        assert_eq!(
+            super::super::hybrid::decode_rows(&slot.packed, raw.len())?,
+            raw
+        );
         Ok(())
     }
 }

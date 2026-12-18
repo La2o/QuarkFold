@@ -12,7 +12,12 @@ mod split_lab;
 const INLINE: u64 = 64 << 10;
 const BATCH: usize = 64;
 
-pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, v6: bool) -> Result<()> {
+pub(super) fn write(
+    out: &mut dyn Write,
+    sources: &[Source],
+    job: &Job,
+    v6: bool,
+) -> Result<Vec<(u64, u8)>> {
     let total = job.total.load(Relaxed);
     let dense = v6 && job.options.preset == Preset::Small;
     let (copies, recipes) = sections::indexed_plan(sources, job, v6)?;
@@ -52,7 +57,9 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, v6: bool
     let mut seen = HashMap::new();
     let level = Qf.compression_level(job.options.preset).unwrap() as i32;
     let version = if v6 { 6 } else { 5 };
-    let frames = qf::encode(out, level, threads, total, version, |stream| {
+    let mut tags = Vec::new();
+    let track = (v6 && !job.has_password()).then_some(&mut tags);
+    let frames = qf::encode_tracked(out, level, threads, total, version, track, |stream| {
         stream.checkpoint = job.checkpoint.clone();
         stream.restore_overhead = job.options.restore_overhead;
         // Align sizable files to independent frames in the Small preset.
@@ -172,5 +179,16 @@ pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, v6: bool
     })?;
     job.check()?;
     job.phase("Writing QFold index", sources.len());
-    dir.finish(out, &frames)
+    dir.finish(out, &frames)?;
+    // Header locations come exclusively from frames we just wrote. No input
+    // file data or user-supplied offset is ever used to seek the stage.
+    let mut offset = crate::indexed::V6.len() as u64;
+    let mut edits = Vec::new();
+    for (tag, frame) in tags.into_iter().zip(frames) {
+        if tag & qf::RETAIN != 0 {
+            edits.push((offset, tag));
+        }
+        offset += 13 + u64::from(frame.packed);
+    }
+    Ok(edits)
 }

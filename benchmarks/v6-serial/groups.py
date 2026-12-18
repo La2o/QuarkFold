@@ -16,15 +16,15 @@ def commands(args, folder, label):
     archive = args.work / f"{folder.name}-{label}.{'7z' if label == 'ultra' else 'qfold'}"
     if label == "ultra":
         return archive, [args.seven, "a", "-t7z", "-mmt=1", "-mx=9", "-ms=on", archive, folder.name]
-    cli = args.before if label == "previous" else args.after
-    preset = "balanced" if label == "balanced" else "small"
+    cli = args.before if label in ("previous", "previous-balanced") else args.after
+    preset = "balanced" if label in ("balanced", "previous-balanced") else "small"
     return archive, [cli, "create", archive, folder.name, "--preset", preset, "--threads", "1"]
 
 
 def prepare(args, folders):
     # Each process gets one logical CPU. Creation times under concurrent
     # load are excluded. Use a different, idle phase for restore times.
-    jobs = [(folder, label) for folder in folders for label in LABELS]
+    jobs = [(folder, label) for folder in folders for label in args.labels]
     cpus = sorted(os.sched_getaffinity(0))
 
     def worker(pair):
@@ -56,8 +56,13 @@ def restore(args, folders):
             snapshot = tree(folder)
             sizes = [x[0] for x in snapshot.values() if x]
             opponent = "previous" if args.previous else "ultra"
-            cases = ("small", opponent) if args.repeat else LABELS
-            for trial in range(11 if args.repeat else 5):
+            cases = ("small", opponent) if args.repeat else args.labels
+            if args.balanced:
+                candidate, baseline = (commands(args, folder, m)[0]
+                                       for m in ("balanced", "previous-balanced"))
+                if candidate.stat().st_size > baseline.stat().st_size:
+                    raise ValueError(f"Balanced size regression on {folder.name}")
+            for trial in range(11 if args.repeat else len(cases) + 1):
                 for pos, label in enumerate(cases, 1):
                     path, create = commands(args, folder, label)
                     with tempfile.TemporaryDirectory(dir=args.work) as tmp:
@@ -78,6 +83,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("before", "after", "seven", "source", "work"):
         parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--balanced", action="store_true",
+                        help="Compare both Balanced versions with Ultra")
     parser.add_argument("--repeat", metavar="GROUP",
                         help="Recheck Small and Ultra on one prepared folder in ten pairs")
     parser.add_argument("--previous", action="store_true",
@@ -98,6 +105,9 @@ if __name__ == "__main__":
     groups = sorted(options.source.iterdir())
     if not all(p.is_dir() for p in groups):
         parser.error("Choose a sample organized into folders with public group names")
+    options.labels = ("balanced", "ultra", "previous-balanced") if options.balanced else LABELS
+    if options.balanced and options.repeat:
+        parser.error("--repeat is for Small trials only")
     if options.previous and options.repeat is None:
         parser.error("--previous requires --repeat")
     if options.repeat is not None:
