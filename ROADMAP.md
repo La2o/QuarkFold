@@ -11,7 +11,18 @@
 3. Require byte-exact restores and old-reader compatibility. For speed changes require unchanged archive bytes. For size changes report creation, extraction and memory costs. Repeat small or noisy timing leads on independent hardware before claiming them.
 4. Promote changes to the stable writer only after the broader checks pass. Keep v7 in the lab until it clears the existing gates.
 
-### Latest single-thread results
+### Single-thread competition on v6 Small
+
+- [x] [Rerun Ultra, Balanced and Small on 920 real files and Silesia](benchmarks/v6-serial/small/README.md). The new sample differs from the earlier 940-file run, so both QFold baselines and 7-Zip archives were recreated. The development Small writer saved 28,887,908 bytes on this backup. Silesia kept its exact size.
+- [x] Give Small the same opportunity to reuse earlier binary data as Balanced. Include all copy and residual costs. Compare the address transform on short executables and Zstandard on near-raw LZMA frames. No frame grew on either workload. Both presets still write v6.
+- [x] Check eight PPMd optimizations. The strongest variant won three of six pairs across the 44 Silesia PPMd frames. Retain the current decoder.
+- [x] Verify full and selective extraction with the installed 0.11.1 reader. Reject corrupted patch dependencies before publication. Windows release tests passed (195 passed, six ignored), including the six mutation targets rerun with 100,000 cases per randomized target.
+- [ ] Beat 7-Zip Ultra on size and one-CPU extraction in the **same** preset. Small still needs to save 23,638,221 bytes and cut restore time from 20.27 to below 6.56 seconds on this mixed sample. Balanced restores in 0.59 seconds with a 12.0% larger archive than Ultra.
+- [ ] Target PPMd-heavy video, CSV and source data. Compare alternative frame boundaries and fast candidates against the full encoded size before accepting a switch. Recheck standalone Office, PDF and manuals folders, where Balanced still beats Small for size.
+- [x] Compare all 14 sample folders separately. Balanced led all 14 extraction medians. Small won size on CSV and Notes, Ultra on the other 12. No preset consistently won both measures. All 374 logged restores and four cross-version restores passed.
+- [ ] Reduce the cost of retaining potential patch sources. Peak Small restore memory rose from 28.95 to 46.79 MiB on the mixed backup. The NumPy recheck took 1.5% longer with revised Small, losing nine of ten pairs. Verify selective and password-protected restoration after any change.
+
+### Previous single-thread results
 
 - [x] [Compare v6 and 7-Zip Ultra on the same saved archives](benchmarks/v6-serial/README.md). The revised writer kept identical bytes on Silesia, the generated sensor CSV and a private 940-file sample. On the mixed sample, Balanced restored in 0.645 s, 7-Zip in 7.059 s and Small in 22.366 s using one logical CPU. 7-Zip made the smallest mixed archive. These are Linux results on RAM storage in WSL 2.
 - [x] Speed up numeric reconstruction. The sensor CSV took 20.1% less time to restore with Small and 21.4% less with Balanced. Each beat its earlier reader in all 15 pairs. This workload specifically exercises numeric columns.
@@ -19,9 +30,6 @@
 - [x] Measure Small creation on the complete Dickens and XML files from Silesia. Creation time fell 13.6% and 12.8% respectively, with identical archive bytes. Peak creation memory increased 5.3 and 2.6 MiB. Restore time stayed within 2%.
 - [x] Compare eight-thread Balanced with TAR.Zst and TAR.LZ4 on the mixed folder. Balanced restored fastest and saved the most MiB per second. TAR.Zst created fastest. TAR.LZ4 used the least memory.
 - [x] Check Windows release-mode engine tests (190 passed, six ignored), Linux release-mode library tests (97 passed, four ignored), formatting, Clippy, the v7 lab build check, old-reader compatibility and the six mutation checks on both platforms with 100,000 cases per randomized target.
-- [ ] Close the [one-thread Small gap to 7-Zip LZMA2](benchmarks/reliability-010/README.md). The mixed archive has 342 PPMd frames. Compare decoder improvements on fixed frames before repeating an entire backup. Reject shortcuts that skip validation, increase archive size or require more CPUs.
-- [ ] Address mixed archive size. Check whether cross-file matching or block boundaries explain why Small produced a larger file than Balanced. Compare against 7-Zip’s solid streams and executable filters. Test the same changes on unrelated files to expose any cost.
-
 ### Earlier competition results
 
 - [x] [Profile the v6 writer and compare complete archives](benchmarks/v6-competition/README.md). Build block indexes concurrently and share retained input buffers. Across six alternating pairs in Linux on WSL 2, creating a mixed 989 MiB backup took 7.0% less time and 18.0% less peak memory. All 14 archives including warmups were byte-identical and every restore passed. Extraction was effectively tied. Windows median creation times for Balanced were within 2% of baseline on four short inputs in a ten-pair recheck.

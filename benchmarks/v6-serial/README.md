@@ -1,5 +1,7 @@
 # Single-thread v6 restore versus 7-Zip
 
+[Newer Small writer results on the mixed backup and 14 individual folders](small/README.md)
+
 **Balanced restores the mixed backup more than ten times as fast as 7-Zip Ultra on one CPU, but its archive is 10.9% larger. Small beats Ultra on both size and one-CPU restore time on the generated sensor CSV. Small still trails on single-thread extraction of the mixed backup and Silesia.**
 
 [Raw observations](#raw-observations) · [Repeat the benchmark](#reproduction) · [Roadmap](../../ROADMAP.md#primary-goal)
