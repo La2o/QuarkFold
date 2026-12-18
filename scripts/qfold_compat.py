@@ -87,6 +87,26 @@ def check_restore(cli, work, archive, name, expected, member=None):
         raise ValueError(f"{archive} failed path or content comparison in {dest}")
 
 
+def check_shared_edges(cli, reader, work):
+    # The selected member needs an earlier ordinary file to reconstruct both
+    # extended edges. Only the requested member may reach the destination.
+    shared = hashlib.shake_256(b"v6 shared content").digest(1 << 20)
+    members = {}
+    for i in range(3):
+        edge = hashlib.shake_256(bytes([i])).digest(4096)
+        cut = 321 + i * 409
+        name = f"rev-{i}.bin"
+        members[name] = edge[:cut] + shared + edge[cut:]
+        (work / name).write_bytes(members[name])
+    archive = "edges.qfold"
+    run(cli, work, "create", archive, *members, "--preset", "small", "--thorough")
+    check_version(work / archive, 6)
+    check_restore(reader, work, archive, "edges-full", members)
+    selected = "rev-2.bin"
+    check_restore(reader, work, archive, "edges-selected", {selected: members[selected]}, selected)
+    print("Verified full and selective restore of shifted revisions")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, default=Path("target/release") /
@@ -107,6 +127,7 @@ def main():
         for path, data in files.items():
             (work / path).write_bytes(data)
         check_legacy(cli, previous, work)
+        check_shared_edges(cli, reader, work)
         for name, flags in [
             ("default", []), ("fast", ["--preset", "fast"]), ("small", ["--preset", "small"]), ("thorough", ["--thorough"]),
         ]:

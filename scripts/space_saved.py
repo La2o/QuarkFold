@@ -27,24 +27,46 @@ QUICK_METHODS = [
 ]
 
 
+SIZE_DATASETS = ("canterbury", "calgary", "large", "silesia", "telemetry", "shifted", "noise")
+SIZE_METHODS = ["qfold/small", "7za/9", "7za/ppmd9", "rar/5", "tar.xz/small"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("cli", "7za", "rar", "data"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--compare-v6", type=Path, metavar="PREVIOUS_CLI",
-                        help="Run the short comparison and require byte-identical Balanced archives")
+    parser.add_argument(
+        "--scratch", type=Path,
+        help="Existing directory for generated data, archives and restores. Use a RAM disk for large trials."
+    )
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--size-check", action="store_true",
+        help="Compare high-compression settings once, reporting only verified sizes"
+    )
+    mode.add_argument(
+        "--compare-v6", type=Path, metavar="PREVIOUS_CLI",
+        help="Run the short comparison and require byte-identical Balanced archives"
+    )
     args = vars(parser.parse_args())
+    sizes = args.pop("size_check")
     previous = args.pop("compare_v6")
     if previous:
         previous = previous.resolve(strict=True)
     data = args.pop("data").resolve()
+    scratch = (args.pop("scratch") or data).resolve(strict=True)
     tools = {k: v.resolve(strict=True) for k, v in args.items()}
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(FIELDS + (["balanced_sha256"] if previous else []))
-    with tempfile.TemporaryDirectory(dir=data) as td:
+    if sizes:
+        writer.writerow(["dataset", "input_bytes", "input_sha256", "method", "packed_bytes", "verified"])
+        datasets, modes = SIZE_DATASETS, SIZE_METHODS
+    else:
+        writer.writerow(FIELDS + (["balanced_sha256"] if previous else []))
+        datasets, modes = (QUICK_DATASETS, QUICK_METHODS) if previous else (DATASETS, METHODS)
+    with tempfile.TemporaryDirectory(dir=scratch) as td:
         tmp = Path(td)
         extended_benchmark.generate(tmp, None if previous else data / "extended/large.tar.gz")
-        if not previous:
+        if not previous and not sizes:
             project_versions.generate(tmp / "versions")
         src = data / "calgary.tar.gz"
         if (
@@ -54,13 +76,13 @@ def main():
             raise ValueError("Calgary checksum")
         with tarfile.open(src, "r:gz") as t:
             t.extractall(tmp / "calgary", filter="data")
-        for label in (QUICK_DATASETS if previous else DATASETS):
+        for label in datasets:
             folder = (data if label in ("silesia", "canterbury") else tmp) / label
             size, h = identity(folder)
-            methods = (QUICK_METHODS if previous else METHODS).copy()
+            methods = modes.copy()
             expected = None
             random.Random("070-savings-" + label).shuffle(methods)
-            for run in range(4):
+            for run in range(1 if sizes else 4):
                 for pos, method in enumerate(methods, 1):
                     print(label, run, pos, method, file=sys.stderr, flush=True)
                     with tempfile.TemporaryDirectory(dir=tmp) as work:
@@ -75,10 +97,13 @@ def main():
                             if expected is not None and digest != expected:
                                 raise ValueError("Balanced output changed on " + label)
                             expected = digest
-                    writer.writerow(
-                        [label, size, h, method, run, pos, packed, *times, *peaks, "yes"]
-                        + ([digest] if previous else [])
-                    )
+                    if sizes:
+                        writer.writerow([label, size, h, method, packed, "yes"])
+                    else:
+                        writer.writerow(
+                            [label, size, h, method, run, pos, packed, *times, *peaks, "yes"]
+                            + ([digest] if previous else [])
+                        )
                     sys.stdout.flush()
                 methods = methods[5:] + methods[:5]
             if (size, h) != identity(folder):

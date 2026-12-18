@@ -133,7 +133,10 @@ def trial(tools, source, method, work):
         test = timed([exe, "-t", path], here)
         extract = timed([exe, "-dc", path], out, [tar, "-xf", "-"])
     elif tool == "7za":
-        flags = ["-mx=5", "-m0=PPMd"] if level == "ppmd" else ["-mx=" + level[-1]]
+        if level in ("ppmd", "ppmd9"):
+            flags = ["-mx=9" if level == "ppmd9" else "-mx=5", "-m0=PPMd"]
+        else:
+            flags = ["-mx=" + level[-1]]
         pack = timed([exe, "a", "-t" + ext, *flags, "-mmt=8", path, name], here)
         test = timed([exe, "t", "-mmt=8", path], here)
         extract = timed([exe, "x", "-mmt=8", path, f"-o{out}"], here)
