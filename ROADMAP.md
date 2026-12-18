@@ -1,6 +1,6 @@
 # QuarkFold roadmap
 
-**[QuarkFold 0.11.1](https://github.com/La2o/QuarkFold/releases/tag/v0.11.1)** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+**QuarkFold 0.12.0** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
 ## Primary goal
 
@@ -10,6 +10,8 @@
 2. Use public corpora and a representative mixed backup capped at 1 GiB on RAM storage for routine trials. Report generated stress tests separately. Recheck the most expensive losses first.
 3. Require byte-exact restores and old-reader compatibility. For speed changes require unchanged archive bytes. For size changes report creation, extraction and memory costs. Repeat small or noisy timing leads on independent hardware before claiming them.
 4. Promote changes to the stable writer only after the broader checks pass. Keep v7 in the lab until it clears the existing gates.
+
+## 0.12.0 · QFold v6 performance
 
 ### Single-thread competition on v6 Small
 
