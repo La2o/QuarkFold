@@ -1,15 +1,35 @@
 # QuarkFold roadmap
 
-**[QuarkFold 0.11.0](https://github.com/La2o/QuarkFold/releases/tag/v0.11.0)** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+**[QuarkFold 0.11.1](https://github.com/La2o/QuarkFold/releases/tag/v0.11.1)** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
-## 0.11.1 · release checks
+## Primary goal
+
+**Make stable QFold beat competing archivers on real workloads.** Rank each preset by archive bytes, creation and full extraction MiB/s, peak memory and MiB saved per second. Show verification separately. Keep every loss visible. A Small size win and a Balanced speed win are two different outcomes.
+
+1. Compare Balanced with 7-Zip, RAR, TAR.Zst and TAR.LZ4 on the same data. Compare Small with 7-Zip LZMA2 and PPMd, RAR Best and XZ. Measure one thread and eight threads where supported. Track actual settings and versions.
+2. Use public corpora and a representative mixed backup capped at 1 GiB on RAM storage for routine trials. Report generated stress tests separately. Recheck the most expensive losses first.
+3. Require byte-exact restores and old-reader compatibility. For speed changes require unchanged archive bytes. For size changes report creation, extraction and memory costs. Repeat small or noisy timing leads on independent hardware before claiming them.
+4. Promote changes to the stable writer only after the broader checks pass. Keep v7 in the lab until it clears the existing gates.
+
+### Current competition results
+
+- [x] [Profile the v6 writer and compare complete archives](benchmarks/v6-competition/README.md). Build block indexes concurrently and share retained input buffers. Across six alternating pairs in Linux on WSL 2, creating a mixed 989 MiB backup took 7.0% less time and 18.0% less peak memory. All 14 archives including warmups were byte-identical and every restore passed. Extraction was effectively tied. Windows median creation times for Balanced were within 2% of baseline on four short inputs in a ten-pair recheck.
+- [x] Extend Small's matches into identical bytes at both ends of a single shared region. The synthetic shifted revisions fell from 1,997,325 to 1,081,935 bytes. Creation took 12.47 ms instead of 9.89 ms. The installed 0.11.1 reader restored the revised archive.
+- [x] [Check high-compression sizes](benchmarks/v6-competition/README.md#size-at-high-compression). QFold Small produced the smallest archive on four public corpora and three synthetic inputs against 7-Zip Ultra with LZMA2 or PPMd, RAR Best and TAR.XZ Small. Every method expanded random data. All 35 archives passed testing and byte-for-byte restoration.
+- [x] Validate formatting, engine Clippy with warnings denied, 185 passing release-mode engine tests (six ignored) and the compatibility script with 0.4.0 and 0.11.1 readers. No format change.
+- [ ] Close the [one-thread Small extraction gap to 7-Zip LZMA2](benchmarks/reliability-010/README.md). Recheck Silesia, text and mixed data at one and eight threads. Profile PPMd decoding first. Preserve size and check memory.
+- [ ] Reduce Small creation time on the public corpora and sensor data. Compare the time spent evaluating candidates with the bytes each candidate saves. Keep losses against faster presets visible.
+- [ ] Repeat against external archivers on the real sample, then confirm on native Windows storage and a second CPU. Use RAM scratch space for repeated measurements.
+
+## 0.11.1 · released
 
 - [x] Clear a file list selection with **Esc** or **Clear selection**, then start a fresh selection with **Add**. Verified both actions and minimum-size layouts in five languages and both themes. Passed 67 desktop tests, formatting, Clippy and the previous release updater check.
 - [x] Read QFold v1–v6, verify all 13 writable formats byte for byte, and upgrade the Android preview from 0.11.0 on the Android 15 x86-64 emulator.
 - [x] Fix [Add folder selection](docs/desktop/README.md#choose-folders-after-pressing-add). Reproduced 0.11.0 entering the selected folder after the Windows chooser returned. Verified the revised desktop with a single folder icon and **Open**, then with two folders from the native chooser. Passed 66 desktop tests (four ignored), including minimum-size light and dark layouts, formatting and Clippy.
 - [x] Bundle the [Windows 11 menu](packaging/windows/README.md) in Setup. Require the matching package for installs and updates before copying the app. Keep classic commands independent. Built the installer and tested package recognition, version mismatch and valid and invalid hashes without changing the installed app.
 - [x] Exercise Windows 11 Setup with a separate package identity and isolated registration paths. Fixed the administrator prompt, checked a fresh test install, upgraded the test copy from 0.11.0 with the old menu DLL open, verified the relaunch and matching package, blocked removal with the desktop running and verified clean removal after closing it.
-- [ ] Complete the cancellation check and final release checks. Plan trusted MSIX signing and migration from the unsigned preview before general distribution.
+- [x] Published 0.11.1 after the platform checks. Verified the installed Windows build and menu. The test installer simulated a rejected elevation request. Both live attempts registered the upgrade, so an actual declined Windows prompt remains unverified.
+- [ ] Exercise a real declined prompt on a suitable Windows configuration and plan trusted MSIX signing and migration from the unsigned preview.
 
 ## 0.11.0 · released
 

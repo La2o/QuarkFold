@@ -2,6 +2,10 @@
 
 Read [ROADMAP.md](ROADMAP.md) for current priorities and [CONTRIBUTING.md](CONTRIBUTING.md) for build and test commands. Keep changes focused and record completed checks and remaining limitations in the roadmap.
 
+## Primary goal
+
+Make stable QFold the strongest all-around archiver on real workloads. Use the [competition plan](ROADMAP.md#primary-goal) to pick the next measurable loss. Track each preset separately and compare with the best competing result for each metric. Protect data integrity, compatibility and honest reporting throughout.
+
 ## Archive compatibility and safety
 
 - The stable writer is QFold v6. Keep v1–v6 readable. Preserve the fixed samples in `crates/engine/tests/fixtures/qfold`. Run `python -B scripts/qfold_compat.py` after building the release CLI. Use its optional reader arguments when earlier binaries are available.
