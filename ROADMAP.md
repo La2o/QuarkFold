@@ -11,15 +11,25 @@
 3. Require byte-exact restores and old-reader compatibility. For speed changes require unchanged archive bytes. For size changes report creation, extraction and memory costs. Repeat small or noisy timing leads on independent hardware before claiming them.
 4. Promote changes to the stable writer only after the broader checks pass. Keep v7 in the lab until it clears the existing gates.
 
-### Current competition results
+### Latest single-thread results
+
+- [x] [Compare v6 and 7-Zip Ultra on the same saved archives](benchmarks/v6-serial/README.md). The revised writer kept identical bytes on Silesia, the generated sensor CSV and a private 940-file sample. On the mixed sample, Balanced restored in 0.645 s, 7-Zip in 7.059 s and Small in 22.366 s using one logical CPU. 7-Zip made the smallest mixed archive. These are Linux results on RAM storage in WSL 2.
+- [x] Speed up numeric reconstruction. The sensor CSV took 20.1% less time to restore with Small and 21.4% less with Balanced. Each beat its earlier reader in all 15 pairs. This workload specifically exercises numeric columns.
+- [x] Reset compatible LZMA dictionaries between serial frames, use validated directory records for final timestamps, and try PPMd first on likely text in Small. Full-backup Small restore time was effectively unchanged. See the [comparison and regressions](benchmarks/v6-serial/README.md) for other costs.
+- [x] Measure Small creation on the complete Dickens and XML files from Silesia. Creation time fell 13.6% and 12.8% respectively, with identical archive bytes. Peak creation memory increased 5.3 and 2.6 MiB. Restore time stayed within 2%.
+- [x] Compare eight-thread Balanced with TAR.Zst and TAR.LZ4 on the mixed folder. Balanced restored fastest and saved the most MiB per second. TAR.Zst created fastest. TAR.LZ4 used the least memory.
+- [x] Check Windows release-mode engine tests (190 passed, six ignored), Linux release-mode library tests (97 passed, four ignored), formatting, Clippy, the v7 lab build check, old-reader compatibility and the six mutation checks on both platforms with 100,000 cases per randomized target.
+- [ ] Close the [one-thread Small gap to 7-Zip LZMA2](benchmarks/reliability-010/README.md). The mixed archive has 342 PPMd frames. Compare decoder improvements on fixed frames before repeating an entire backup. Reject shortcuts that skip validation, increase archive size or require more CPUs.
+- [ ] Address mixed archive size. Check whether cross-file matching or block boundaries explain why Small produced a larger file than Balanced. Compare against 7-Zip’s solid streams and executable filters. Test the same changes on unrelated files to expose any cost.
+
+### Earlier competition results
 
 - [x] [Profile the v6 writer and compare complete archives](benchmarks/v6-competition/README.md). Build block indexes concurrently and share retained input buffers. Across six alternating pairs in Linux on WSL 2, creating a mixed 989 MiB backup took 7.0% less time and 18.0% less peak memory. All 14 archives including warmups were byte-identical and every restore passed. Extraction was effectively tied. Windows median creation times for Balanced were within 2% of baseline on four short inputs in a ten-pair recheck.
 - [x] Extend Small's matches into identical bytes at both ends of a single shared region. The synthetic shifted revisions fell from 1,997,325 to 1,081,935 bytes. Creation took 12.47 ms instead of 9.89 ms. The installed 0.11.1 reader restored the revised archive.
 - [x] [Check high-compression sizes](benchmarks/v6-competition/README.md#size-at-high-compression). QFold Small produced the smallest archive on four public corpora and three synthetic inputs against 7-Zip Ultra with LZMA2 or PPMd, RAR Best and TAR.XZ Small. Every method expanded random data. All 35 archives passed testing and byte-for-byte restoration.
 - [x] Validate formatting, engine Clippy with warnings denied, 185 passing release-mode engine tests (six ignored) and the compatibility script with 0.4.0 and 0.11.1 readers. No format change.
-- [ ] Close the [one-thread Small extraction gap to 7-Zip LZMA2](benchmarks/reliability-010/README.md). Recheck Silesia, text and mixed data at one and eight threads. Profile PPMd decoding first. Preserve size and check memory.
 - [ ] Reduce Small creation time on the public corpora and sensor data. Compare the time spent evaluating candidates with the bytes each candidate saves. Keep losses against faster presets visible.
-- [ ] Repeat against external archivers on the real sample, then confirm on native Windows storage and a second CPU. Use RAM scratch space for repeated measurements.
+- [ ] Extend the mixed comparison to RAR and confirm on native Windows storage and a second CPU. Use RAM scratch space for repeated measurements.
 
 ## 0.11.1 · released
 
