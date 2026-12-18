@@ -49,9 +49,6 @@ pub(super) fn transform(bytes: &mut [u8], inverse: bool) {
 }
 
 pub(super) fn encode(raw: &mut [u8], out: &mut Vec<u8>) -> io::Result<bool> {
-    if !promising(raw) {
-        return Ok(false);
-    }
     use zstd::zstd_safe::CParameter::{ContentSizeFlag, HashLog, MinMatch};
     let mut encoder = zstd::bulk::Compressor::new(2)?;
     encoder.set_parameter(ContentSizeFlag(false))?;
