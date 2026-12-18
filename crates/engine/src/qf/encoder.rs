@@ -124,11 +124,22 @@ impl Slot {
         }
         self.crc.reset();
         self.crc.update(raw);
-        if self.level == 12 && self.hybrid.take().is_some() {
+        if self.level == 12
+            && let Some(task) = self.hybrid.take()
+        {
             // Dense replaces the output vector with its winning candidate.
             // Release the prior payload before allocating any model memory.
             self.packed = Vec::new();
             self.kind = super::dense::encode(raw, &mut self.packed, self.restore_overhead)?;
+            let best = if self.kind == RAW {
+                raw.len()
+            } else {
+                self.packed.len()
+            };
+            if let Some(patch) = task.smaller_patch(best)? {
+                self.kind = super::hybrid::PATCH;
+                self.packed = patch;
+            }
             return Ok(self);
         }
         self.packed.clear();
@@ -703,6 +714,45 @@ mod tests {
                 assert!(plan.size <= BLOCK);
             }
         }
+    }
+
+    #[test]
+    fn small_preset_reuses_shifted_binary_across_file_boundaries() -> anyhow::Result<()> {
+        use super::super::{
+            Decoder,
+            hybrid::{PATCH, RETAIN},
+        };
+        use std::io::Read;
+
+        let mut seed = 73u64;
+        let mut source = vec![0; 256 << 10];
+        for word in source.as_chunks_mut::<8>().0 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            word.copy_from_slice(&seed.to_le_bytes());
+        }
+        let mut shifted = vec![88; 47];
+        shifted.extend_from_slice(&source);
+        let expected = [source.as_slice(), shifted.as_slice()].concat();
+        let mut wire = Vec::new();
+        let frames = encode(&mut wire, 12, 1, expected.len() as u64, 6, |writer| {
+            writer.write_all(&source)?;
+            writer.submit()?;
+            writer.write_all(&shifted)?;
+            Ok(())
+        })?;
+        assert_eq!(frames.len(), 2);
+        assert_ne!(wire[8] & RETAIN, 0);
+        assert_eq!(wire[21 + frames[0].packed as usize] & !RETAIN, PATCH);
+        assert!(frames[1].packed < 100);
+        for threads in [1, 2] {
+            let mut reader = Decoder::open(&wire[..], threads, Some(frames.clone()), 64)?;
+            let mut out = Vec::new();
+            reader.read_to_end(&mut out)?;
+            assert_eq!(out, expected);
+        }
+        Ok(())
     }
 
     #[test]

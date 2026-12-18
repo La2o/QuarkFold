@@ -83,8 +83,7 @@ impl History {
 
     pub(super) fn prepare_shared(&mut self, raw: &Arc<Vec<u8>>, level: i32) -> Task {
         // Sparse sampling keeps the CDC search off ordinary text and numeric data.
-        let candidate = level != 12
-            && raw.len() >= 2 * MIN
+        let candidate = raw.len() >= 2 * MIN
             && [1, 3, 5, 7].iter().any(|i| {
                 let p = (raw.len() - 1024) * i / 8;
                 diverse(&raw[p..p + 1024])
@@ -153,6 +152,25 @@ fn extend(a: &[u8], b: &[u8], mut x: usize, mut y: usize, lower: usize, back: u8
 impl Task {
     pub(super) fn retain(&self) -> bool {
         self.present.is_some()
+    }
+
+    // Small has already tried its independent models. Unlike a fast preset,
+    // it can accept even a short match when the complete patch is smaller.
+    // Include the command table and all residual metadata in the comparison.
+    pub(super) fn smaller_patch(&self, limit: usize) -> io::Result<Option<Vec<u8>>> {
+        let Some(here) = &self.present else {
+            return Ok(None);
+        };
+        if self.prior.is_empty() {
+            return Ok(None);
+        }
+        let hits = self.matches(here);
+        if hits.is_empty() || 3 + COPY_BYTES * hits.len() >= limit {
+            return Ok(None);
+        }
+        let mut patch = Vec::new();
+        self.patch(&here.bytes, &hits, &mut patch)?;
+        Ok((patch.len() < limit).then_some(patch))
     }
 
     fn matches(&self, here: &Piece) -> Vec<Match> {
@@ -660,6 +678,25 @@ mod tests {
             patch[last] = 0;
             assert!(dependencies(&patch[..]).is_err());
         }
+    }
+
+    #[test]
+    fn small_patch_includes_every_byte_and_preserves_dense_ties() -> io::Result<()> {
+        let source = noise(128 << 10);
+        let mut shifted = vec![42; 57];
+        shifted.extend_from_slice(&source[2..]);
+        let mut history = History::default();
+        let first = history.prepare(&source, 12);
+        assert!(first.smaller_patch(source.len())?.is_none());
+        let task = history.prepare(&shifted, 12);
+        let patch = task.smaller_patch(shifted.len())?.unwrap();
+        assert!(patch.len() < 100);
+        assert!(task.smaller_patch(patch.len())?.is_none());
+        assert!(task.smaller_patch(patch.len() - 1)?.is_none());
+        let mut out = Vec::new();
+        restore(&patch, shifted.len(), &VecDeque::from([source]), &mut out)?;
+        assert_eq!(out, shifted);
+        Ok(())
     }
 
     #[test]

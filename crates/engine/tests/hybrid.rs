@@ -216,6 +216,53 @@ fn branch_frames_restore_individually_and_in_full() -> Result<()> {
 }
 
 #[test]
+fn small_binary_selection_checks_hidden_patch_source() -> Result<()> {
+    use quarkfold_engine::{Preset, extract_selected};
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("files");
+    fs::create_dir(&dir)?;
+    let mut state = 0x31415926u32;
+    let mut generate = || -> Vec<u8> {
+        (0..256 << 10)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect()
+    };
+    let a = generate();
+    let mut b = generate();
+    // Keep the file-level probes independent and shift an interior region.
+    b[45000..120000].copy_from_slice(&a[45007..120007]);
+    b[140000..215000].copy_from_slice(&a[140007..215007]);
+    fs::write(dir.join("a"), &a)?;
+    fs::write(dir.join("b"), &b)?;
+    let mut job = Job::default();
+    job.options.preset = Preset::Small;
+    job.options.threads = 1;
+    let file = tmp.path().join("test.qfold");
+    create(&file, &[dir], &job)?;
+    let mut wire = fs::read(&file)?;
+    let offset = 21 + u32::from_le_bytes(wire[13..17].try_into()?) as usize;
+    assert_eq!(wire[offset] & 127, 5);
+    assert!(wire.len() < 400 << 10);
+    let selected = ["files/b".to_owned()];
+    let out = tmp.path().join("chosen");
+    extract_selected(&file, &out, &selected, &job)?;
+    assert_eq!(fs::read(out.join("files/b"))?, b);
+    assert!(!out.join("files/a").exists());
+
+    wire[90_000] ^= 1;
+    fs::write(&file, wire)?;
+    let failed = tmp.path().join("failed");
+    assert!(extract_selected(&file, &failed, &selected, &job).is_err());
+    assert!(!failed.exists());
+    Ok(())
+}
+
+#[test]
 fn small_preset_supports_protected_selection_and_mixed_file_boundaries() -> Result<()> {
     use quarkfold_engine::{Preset, extract, extract_selected, test};
     let tmp = tempfile::tempdir()?;

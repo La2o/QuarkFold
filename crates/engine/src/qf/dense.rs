@@ -36,6 +36,12 @@ fn lz_limit(data: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
     Ok((bytes.len() <= limit).then_some(bytes))
 }
 
+fn address_limit(raw: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
+    let mut data = raw.to_vec();
+    branch::transform(&mut data, false);
+    lz_limit(&data, limit)
+}
+
 fn ppm_limit(data: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
     let params = Params::new(ORDER, MODEL).map_err(io::Error::other)?;
     let mut stream = SevenZEncoder::new(params).map_err(io::Error::other)?;
@@ -162,9 +168,7 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>, restore_overhead: u8) -> io:
         best.len() - usize::from(matches!(kind, LZMA | PPMD))
     };
     let extra = if branch::promising(raw) {
-        let mut data = raw.to_vec();
-        branch::transform(&mut data, false);
-        lz_limit(&data, limit)?.map(|p| (ADDRESS, p))
+        address_limit(raw, limit)?.map(|p| (ADDRESS, p))
     } else if delta::promising(raw) {
         lz_limit(&delta::forward(raw), limit)?.map(|p| (DELTA, p))
     } else if let Some(stride) = shuffle::detect(raw) {
@@ -179,10 +183,33 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>, restore_overhead: u8) -> io:
         kind = tag;
         best = data;
     }
+    // Short executable frames may also pass the delta or shuffle probe.
+    // Keep those candidates and require a strictly smaller payload.
+    if branch::short_promising(raw) {
+        let incumbent = if best.is_empty() {
+            raw.len()
+        } else {
+            best.len()
+        };
+        if let Some(data) = address_limit(raw, incumbent - 1)? {
+            kind = ADDRESS;
+            best = data;
+        }
+    }
+    // Near-raw LZMA frames can be faster to restore as Zstd without
+    // spending a byte of the size budget. Keep the normal dense search
+    // and avoid this extra pass on compressible data and stored frames.
+    if kind == LZMA && best.len() * 10 >= raw.len() * 9 {
+        let fast = zstd::bulk::compress(raw, 6)?;
+        if fast.len() <= best.len() {
+            best = fast;
+            kind = super::ZSTD;
+        }
+    }
     if best.is_empty() || best.len() >= raw.len() {
         return Ok(RAW);
     }
-    if restore_overhead != 0 && kind >= LZMA {
+    if restore_overhead != 0 && (kind >= LZMA || kind == super::ZSTD) {
         // The bound refers to this exact Small payload. The v6 index and
         // outer encryption have separate overhead. Never expand past raw.
         let limit = restore_limit(best.len(), raw.len(), restore_overhead);
@@ -197,7 +224,7 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>, restore_overhead: u8) -> io:
         encoder.set_parameter(CParameter::ChainLog(22))?;
         encoder.set_parameter(CParameter::HashLog(22))?;
         let fast = encoder.compress(raw)?;
-        if fast.len() <= limit {
+        if fast.len() <= limit && (kind != super::ZSTD || fast.len() < best.len()) {
             *out = fast;
             return Ok(super::ZSTD);
         }
@@ -359,6 +386,34 @@ mod tests {
     }
 
     #[test]
+    fn near_raw_zstd_keeps_the_dense_size_bound() -> io::Result<()> {
+        let mut state = 0x12345678u32;
+        let mut raw: Vec<u8> = (0..120_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect();
+        raw.resize(128_000, 0);
+        let mut payload = Vec::new();
+        let tag = encode(&raw, &mut payload, 0)?;
+        let limit = lz(&raw)?.len().min(ppm(&raw)?.len());
+        assert_eq!(tag, super::super::ZSTD);
+        assert!(payload.len() <= limit);
+        assert!(zstd::bulk::decompress(&payload, raw.len())? == raw);
+        // A fast-restore allowance applies to the new minimum as well.
+        let mut other = Vec::new();
+        for percent in [1, 5, 100] {
+            let kind = encode(&raw, &mut other, percent)?;
+            let size = if kind == RAW { raw.len() } else { other.len() };
+            assert!(size <= restore_limit(payload.len(), raw.len(), percent));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn text_search_matches_both_full_models() -> io::Result<()> {
         let words = ["red ", "green ", "blue ", "yellow ", "orange ", "violet "];
         let mut state = 13u32;
@@ -445,6 +500,30 @@ mod tests {
         };
         assert!(out.len() < lz(raw)?.len().min(ppm(raw)?.len()));
         assert_eq!(raw, restored);
+        Ok(())
+    }
+
+    #[test]
+    fn short_address_frames_keep_the_smaller_candidate() -> io::Result<()> {
+        // A sequence of calls to the same target becomes a repeated word
+        // after normalization. Repeated relative offsets do the opposite.
+        for same_target in [true, false] {
+            let mut raw = vec![0x90; 64 << 10];
+            for pos in (0..raw.len()).step_by(16) {
+                raw[pos] = 0xe8;
+                let offset = if same_target { 123 - pos as i32 } else { 123 };
+                raw[pos + 1..pos + 5].copy_from_slice(&offset.to_le_bytes());
+            }
+            assert!(!branch::promising(&raw));
+            assert!(branch::short_promising(&raw));
+            let mut packed = Vec::new();
+            let kind = encode(&raw, &mut packed, 0)?;
+            assert_eq!(kind == ADDRESS, same_target);
+            assert!(packed.len() <= lz(&raw)?.len().min(ppm(&raw)?.len()));
+            let mut restored = Vec::new();
+            decode(kind, &packed, raw.len(), &mut restored)?;
+            assert_eq!(restored, raw);
+        }
         Ok(())
     }
 
