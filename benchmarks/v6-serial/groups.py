@@ -55,8 +55,10 @@ def restore(args, folders):
         for folder in folders:
             snapshot = tree(folder)
             sizes = [x[0] for x in snapshot.values() if x]
-            opponent = "previous" if args.previous else "ultra"
-            cases = ("small", opponent) if args.repeat else args.labels
+            previous = "previous-balanced" if args.balanced else "previous"
+            opponent = previous if args.previous else "ultra"
+            preset = "balanced" if args.balanced else "small"
+            cases = (preset, opponent) if args.repeat else args.labels
             if args.balanced:
                 candidate, baseline = (commands(args, folder, m)[0]
                                        for m in ("balanced", "previous-balanced"))
@@ -86,9 +88,9 @@ if __name__ == "__main__":
     parser.add_argument("--balanced", action="store_true",
                         help="Compare both Balanced versions with Ultra")
     parser.add_argument("--repeat", metavar="GROUP",
-                        help="Recheck Small and Ultra on one prepared folder in ten pairs")
+                        help="Recheck the chosen preset and Ultra on one prepared folder in ten pairs")
     parser.add_argument("--previous", action="store_true",
-                        help="Use previous Small instead of Ultra in a repeat")
+                        help="Use the previous build instead of Ultra in a repeat")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--prepare", action="store_true")
     mode.add_argument("--csv", type=Path)
@@ -106,8 +108,6 @@ if __name__ == "__main__":
     if not all(p.is_dir() for p in groups):
         parser.error("Choose a sample organized into folders with public group names")
     options.labels = ("balanced", "ultra", "previous-balanced") if options.balanced else LABELS
-    if options.balanced and options.repeat:
-        parser.error("--repeat is for Small trials only")
     if options.previous and options.repeat is None:
         parser.error("--previous requires --repeat")
     if options.repeat is not None:

@@ -221,6 +221,9 @@ impl Slot {
                 }
             }
         }
+        if balanced && self.level == 3 && self.kind == ZSTD {
+            super::hybrid::refine_text(raw, &mut self.packed)?;
+        }
         Ok(self.with_patch(patch))
     }
 
@@ -455,6 +458,10 @@ pub(crate) fn encode_tracked<'a>(
         // work to tolerate uneven frame costs and output stalls.
         limit: if version == 6 && level == 12 {
             workers + 1
+        } else if version == 6 && bytes >= 256 << 20 && level == 3 {
+            // Large Balanced slots already carry up to 8 MiB of buffers.
+            // Leave space for the rolling index and concurrent text searches.
+            if workers >= 6 { workers } else { workers + 1 }
         } else if version == 6 && bytes >= 96 << 20 && level == 3 {
             workers + workers.div_ceil(2)
         } else {

@@ -13,11 +13,19 @@
 
 ## Next update · Balanced first
 
+- [x] [Close 21.9% of the remaining gap on the 939-file backup](benchmarks/v6-serial/ratio/README.md). Against 5ffee1f, improved binary matching saved 8.43 MB and text and decimal searches saved 7.67 MB. The gap to Ultra fell from 12.89% to 10.07%. Silesia shrank 2.1%. No individual group grew.
+- [x] Keep v6 compatible with previous readers. Check every matching frame length and CRC, all restored bytes and actual history dependencies. Repeat the Windows and Linux library tests, mutation tests and compatibility checks.
+- [x] Bound large Balanced jobs at six or more workers. Eight-worker peak memory fell 4.7% for creation and 2.4% for restore. Single-worker restore memory rose 0.22 MiB on the backup. Fixed-archive restore speed held up, but single-worker extraction immediately after creation took 6.5% longer.
+- [ ] Cut the 26–33% extra creation time. Measure the cost of the second compression pass and skip unlikely candidates only after checking size, speed and memory against the same baselines. Investigate the immediate restore slowdown separately from standalone extraction.
+- [ ] Reduce the remaining 57,446,849-byte gap. Video and Archives still have the largest individual gaps. Check small repeated regions and data outside the rolling window without extending the format or increasing memory requirements.
+
+### Earlier Balanced measurements
+
 - [x] [Compare v6 with 0.12.0 and 7-Zip Ultra on a fresh mixed backup and Silesia](benchmarks/v6-serial/balanced/README.md). Use the same 941 files for all three tools. Balanced saved 1,259,238 bytes on the backup, matched the previous archive size on Silesia and avoided size regressions across all 14 file groups.
 - [x] Limit concurrent searches for sparse binary matches. With eight workers, Balanced saved 264,144 bytes and cut peak restore memory 16.7%. Creation took 2.4% longer. The full parallel search needed 42 MiB more peak memory during creation and was dropped.
 - [x] Reduce retained history. Against 0.12.0, median single-worker peak restore memory fell 7.3% for Balanced and 29.5% for Small on the backup. Silesia fell 26.2% and 29.0% respectively. The writer updates reference flags on unencrypted stages only. Existing encrypted streams still work.
 - [x] Check the window boundary, expired sources and an intermediate flush. Confirm complete and selective restores, password-protected archives, old-reader compatibility, Windows and Linux library tests and six mutation targets on both platforms.
-- [ ] Close the Balanced size gap first. On this sample Balanced took 659 ms to restore against Ultra’s 6,837 ms, but needs to save another 69,765,693 bytes. Prioritize repeated content across large files. Video and archived files have the largest absolute gaps when packed separately. Check Notes and Source for cross-block matches as well.
+- [x] Identify the biggest size gaps. On this sample Balanced took 659 ms to restore against Ultra’s 6,837 ms, but needs to save another 69,765,693 bytes. Prioritize repeated content across large files. Video and archived files have the largest absolute gaps when packed separately. Check Notes and Source for cross-block matches as well.
 - [ ] Reduce Small decode time without changing the size ceiling. Small beat Ultra on Silesia size only. It took 3.3× as long to restore the mixed backup and used 7.6% more storage. The memory improvement did not deliver a consistent speedup. Measure PPMd and LZMA time separately before further tuning.
 
 ## 0.12.0 · QFold v6 performance
