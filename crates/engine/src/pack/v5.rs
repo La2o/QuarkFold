@@ -15,7 +15,7 @@ const BATCH: usize = 64;
 pub(super) fn write(out: &mut dyn Write, sources: &[Source], job: &Job, v6: bool) -> Result<()> {
     let total = job.total.load(Relaxed);
     let dense = v6 && job.options.preset == Preset::Small;
-    let (copies, recipes) = sections::indexed_plan(sources, job, v6 && !dense)?;
+    let (copies, recipes) = sections::indexed_plan(sources, job, v6)?;
     let mut dir = Builder::new(sources.len())?;
     job.done.store(0, Relaxed);
     job.total.store(total, Relaxed);

@@ -207,6 +207,37 @@ fn rejects_invalid_references_even_with_valid_checksums() -> Result<()> {
 }
 
 #[test]
+fn small_preserves_bytes_at_both_edges_of_shifted_revisions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let shared = noise(1 << 20);
+    let mut inputs = Vec::new();
+    let mut expected = Vec::new();
+    for i in 0..4 {
+        let mut bytes = vec![0x40 + i; 71 + usize::from(i) * 317];
+        bytes.extend_from_slice(&shared);
+        bytes.resize(shared.len() + 4096, 0x70 + i);
+        let path = tmp.path().join(format!("snapshot-{i}.bin"));
+        fs::write(&path, &bytes)?;
+        inputs.push(path);
+        expected.push(bytes);
+    }
+    let archive = tmp.path().join("revisions.qfold");
+    let mut job = Job::default();
+    job.options.preset = quarkfold_engine::Preset::Small;
+    job.options.thorough = true;
+    let saved = create(&archive, &inputs, &job)?;
+    assert!(saved.packed < shared.len() as u64 + (32 << 10));
+    let reader = Job::default();
+    assert_eq!(test(&archive, &reader)?, saved);
+    let out = tmp.path().join("out");
+    assert_eq!(extract(&archive, &out, &reader)?, saved);
+    for (path, bytes) in inputs.iter().zip(expected) {
+        assert_eq!(fs::read(out.join(path.file_name().unwrap()))?, bytes);
+    }
+    Ok(())
+}
+
+#[test]
 fn deep_mode_recovers_shifted_binary_data() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
