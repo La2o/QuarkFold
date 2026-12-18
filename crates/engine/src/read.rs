@@ -131,27 +131,6 @@ pub fn extract_selected(
     staged(output, job, |scan| scan.selected(path, names))
 }
 
-// Call only once all indexed children are closed. Windows directory times
-// can be set independently. Fall back to one thread if a pool is unavailable.
-#[cfg(windows)]
-fn indexed_directory_times<T: Sync>(
-    job: &Job,
-    items: &[T],
-    apply: impl Fn(&T) -> io::Result<()> + Send + Sync,
-) -> io::Result<()> {
-    use rayon::prelude::*;
-    if items.len() >= 32
-        && job.options.threads > 1
-        && let Ok(pool) = rayon::ThreadPoolBuilder::new()
-            .num_threads(job.options.threads.min(4))
-            .build()
-    {
-        pool.install(|| items.par_iter().try_for_each(apply))
-    } else {
-        items.iter().try_for_each(apply)
-    }
-}
-
 fn staged(
     output: &Path,
     job: &Job,
@@ -172,17 +151,6 @@ fn staged(
     let summary = run(&mut scan)?;
     // Children and symbolic links change parent timestamps. Apply directory
     // metadata last, keeping the owner able to clean up on cancellation.
-    #[cfg(windows)]
-    if scan.indexed && !scan.directories.is_empty() {
-        indexed_directory_times(job, &scan.directories, |(dir, mtime, _)| {
-            job.check()?;
-            if let Some(time) = mtime {
-                fs::set_times(dir, fs::FileTimes::new().set_modified((*time).into()))?;
-            }
-            Ok(())
-        })?;
-        scan.directories.clear();
-    }
     scan.directories
         .sort_unstable_by_key(|(path, _, _)| std::cmp::Reverse(path.components().count()));
     for (dir, mtime, _mode) in scan.directories {
@@ -363,24 +331,13 @@ impl<'a> Scan<'a> {
                 fs::create_dir_all(p)?;
             } else if !self.indexed {
                 fs::create_dir_all(p.parent().unwrap())?;
-            } else {
-                // Windows handles implicit parents on a missing-file error.
-                #[cfg(not(windows))]
-                {
-                    let parent = p.parent().unwrap();
-                    if self.stage != Some(parent)
-                        && self
-                            .directories
-                            .last()
-                            .is_none_or(|(last, _, _)| last != parent)
-                    {
-                        fs::create_dir_all(parent)?;
-                    }
-                }
             }
         }
         if dir {
-            if let Some(path) = path
+            // Full indexed restores reuse checked records for timestamps.
+            // Streaming and selective restores keep only visited directories.
+            if !self.indexed
+                && let Some(path) = path
                 && (mtime.is_some() || _mode.is_some())
             {
                 self.directories.push((path, mtime, _mode));
@@ -396,7 +353,18 @@ impl<'a> Scan<'a> {
             }
         };
         #[cfg(not(windows))]
-        let create = File::create_new;
+        let create = |path: &Path| match File::create_new(path) {
+            // Indexed trees cannot contain links. Most parents already exist,
+            // even when a sibling folder was visited more recently.
+            Err(e) if self.indexed && e.kind() == io::ErrorKind::NotFound => {
+                let Some(parent) = path.parent() else {
+                    return Err(e);
+                };
+                fs::create_dir_all(parent)?;
+                File::create_new(path)
+            }
+            result => result,
+        };
         let file = path
             .as_deref()
             .map(create)

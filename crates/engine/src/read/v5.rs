@@ -21,6 +21,34 @@ fn batch_candidate(r: &Record) -> bool {
     matches!(r.kind, Kind::File | Kind::Directory) && r.entry.size <= 2 << 20
 }
 
+// Full indexed restores hold the checked records until every file is closed.
+// Applying times then needs no second list of joined paths or depth sort.
+// Indexed directories have no permission changes that depend on ordering.
+fn finish_directories(base: &Path, records: &[Record], job: &Job) -> io::Result<()> {
+    let apply = |r: &Record| -> io::Result<()> {
+        if r.entry.dir {
+            job.check()?;
+            let time = FileTime::from_unix_time(r.mtime, 0);
+            fs::set_times(
+                base.join(&r.entry.name),
+                fs::FileTimes::new().set_modified(time.into()),
+            )?;
+        }
+        Ok(())
+    };
+    #[cfg(windows)]
+    if job.options.threads > 1
+        && records.iter().filter(|r| r.entry.dir).nth(31).is_some()
+        && let Ok(pool) = rayon::ThreadPoolBuilder::new()
+            .num_threads(job.options.threads.min(4))
+            .build()
+    {
+        use rayon::prelude::*;
+        return pool.install(|| records.par_iter().try_for_each(apply));
+    }
+    records.iter().try_for_each(apply)
+}
+
 // Only earlier ordinary files can supply recipe bytes, even when the
 // archive already contains metadata for every later entry.
 fn recipe_source(earlier: &[Record], id: u64) -> Option<&Record> {
@@ -89,8 +117,6 @@ impl Scan<'_> {
             job.check()?;
             let path = stage.join(&r.entry.name);
             fs::create_dir_all(&path).with_context(|| format!("Restoring {}", r.entry.name))?;
-            let time = FileTime::from_unix_time(r.mtime, 0);
-            self.directories.push((path, Some(time), None));
         }
         let files = &files[..n];
         let write = |&i: &usize| -> Result<()> {
@@ -234,25 +260,14 @@ impl Scan<'_> {
                     .map_err(|_| io::Error::other("Directory worker stopped"))??;
                 result
             })?;
-            // The verified index is still live. Use its relative paths and
-            // timestamps directly instead of retaining every joined path
-            // alongside the decoder buffers. Both workers have finished.
-            indexed_directory_times(job, records, |r| {
-                if r.entry.dir {
-                    job.check()?;
-                    let time = FileTime::from_unix_time(r.mtime, 0);
-                    fs::set_times(
-                        base.join(&r.entry.name),
-                        fs::FileTimes::new().set_modified(time.into()),
-                    )?;
-                }
-                Ok(())
-            })?;
         } else {
             self.restore_records(records, dir.hybrid, data, None)?;
         }
         #[cfg(not(windows))]
         self.restore_records(records, dir.hybrid, data)?;
+        if let Some(base) = self.stage {
+            finish_directories(base, records, self.job)?;
+        }
         Ok(Summary {
             count: dir.records.len(),
             bytes: total,
@@ -726,11 +741,7 @@ mod tests {
         fs::write(temp.path().join("data.qfold:Zone.Identifier"), mark)?;
         let result = staged(&dest, &job, |scan| {
             let summary = scan.run(&archive)?;
-            if width >= 1024 {
-                // The worker used the checked index for directory times.
-                // No duplicate absolute paths remain for the final pass.
-                assert!(scan.directories.is_empty());
-            }
+            assert!(scan.directories.is_empty());
             Ok(summary)
         })?;
         assert_eq!(result.bytes, size * 3 + 9);
@@ -825,6 +836,29 @@ mod tests {
                 assert_eq!(fs::read(stage.path().join("other"))?, b"abc");
                 assert_eq!(stage.path().join("folder/item").exists(), !selected);
             }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn serial_indexed_restore_reuses_directory_metadata_and_handles_implicit_parents() -> Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("test.qfold");
+        let mut job = Job::default();
+        job.options.threads = 1;
+        for signature in [indexed::MAGIC, indexed::V6] {
+            fs::write(&path, archive(signature, "implicit/nested/copy")?)?;
+            let stage = tempfile::tempdir_in(root.path())?;
+            let mut scan = Scan::new(&job, Some(stage.path()), false);
+            scan.run(&path)?;
+            assert!(scan.directories.is_empty());
+            assert_eq!(fs::read(stage.path().join("implicit/nested/copy"))?, b"abc");
+            let stamp = fs::metadata(stage.path().join("folder"))?.modified()?;
+            assert_eq!(
+                stamp.duration_since(std::time::UNIX_EPOCH)?.as_secs(),
+                1_700_000_000
+            );
         }
         Ok(())
     }

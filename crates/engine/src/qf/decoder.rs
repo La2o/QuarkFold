@@ -145,10 +145,14 @@ impl Block {
     }
 
     fn decode(self) -> io::Result<Self> {
-        self.decode_with_ppm(&mut None)
+        self.decode_with_models(&mut None, &mut None)
     }
 
-    fn decode_with_ppm(mut self, ppm: &mut Option<ppmd_turbo::SevenZDecoder>) -> io::Result<Self> {
+    fn decode_with_models(
+        mut self,
+        ppm: &mut Option<ppmd_turbo::SevenZDecoder>,
+        lzma: &mut Option<lzma_turbo::LzmaDecoder>,
+    ) -> io::Result<Self> {
         match self.kind {
             RAW => std::mem::swap(&mut self.bytes, &mut self.payload),
             ROWS => self.bytes = rows::decode(&self.payload, self.len)?,
@@ -202,7 +206,14 @@ impl Block {
                 }
             }
             super::dense::LZMA..=super::dense::SHUFFLED => {
-                super::dense::decode(self.kind, &self.payload, self.len, &mut self.bytes, ppm)?;
+                super::dense::decode(
+                    self.kind,
+                    &self.payload,
+                    self.len,
+                    &mut self.bytes,
+                    ppm,
+                    lzma,
+                )?;
                 // Dense frames take much longer than buffer allocation. Do not
                 // pin compressed data while waiting for earlier frames to finish.
                 if self.len >= (1 << 20) {
@@ -450,7 +461,8 @@ pub(crate) struct Decoder<R> {
     pool: Option<rayon::ThreadPool>,
     pending: VecDeque<Pending>,
     current: Option<Block>,
-    // Only the synchronous path holds a model between consecutive PPMd frames.
+    // Only the synchronous path keeps a workspace across adjacent frames.
+    serial_lzma: Option<lzma_turbo::LzmaDecoder>,
     serial_ppm: Option<ppmd_turbo::SevenZDecoder>,
     pos: usize,
     checksum: crc32fast::Hasher,
@@ -530,6 +542,7 @@ impl<R: Read> Decoder<R> {
             pending: VecDeque::new(),
             current: None,
             serial_ppm: None,
+            serial_lzma: None,
             pos: 0,
             checksum: crc32fast::Hasher::new(),
             bytes: 0,
@@ -673,7 +686,10 @@ impl<R: Read> Decoder<R> {
                         largest = 0;
                     }
                     largest = largest.max(block.payload.len());
-                    if tx.send((id, block.decode_with_ppm(&mut ppm))).is_err() {
+                    if tx
+                        .send((id, block.decode_with_models(&mut ppm, &mut None)))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -763,6 +779,9 @@ impl<R: Read> Decoder<R> {
                 Some(tag) => tag,
                 None => take::<1>(&mut self.input)?[0],
             };
+            if kind & !super::hybrid::RETAIN != super::dense::LZMA {
+                self.serial_lzma = None;
+            }
             if kind & !super::hybrid::RETAIN != super::dense::PPMD {
                 self.serial_ppm = None;
             }
@@ -861,7 +880,11 @@ impl<R: Read> Decoder<R> {
                 // two-frame tail. A short final frame pays little setup cost.
                 let remaining = self.expected.as_ref().map_or(0, ExactSizeIterator::len);
                 let keep = remaining >= 2 || (remaining == 1 && self.serial_ppm.is_some());
-                self.current = Some(block.decode_with_ppm(&mut self.serial_ppm)?);
+                self.current =
+                    Some(block.decode_with_models(&mut self.serial_ppm, &mut self.serial_lzma)?);
+                if remaining == 0 {
+                    self.serial_lzma = None;
+                }
                 if !keep {
                     self.serial_ppm = None;
                 }

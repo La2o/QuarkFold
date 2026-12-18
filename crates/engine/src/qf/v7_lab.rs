@@ -225,7 +225,7 @@ impl Decoder {
                 return Err(invalid());
             }
             let mut bytes = Vec::new();
-            dense::decode(tag, &data, len, &mut bytes, &mut ppm)?;
+            dense::decode(tag, &data, len, &mut bytes, &mut ppm, &mut None)?;
             if crc32fast::hash(&bytes) != crc {
                 return Err(invalid());
             }
