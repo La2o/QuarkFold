@@ -39,7 +39,18 @@ def measure(args):
         raise ValueError("Provide distinct baseline and candidate binaries")
     cases = {}
     cross_checks = []
-    for preset in ([args.pair] if args.pair else ("small", "balanced")):
+    if args.release:
+        release = args.release.resolve(strict=True)
+        if before.samefile(release) or after.samefile(release):
+            raise ValueError("Provide three distinct QFold binaries")
+        archive = archives / f"{src.name}-release.qfold"
+        current = archives / f"{src.name}-balanced-new.qfold"
+        if current.stat().st_size > archive.stat().st_size:
+            raise ValueError("Balanced grew relative to the release")
+        cases["balanced-release"] = (release, archive)
+        cross_checks.extend([(release, current), (after, archive)])
+    presets = ("balanced",) if args.release else ("small", "balanced")
+    for preset in ([args.pair] if args.pair else presets):
         path = archives / f"{src.name}-{preset}.qfold"
         candidate = archives / f"{src.name}-{preset}-new.qfold"
         compare = args.compare_small if preset == "small" else args.compare_balanced
@@ -75,7 +86,7 @@ def measure(args):
         writer.writerow("input_bytes files threads round position reader archive_bytes "
                         "restore_ms peak_kib verified".split())
         order = list(cases)
-        shift = 1 if args.pair else 2
+        shift = 2 if len(order) == 5 else 1
         for trial in range(args.rounds + 1):
             if trial:
                 order = order[shift:] + order[:shift]
@@ -109,7 +120,13 @@ if __name__ == "__main__":
                         help="Use each writer's Small output, reject growth and cross-restore")
     parser.add_argument("--pair", choices=("balanced", "small"),
                         help="Repeat only the two QFold readers in alternating order")
+    parser.add_argument("--release", type=Path,
+                        help="Compare three Balanced generations and Ultra using NAME-release.qfold")
     args = parser.parse_args()
+    if args.release:
+        if args.pair or args.compare_small:
+            parser.error("--release compares only Balanced and Ultra")
+        args.compare_balanced = True
     if args.compare_small and args.pair == "balanced":
         parser.error("--compare-small needs both Small archives")
     if args.compare_balanced and args.pair == "small":

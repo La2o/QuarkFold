@@ -62,11 +62,12 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("archives", type=Path)
     p.add_argument("cases", nargs="+")
+    p.add_argument("--balanced-only", action="store_true", help="Audit just the Balanced archives")
     args = p.parse_args()
     writer = csv.writer(sys.stdout, lineterminator="\n")
     header = False
     for case in args.cases:
-        for preset in ("balanced", "small"):
+        for preset in (("balanced",) if args.balanced_only else ("balanced", "small")):
             name = f"{case}-{preset}"
             result = audit(args.archives / f"{name}.qfold", args.archives / f"{name}-new.qfold")
             if not header:

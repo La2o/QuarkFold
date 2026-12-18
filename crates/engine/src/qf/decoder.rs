@@ -80,7 +80,10 @@ impl Block {
             }
             self.bytes = Vec::new();
         }
-        let zstd = matches!(kind, ZSTD | DELTA16 | SHUFFLE | super::hybrid::BRANCH);
+        let sliced = matches!(
+            kind,
+            ZSTD | DELTA16 | SHUFFLE | super::hybrid::BRANCH | super::hybrid::PATCH
+        );
         // A slightly larger payload must not double every recycled allocation.
         if self.payload.capacity() < packed {
             // Slots normally return after one queue rotation. Nearby indexed
@@ -88,7 +91,7 @@ impl Block {
             // Patches may change the rotation, so use this only as a capacity
             // hint. Never exceed the current frame's rounded buffer budget.
             let reserve = if packed >= 256 << 10
-                && zstd
+                && sliced
                 && let Some((frames, stride)) = plan
             {
                 let limit = self.len.min(packed * 2);
@@ -105,10 +108,10 @@ impl Block {
             };
             self.payload = Vec::with_capacity(reserve.next_multiple_of(64 << 10));
         }
-        // Keep the initialized tail of recycled Zstd inputs. Shrinking the
+        // Keep the initialized tail of recycled Zstd and patch inputs. Shrinking the
         // vector would zero that tail on the next grow just before read_exact
         // overwrites it. Other codecs still use the full vector as input.
-        if !zstd || self.payload.len() < packed {
+        if !sliced || self.payload.len() < packed {
             self.payload.resize(packed, 0);
         }
         self.packed = packed;
@@ -122,12 +125,17 @@ impl Block {
     }
 
     fn restore_patch<'a>(&mut self, source: impl Fn(usize) -> Option<&'a [u8]>) -> io::Result<()> {
-        super::hybrid::restore_with(&self.payload, self.len, &mut self.bytes, |back| {
-            if !(1..=super::hybrid::WINDOW as u8).contains(&back) {
-                return Err(invalid());
-            }
-            source(usize::from(back - 1)).ok_or_else(invalid)
-        })?;
+        super::hybrid::restore_with(
+            &self.payload[..self.packed],
+            self.len,
+            &mut self.bytes,
+            |back| {
+                if !(1..=super::hybrid::WINDOW as u8).contains(&back) {
+                    return Err(invalid());
+                }
+                source(usize::from(back - 1)).ok_or_else(invalid)
+            },
+        )?;
         if crc32fast::hash(&self.bytes) != self.crc {
             return Err(invalid());
         }
@@ -138,7 +146,7 @@ impl Block {
 
     fn references(&self) -> io::Result<u8> {
         if self.kind == super::hybrid::PATCH {
-            super::hybrid::dependencies(self.payload.as_slice())
+            super::hybrid::dependencies(&self.payload[..self.packed])
         } else {
             Ok(0)
         }
@@ -735,6 +743,9 @@ impl<R: Read> Decoder<R> {
                 }
             }
             let mut block = slot.ready.take().unwrap()?;
+            // The worker now owns its sources. The reader no longer needs
+            // to retain these references while waiting for the ordered head.
+            slot.references = 0;
             let tx = self.finished.0.clone();
             let id = first + ahead as u64;
             pool.spawn_fifo(move || {
@@ -744,6 +755,19 @@ impl<R: Read> Decoder<R> {
             });
         }
         Ok(())
+    }
+
+    fn patch_queue_full(&self) -> bool {
+        if self.pending.len() >= super::hybrid::WINDOW / 2 {
+            return true;
+        }
+        // Long chains of large patches cannot decode concurrently. Leave
+        // the next payload on the input once two adjacent dependent patches
+        // are queued. Independent patches can still run ahead on workers.
+        self.pending.len() >= 2
+            && self.pending.iter().rev().take(2).all(|p| {
+                p.references & 1 != 0 && matches!(&p.ready, Some(Ok(b)) if b.packed >= 1 << 20)
+            })
     }
 
     fn next(&mut self) -> io::Result<()> {
@@ -796,7 +820,17 @@ impl<R: Read> Decoder<R> {
                 self.history.pop_front();
             }
         }
+        // During a run of references, checked sources and their queued
+        // consumers coexist. Save one large slot only while that pressure
+        // lasts. Independent frames retain their normal parallelism.
+        let pressure = self.version == 6
+            && self.limits.frame == LARGE
+            && self.limits.queue == 6
+            && self.history.iter().flatten().take(3).count() == 3;
         while self.pending.len() < self.limits.queue && self.footer.is_none() {
+            if pressure && self.pending.len() >= 5 {
+                break;
+            }
             let kind = match self.deferred_tag.take() {
                 Some(tag) => tag,
                 None => take::<1>(&mut self.input)?[0],
@@ -828,7 +862,7 @@ impl<R: Read> Decoder<R> {
                 // Keep patch read-ahead to half the history window. Long
                 // runs otherwise queue payloads which still depend on earlier
                 // queued frames, pinning extra buffers without useful work.
-                if tag == super::hybrid::PATCH && self.pending.len() >= super::hybrid::WINDOW / 2 {
+                if tag == super::hybrid::PATCH && self.patch_queue_full() {
                     self.deferred_tag = Some(kind);
                     break;
                 }
@@ -864,10 +898,15 @@ impl<R: Read> Decoder<R> {
                 Some(b) => b,
                 None => Block::new()?,
             };
-            let plan = if self.version == 6 && self.pool.is_some() {
+            let plan = if self.version == 6 {
+                let stride = if self.pool.is_some() {
+                    self.limits.queue
+                } else {
+                    1
+                };
                 self.expected
                     .as_ref()
-                    .map(|frames| (frames.as_slice(), self.limits.queue))
+                    .map(|frames| (frames.as_slice(), stride))
             } else {
                 None
             };
@@ -1097,6 +1136,91 @@ fn zstd_input_reuses_initialized_space_but_only_decodes_current_bytes() -> io::R
     frame.packed += 1;
     assert!(!block.matches(&frame));
     assert!(block.decode().is_err());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn recycled_patch_buffers_reject_stale_command_and_literal_bytes() -> io::Result<()> {
+    let source = vec![0x47; 4096];
+    let mut restored = source.clone();
+    restored.push(0xcc);
+    let mut patch = vec![1, 0, 1];
+    patch.extend([0; 8]);
+    patch.extend(4096u32.to_le_bytes());
+    patch.extend([0, 0xcc]);
+    let mut block = Block::new()?;
+    block.payload = vec![0xee; 8192];
+    let original = block.payload.as_ptr();
+    for trim in 0..=2 {
+        let mut wire = Vec::new();
+        for n in [
+            restored.len() as u32,
+            (patch.len() - trim) as u32,
+            crc32fast::hash(&restored),
+        ] {
+            wire.extend(n.to_le_bytes());
+        }
+        wire.extend(&patch[..patch.len() - trim]);
+        block.load(&mut wire.as_slice(), super::hybrid::PATCH, false, true)?;
+        assert_eq!(block.payload.as_ptr(), original);
+        assert_eq!(block.payload.len(), 8192);
+        assert_eq!(block.references().ok(), (trim < 2).then_some(1));
+        let result = block.restore_patch(|i| (i == 0).then_some(source.as_slice()));
+        if trim == 0 {
+            result?;
+            assert_eq!(block.bytes, restored);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn large_patch_chains_limit_queued_inputs_and_keep_the_deferred_tag() -> io::Result<()> {
+    use super::hybrid::{PATCH, RETAIN};
+
+    let raw = vec![0x73; (1 << 20) + 4096];
+    let mut patch = vec![1, 0, 1];
+    patch.extend([0; 8]);
+    patch.extend(4096u32.to_le_bytes());
+    patch.push(0);
+    patch.extend(&raw[4096..]);
+    let mut wire = crate::indexed::V6.to_vec();
+    let mut index = Vec::new();
+    let mut checksum = crc32fast::Hasher::new();
+    for i in 0..7 {
+        let (kind, payload) = if i == 0 { (RAW, &raw) } else { (PATCH, &patch) };
+        let frame = Frame {
+            raw: raw.len() as u32,
+            packed: payload.len() as u32,
+            crc: crc32fast::hash(&raw),
+        };
+        wire.push(kind | RETAIN);
+        for n in [frame.raw, frame.packed, frame.crc] {
+            wire.extend(n.to_le_bytes());
+        }
+        wire.extend(payload);
+        checksum.update(&raw);
+        index.push(frame);
+    }
+    wire.push(END);
+    wire.extend(checksum.total_len().to_le_bytes());
+    wire.extend(checksum.finalize().to_le_bytes());
+
+    let mut reader = Decoder::open(wire.as_slice(), 8, Some(index), 128)?;
+    let mut out = vec![0; raw.len()];
+    reader.read_exact(&mut out)?;
+    assert_eq!(out, raw);
+    assert_eq!(reader.pending.len(), 2);
+    assert_eq!(reader.deferred_tag, Some(PATCH | RETAIN));
+    for _ in 1..7 {
+        reader.read_exact(&mut out)?;
+        assert_eq!(out, raw);
+    }
+    assert_eq!(reader.read(&mut out)?, 0);
     Ok(())
 }
 
