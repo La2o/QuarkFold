@@ -38,13 +38,20 @@ def measure(args):
     if before.samefile(after):
         raise ValueError("Provide distinct baseline and candidate binaries")
     cases = {}
+    cross_checks = []
     for preset in ([args.pair] if args.pair else ("small", "balanced")):
         path = archives / f"{src.name}-{preset}.qfold"
         candidate = archives / f"{src.name}-{preset}-new.qfold"
-        if digest(path) != digest(candidate):
+        if args.compare_small and preset == "small":
+            if candidate.stat().st_size > path.stat().st_size:
+                raise ValueError("Small regressed in size")
+            cross_checks.extend([(before, candidate), (after, path)])
+        elif digest(path) != digest(candidate):
             raise ValueError(f"Writer changed {preset} archive bytes")
+        else:
+            candidate = path
         cases[f"{preset}-old"] = (before, path)
-        cases[f"{preset}-new"] = (after, path)
+        cases[f"{preset}-new"] = (after, candidate)
     if not args.pair:
         cases["7z-ultra"] = (seven, archives / f"{src.name}.7z")
     saved = {path: digest(path) for _, path in cases.values()}
@@ -54,6 +61,14 @@ def measure(args):
         test = ([exe, "t", f"-mmt={args.threads}", path] if method == "7z-ultra"
                 else [exe, "test", path, "--threads", str(args.threads)])
         subprocess.run(test, cwd=work, check=True, stdout=subprocess.DEVNULL)
+    # A changed size is useful only if both generations can still fully restore
+    # the other writer's archive. These are untimed checks, outside every trial.
+    for cli, archive in cross_checks:
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            dest = Path(tmp) / "cross"
+            subprocess.run([cli, "extract", archive, dest, "--threads", str(args.threads)],
+                           check=True, cwd=work, stdout=subprocess.DEVNULL)
+            verify(src, dest, snapshot)
     with args.csv.open("x", encoding="utf8", newline="") as output:
         writer = csv.writer(output, lineterminator="\n")
         writer.writerow("input_bytes files threads round position reader archive_bytes "
@@ -87,6 +102,11 @@ if __name__ == "__main__":
         parser.add_argument("--" + arg, required=True, type=Path)
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--compare-small", action="store_true",
+                        help="Use each writer's Small output, reject growth and cross-restore")
     parser.add_argument("--pair", choices=("balanced", "small"),
                         help="Repeat only the two QFold readers in alternating order")
-    measure(parser.parse_args())
+    args = parser.parse_args()
+    if args.compare_small and args.pair == "balanced":
+        parser.error("--compare-small needs both Small archives")
+    measure(args)
