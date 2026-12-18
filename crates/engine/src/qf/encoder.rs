@@ -468,7 +468,9 @@ pub(crate) fn encode_tracked<'a>(
             workers * 2
         },
         pending: VecDeque::new(),
+        independent_run: 0,
         current: None,
+        recycled: None,
         history: (version == 6).then(super::hybrid::History::default),
         frames: (version >= 5).then(Vec::new),
         checksum: crc32fast::Hasher::new(),
@@ -488,7 +490,11 @@ pub(crate) struct Encoder<'a> {
     pool: Option<rayon::ThreadPool>,
     limit: usize,
     pending: VecDeque<Receiver<io::Result<Slot>>>,
+    independent_run: usize,
     current: Option<Slot>,
+    // Keep the last serial slot initialized for direct reads. Only current
+    // contains input waiting to be submitted, including across flushes.
+    recycled: Option<Slot>,
     history: Option<super::hybrid::History>,
     frames: Option<Vec<Frame>>,
     checksum: crc32fast::Hasher,
@@ -513,6 +519,11 @@ impl Encoder<'_> {
             slot
         };
         if let Some(pool) = &self.pool {
+            self.independent_run = if slot.retain {
+                0
+            } else {
+                (self.independent_run + 1).min(super::hybrid::WINDOW)
+            };
             let (tx, rx) = mpsc::channel();
             let cache = self.checkpoint.clone();
             pool.spawn_fifo(move || {
@@ -522,8 +533,7 @@ impl Encoder<'_> {
         } else {
             let mut done = slot.with_checkpoint(self.checkpoint.clone())?;
             self.emit(&mut done)?;
-            done.writable().clear();
-            self.current = Some(done);
+            self.recycled = Some(done);
         }
         Ok(())
     }
@@ -568,19 +578,43 @@ impl Encoder<'_> {
         slot.emit(self.out, &mut self.checksum)
     }
 
+    fn queue_limit(&self) -> usize {
+        // Large Balanced jobs reserve eight frames for binary history. When
+        // the entire window is empty, spend two of them on extra work so a
+        // slow text search at the head cannot stall all other workers.
+        if self.plan.size == super::LARGE
+            && self.plan.first_level == 3
+            && self.plan.workers >= 6
+            && self.independent_run == super::hybrid::WINDOW
+        {
+            self.limit + 2
+        } else {
+            self.limit
+        }
+    }
+
+    fn next_slot(&mut self) -> io::Result<Slot> {
+        if let Some(slot) = self.recycled.take() {
+            return Ok(slot);
+        }
+        let limit = self.queue_limit();
+        // Drain extra slots as soon as a binary source enters the window.
+        while self.pending.len() > limit {
+            self.receive()?;
+        }
+        if self.pending.len() == limit {
+            return self.receive();
+        }
+        Slot::new(&self.plan, self.pending.len(), Vec::new())
+    }
+
     fn buffer(&mut self) -> io::Result<&mut Vec<u8>> {
         if self.current.is_none() {
-            self.current = Some(if self.pending.len() >= self.limit {
-                let mut slot = self.receive()?;
-                slot.writable().clear();
-                slot
-            } else {
-                Slot::new(
-                    &self.plan,
-                    self.pending.len(),
-                    Vec::with_capacity(self.plan.size),
-                )?
-            });
+            let mut slot = self.next_slot()?;
+            let raw = slot.writable();
+            raw.clear();
+            raw.reserve_exact(self.plan.size);
+            self.current = Some(slot);
         }
         Ok(self.current.as_mut().unwrap().writable())
     }
@@ -592,13 +626,16 @@ impl Encoder<'_> {
         while remaining != 0 {
             // Recycled full slots already have initialized storage. Overwrite
             // them in place instead of zeroing the entire frame before a read.
-            if remaining >= size as u64
-                && self.current.is_none()
-                && self.pending.len() >= self.limit
-            {
-                let mut slot = self.receive()?;
+            if remaining >= size as u64 && self.current.is_none() {
+                let mut slot = self.next_slot()?;
                 let raw = slot.writable();
-                raw.resize(size, 0);
+                if raw.capacity() < size {
+                    // Fresh or history-retained inputs can use a zeroed
+                    // allocation instead of clearing a large buffer by hand.
+                    *raw = vec![0; size];
+                } else {
+                    raw.resize(size, 0);
+                }
                 file.read_exact(raw)?;
                 self.current = Some(slot);
                 self.submit()?;
@@ -744,6 +781,53 @@ mod tests {
                 .is_err()
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn balanced_queue_drains_extra_slots_when_binary_history_resumes() -> anyhow::Result<()> {
+        let mut output = Vec::new();
+        let text = vec![b'a'; 8192];
+        let binary: Vec<u8> = (0..=255).cycle().take(8192).collect();
+        let frames = encode(&mut output, 3, 6, 256 << 20, 6, |writer| {
+            for _ in 0..super::super::hybrid::WINDOW + 1 {
+                writer.write_all(&text)?;
+                writer.submit()?;
+            }
+            assert_eq!(writer.queue_limit(), 8);
+            writer.write_all(&binary)?;
+            writer.submit()?;
+            assert_eq!(writer.pending.len(), 8);
+            assert_eq!(writer.queue_limit(), 6);
+            writer.write_all(&text)?;
+            writer.submit()?;
+            assert_eq!(writer.pending.len(), 6);
+            Ok(())
+        })?;
+        assert_eq!(frames.len(), super::super::hybrid::WINDOW + 3);
+        assert_eq!(frames[frames.len() - 2].crc, crc32fast::hash(&binary));
+        Ok(())
+    }
+
+    #[test]
+    fn serial_direct_reads_reuse_storage_without_replaying_a_flushed_frame() -> anyhow::Result<()> {
+        let mut output = Vec::new();
+        let total = 256 << 20;
+        let mut block = vec![11; super::super::LARGE];
+        let frames = encode(&mut output, 3, 1, total, 6, |writer| {
+            writer.ingest(block.as_slice(), block.len() as u64)?;
+            writer.flush()?;
+            let first = writer.recycled.as_ref().unwrap().raw.as_ptr();
+            block.fill(22);
+            writer.ingest(block.as_slice(), block.len() as u64)?;
+            assert_eq!(writer.recycled.as_ref().unwrap().raw.as_ptr(), first);
+            writer.write_all(b"tail")?;
+            Ok(())
+        })?;
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[1].crc, crc32fast::hash(&block));
+        assert_eq!(frames[2].crc, crc32fast::hash(b"tail"));
+        assert_eq!(frames[2].raw, 4);
         Ok(())
     }
 
