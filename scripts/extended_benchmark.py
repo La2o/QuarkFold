@@ -47,10 +47,17 @@ def fingerprint(root):
 
 
 def generate(root, large):
+    # Only normalize files and ancestors belonging to this fixture set.
+    # A shared scratch folder may already contain unrelated benchmark inputs.
+    generated = set()
+
     def put(name, content):
         path = root / name
         path.parent.mkdir(exist_ok=True, parents=True)
         path.write_bytes(content)
+        while path != root:
+            generated.add(path)
+            path = path.parent
 
     # Keep the counters correlated while producing nonconstant sensor readings.
     samples = hashlib.shake_256(b"qf-readings").digest(200_000)
@@ -86,7 +93,7 @@ def generate(root, large):
                     raise ValueError(f"Unexpected Large Corpus member {name}")
                 with archive.extractfile(entry) as stream:
                     put("large/" + name, stream.read())
-    for path in root.rglob("*"):
+    for path in generated:
         os.utime(path, (1577836800, 1577836800))
 
 

@@ -1,0 +1,92 @@
+"""Time full, byte-checked extraction of fixed v6 and 7-Zip archives on Linux."""
+
+import argparse
+import csv
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "v6-real"))
+from run import timed, tree, verify
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").digest()
+
+
+def measure(args):
+    work = args.work.resolve(strict=True)
+    src = args.source.resolve(strict=True)
+    archives = args.archives.resolve(strict=True)
+    if work.is_relative_to(src) or args.csv.resolve().is_relative_to(src):
+        raise ValueError("Keep scratch and results outside the source")
+    if args.threads == 1 and len(os.sched_getaffinity(0)) != 1:
+        raise ValueError("Pin serial trials to one CPU with taskset -c CPU")
+    if args.rounds < 3 or args.threads < 1:
+        raise ValueError("Require three or more rounds and a positive thread count")
+    os.environ["QFOLD_GNU_TIME"] = "1"
+    snapshot = tree(src)
+    sizes = [v[0] for v in snapshot.values() if v]
+    total = sum(sizes)
+    if not 0 < total <= 1 << 30:
+        raise ValueError("Choose a nonempty sample up to 1 GiB")
+    before, after, seven = [p.resolve(strict=True) for p in (args.before, args.after, args.seven)]
+    if before.samefile(after):
+        raise ValueError("Provide distinct baseline and candidate binaries")
+    cases = {}
+    for preset in ([args.pair] if args.pair else ("small", "balanced")):
+        path = archives / f"{src.name}-{preset}.qfold"
+        candidate = archives / f"{src.name}-{preset}-new.qfold"
+        if digest(path) != digest(candidate):
+            raise ValueError(f"Writer changed {preset} archive bytes")
+        cases[f"{preset}-old"] = (before, path)
+        cases[f"{preset}-new"] = (after, path)
+    if not args.pair:
+        cases["7z-ultra"] = (seven, archives / f"{src.name}.7z")
+    saved = {path: digest(path) for _, path in cases.values()}
+    # These commands open only the local archives built for the trial.
+    # Test once separately, keeping integrity-test time out of restore time.
+    for method, (exe, path) in cases.items():
+        test = ([exe, "t", f"-mmt={args.threads}", path] if method == "7z-ultra"
+                else [exe, "test", path, "--threads", str(args.threads)])
+        subprocess.run(test, cwd=work, check=True, stdout=subprocess.DEVNULL)
+    with args.csv.open("x", encoding="utf8", newline="") as output:
+        writer = csv.writer(output, lineterminator="\n")
+        writer.writerow("input_bytes files threads round position reader archive_bytes "
+                        "restore_ms peak_kib verified".split())
+        order = list(cases)
+        shift = 1 if args.pair else 2
+        for trial in range(args.rounds + 1):
+            if trial:
+                order = order[shift:] + order[:shift]
+            for pos, method in enumerate(order, 1):
+                exe, path = cases[method]
+                with tempfile.TemporaryDirectory(dir=work) as tmp:
+                    out = Path(tmp) / "out"
+                    if method == "7z-ultra":
+                        cmd = [exe, "x", f"-mmt={args.threads}", path, f"-o{out}"]
+                    else:
+                        cmd = [exe, "extract", path, out, "--threads", str(args.threads)]
+                    elapsed, peak = timed(cmd, work)
+                    verify(src, out, snapshot)
+                writer.writerow([total, len(sizes), args.threads, trial, pos, method,
+                                 path.stat().st_size, elapsed, peak, "yes"])
+                output.flush()
+                print(trial, method, elapsed, peak, flush=True)
+    if snapshot != tree(src) or any(digest(p) != h for p, h in saved.items()):
+        raise ValueError("Source or archive changed during measurement")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ("source", "work", "archives", "before", "after", "seven", "csv"):
+        parser.add_argument("--" + arg, required=True, type=Path)
+    parser.add_argument("--threads", type=int, default=1)
+    parser.add_argument("--rounds", type=int, default=5)
+    parser.add_argument("--pair", choices=("balanced", "small"),
+                        help="Repeat only the two QFold readers in alternating order")
+    measure(parser.parse_args())
