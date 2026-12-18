@@ -1,0 +1,3 @@
+case,preset,frames,marked_before,marked_after,changed_payloads,smaller_frames,payload_savings,references_before,max_depth_before,copies_before,copied_bytes_before,references_after,max_depth_after,copies_after,copied_bytes_after,archive_savings
+mix,balanced,224,47,52,38,38,2197688,82,13,2181,48446294,94,13,2479,51530677,2197680
+silesia,balanced,68,0,1,1,1,31850,0,0,0,0,1,1,2,31313,31850

@@ -29,6 +29,15 @@ def measure(args):
     if args.rounds < 3 or args.threads < 1:
         raise ValueError("Require three or more rounds and a positive thread count")
     os.environ["QFOLD_GNU_TIME"] = "1"
+    if args.cpu_time:
+        # This runner waits for one CLI at a time. GNU time also waits for
+        # its child, so child usage includes the CLI and the measuring wrapper.
+        import resource
+
+        def child_ms():
+            usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+            return (usage.ru_utime + usage.ru_stime) * 1000
+
     snapshot = tree(src)
     sizes = [v[0] for v in snapshot.values() if v]
     total = sum(sizes)
@@ -49,7 +58,7 @@ def measure(args):
             raise ValueError("Balanced grew relative to the release")
         cases["balanced-release"] = (release, archive)
         cross_checks.extend([(release, current), (after, archive)])
-    presets = ("balanced",) if args.release else ("small", "balanced")
+    presets = ("balanced",) if args.release or args.balanced_only else ("small", "balanced")
     for preset in ([args.pair] if args.pair else presets):
         path = archives / f"{src.name}-{preset}.qfold"
         candidate = archives / f"{src.name}-{preset}-new.qfold"
@@ -83,8 +92,10 @@ def measure(args):
             verify(src, dest, snapshot)
     with args.csv.open("x", encoding="utf8", newline="") as output:
         writer = csv.writer(output, lineterminator="\n")
-        writer.writerow("input_bytes files threads round position reader archive_bytes "
-                        "restore_ms peak_kib verified".split())
+        columns = "input_bytes files threads round position reader archive_bytes restore_ms peak_kib verified".split()
+        if args.cpu_time:
+            columns.append("cpu_ms")
+        writer.writerow(columns)
         order = list(cases)
         shift = 2 if len(order) == 5 else 1
         for trial in range(args.rounds + 1):
@@ -98,10 +109,17 @@ def measure(args):
                         cmd = [exe, "x", f"-mmt={args.threads}", path, f"-o{out}"]
                     else:
                         cmd = [exe, "extract", path, out, "--threads", str(args.threads)]
+                    if args.cpu_time:
+                        start_cpu = child_ms()
                     elapsed, peak = timed(cmd, work)
+                    if args.cpu_time:
+                        cpu_ms = round(child_ms() - start_cpu, 4)
                     verify(src, out, snapshot)
-                writer.writerow([total, len(sizes), args.threads, trial, pos, method,
-                                 path.stat().st_size, elapsed, peak, "yes"])
+                row = [total, len(sizes), args.threads, trial, pos, method,
+                       path.stat().st_size, elapsed, peak, "yes"]
+                if args.cpu_time:
+                    row.append(cpu_ms)
+                writer.writerow(row)
                 output.flush()
                 print(trial, method, elapsed, peak, flush=True)
     if snapshot != tree(src) or any(digest(p) != h for p, h in saved.items()):
@@ -120,9 +138,17 @@ if __name__ == "__main__":
                         help="Use each writer's Small output, reject growth and cross-restore")
     parser.add_argument("--pair", choices=("balanced", "small"),
                         help="Repeat only the two QFold readers in alternating order")
+    parser.add_argument("--cpu-time", action="store_true",
+                        help="Also record aggregate child CPU milliseconds, excluding verification")
+    parser.add_argument("--balanced-only", action="store_true",
+                        help="Compare two Balanced generations and Ultra, cross-restoring both")
     parser.add_argument("--release", type=Path,
                         help="Compare three Balanced generations and Ultra using NAME-release.qfold")
     args = parser.parse_args()
+    if args.balanced_only:
+        if args.release or args.pair or args.compare_small:
+            parser.error("--balanced-only needs two Balanced archives and Ultra")
+        args.compare_balanced = True
     if args.release:
         if args.pair or args.compare_small:
             parser.error("--release compares only Balanced and Ultra")

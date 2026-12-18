@@ -13,11 +13,19 @@
 
 ## Next update · Balanced first
 
+- [x] [Recheck Balanced on 951 files and Silesia](benchmarks/v6-serial/reuse/README.md) against `5ffee1f` (earlier speed), `0669b2e` (previous compression) and 7-Zip 26.06 Ultra. Single-worker creation fell from 3,692 to 2,750 ms. Eight workers recovered 85% of the prior time penalty. Peak creation memory fell 21.2% and 7.2% respectively.
+- [x] Reuse binary match indexes and select likely text settings before running a second full compression pass. The mixed archive shrank by 2,197,680 bytes on one worker and 2,667,178 on eight. Five individual folders improved and nine tied. Silesia shrank by 31,850 bytes.
+- [x] Check v6 interoperability, edited archives, full and selected restores, the Windows and Linux engine suites and all six mutation tests on both platforms. Verify all timed restores byte for byte.
+- [ ] Recheck extraction on an idle host. Under load, the first three-way run showed a 9.1% single-thread slowdown. Ten alternating pairs favored the candidate by 2.2%. A separate six-pair check showed 1.1% less CPU time and 0.8% less elapsed time. The immediate eight-worker restore took 6.6% longer in the first run and 4.1% less time in a ten-pair repeat. Monitor the longer eight-worker dependency chain (12 to 13 links) and the extra 1.15 MiB of restore memory on Silesia.
+- [ ] Close the remaining 57,372,865-byte gap to Ultra (10.18% on this sample). Start with Video, which did not shrink, and Archives, which saved only 19,283 bytes standalone. Investigate the distribution of repeat distances before extending the rolling window. Preserve existing v6 limits.
+
+### Previous Balanced search
+
 - [x] [Close 21.9% of the remaining gap on the 939-file backup](benchmarks/v6-serial/ratio/README.md). Against 5ffee1f, improved binary matching saved 8.43 MB and text and decimal searches saved 7.67 MB. The gap to Ultra fell from 12.89% to 10.07%. Silesia shrank 2.1%. No individual group grew.
 - [x] Keep v6 compatible with previous readers. Check every matching frame length and CRC, all restored bytes and actual history dependencies. Repeat the Windows and Linux library tests, mutation tests and compatibility checks.
 - [x] Bound large Balanced jobs at six or more workers. Eight-worker peak memory fell 4.7% for creation and 2.4% for restore. Single-worker restore memory rose 0.22 MiB on the backup. Fixed-archive restore speed held up, but single-worker extraction immediately after creation took 6.5% longer.
-- [ ] Cut the 26–33% extra creation time. Measure the cost of the second compression pass and skip unlikely candidates only after checking size, speed and memory against the same baselines. Investigate the immediate restore slowdown separately from standalone extraction.
-- [ ] Reduce the remaining 57,446,849-byte gap. Video and Archives still have the largest individual gaps. Check small repeated regions and data outside the rolling window without extending the format or increasing memory requirements.
+- [x] Compare the extra compression pass with direct text selection and a reusable match index. See the 951-file results above for the remaining eight-worker cost.
+- [x] Measure the 57,446,849-byte gap on the earlier 939-file backup. Rebuild all baselines whenever the sample changes.
 
 ### Earlier Balanced measurements
 

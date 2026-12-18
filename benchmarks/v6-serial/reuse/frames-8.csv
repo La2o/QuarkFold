@@ -1,0 +1,2 @@
+case,preset,frames,marked_before,marked_after,changed_payloads,smaller_frames,payload_savings,references_before,max_depth_before,copies_before,copied_bytes_before,references_after,max_depth_after,copies_after,copied_bytes_after,archive_savings
+mix,balanced,224,33,39,30,30,2667186,64,12,2080,46380457,73,13,2393,50122446,2667178
