@@ -118,7 +118,8 @@ def run(a):
             files = sum(v is not None for v in snapshot.values())
             size = sum(v[0] for v in snapshot.values() if v)
             label = f"group-{i + 1}" if a.groups else "mix"
-            signature = None
+            signatures = {}
+            sizes = {}
             for trial in range(a.rounds + 1):
                 start = (i + trial) % len(builds)
                 order = builds[start:] + builds[:start]
@@ -144,10 +145,15 @@ def run(a):
                                 raise ValueError("Expected v6")
                             f.seek(0)
                             sha = hashlib.file_digest(f, "sha256").digest()
-                        if signature is None:
-                            signature = sha
-                        if signature != sha:
+                        if signatures.setdefault(build, sha) != sha:
+                            raise ValueError(f"{label} inconsistent archive bytes for {build}")
+                        sizes[build] = arc.stat().st_size
+                        identical = len(set(signatures.values())) == 1
+                        if not identical and not a.compare_writers:
                             raise ValueError(f"{label} changed archive bytes")
+                        if len(sizes) == len(builds) and sizes["after"] > sizes["before"]:
+                            raise ValueError(f"{label} grew relative to the baseline")
+                        same = "yes" if identical else "no"
                         verify(src, dest, snapshot)
                         w.writerow(
                             [
@@ -160,7 +166,7 @@ def run(a):
                                 pos,
                                 build,
                                 arc.stat().st_size,
-                                "yes",
+                                same if len(signatures) == len(builds) else "",
                                 cm,
                                 cp,
                                 em,
@@ -195,6 +201,11 @@ if __name__ == "__main__":
         "--groups",
         action="store_true",
         help="Measure each immediate subfolder separately",
+    )
+    p.add_argument(
+        "--compare-writers",
+        action="store_true",
+        help="Allow smaller or equal output, checking repeatability for each build",
     )
     args = p.parse_args()
     run(args)

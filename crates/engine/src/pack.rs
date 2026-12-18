@@ -354,7 +354,8 @@ fn build(
                     if indexed {
                         v5::write(out, &sources, job, v6)
                     } else {
-                        write_tar(out, &sources, format, job)
+                        write_tar(out, &sources, format, job)?;
+                        Ok(Vec::new())
                     }
                 };
                 if job.has_password() {
@@ -362,7 +363,18 @@ fn build(
                     write(&mut encrypted)?;
                     encrypted.finish()?;
                 } else {
-                    write(&mut file)?;
+                    let tags = write(&mut file)?;
+                    if !tags.is_empty() {
+                        // Update only the one-byte tags of actual sources,
+                        // in file order, before making the stage visible.
+                        file.flush()?;
+                        let output = file.get_mut();
+                        for (offset, tag) in tags {
+                            output.seek(SeekFrom::Start(offset))?;
+                            output.write_all(&[tag])?;
+                        }
+                        output.seek(SeekFrom::End(0))?;
+                    }
                 }
             }
             _ => write_tar(&mut file, &sources, format, job)?,

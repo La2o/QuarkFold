@@ -750,28 +750,50 @@ impl<R: Read> Decoder<R> {
         let mut reuse = self.current.take();
         if self.version == 6
             && let Some(b) = reuse.as_mut()
+            && (b.retain || !self.history.is_empty())
         {
-            // Only frames explicitly marked as possible dictionary sources
-            // need to keep their bytes. Empty slots still count for distance.
-            self.history.push_back(if b.retain {
+            use super::hybrid::{PATCH, RETAIN, WINDOW};
+            // Read the next tag before reserving its buffers. An independent
+            // frame puts the oldest possible source out of reach, so even a
+            // single worker can reuse that allocation one frame earlier.
+            let mut unread = self.expected.as_ref().map_or(0, ExactSizeIterator::len);
+            let mut ahead = self.pending.len();
+            if unread > 0 && ahead < self.limits.queue {
+                let tag = match self.deferred_tag {
+                    Some(tag) => tag,
+                    None => *self.deferred_tag.insert(take::<1>(&mut self.input)?[0]),
+                };
+                if tag & !RETAIN != PATCH {
+                    unread -= 1;
+                    ahead += 1;
+                }
+            }
+            // Bit i represents distance i + 1. Unread patches can use any
+            // reachable source. At the indexed tail only known copies and
+            // dictionaries still need bytes. Empty slots preserve distances.
+            let mut needed = if unread == 0 || ahead >= WINDOW {
+                0
+            } else {
+                u8::MAX >> ahead
+            };
+            for (offset, slot) in self.pending.iter().take(WINDOW).enumerate() {
+                needed |= slot.references >> offset;
+            }
+            self.history.push_back(if b.retain && needed & 1 != 0 {
                 Some(Arc::new(std::mem::take(&mut b.bytes)))
             } else {
                 None
             });
-            // An unread patch can still refer back WINDOW frames. For
-            // queued patches we know the exact farthest copy or dictionary
-            // distance. Drop only the unreachable prefix, preserving offsets.
-            let mut keep = super::hybrid::WINDOW.saturating_sub(self.pending.len());
-            for (ahead, slot) in self.pending.iter().take(super::hybrid::WINDOW).enumerate() {
-                let distance = (u8::BITS - slot.references.leading_zeros()) as usize;
-                keep = keep.max(distance.saturating_sub(ahead));
-            }
-            while self.history.len() > keep {
-                if let Some(old) = self.history.pop_front().flatten().and_then(Arc::into_inner)
+            for (i, slot) in self.history.iter_mut().rev().enumerate() {
+                if (i >= WINDOW || needed & (1 << i) == 0)
+                    && let Some(old) = slot.take().and_then(Arc::into_inner)
                     && old.capacity() > b.bytes.capacity()
                 {
                     b.bytes = old;
                 }
+            }
+            while self.history.front().is_some_and(Option::is_none) {
+                self.history.pop_front();
             }
         }
         while self.pending.len() < self.limits.queue && self.footer.is_none() {
@@ -876,6 +898,17 @@ impl<R: Read> Decoder<R> {
                     ready,
                 });
             } else {
+                // Only the imminent patch can still use the oldest source.
+                // Reclaim it before expanding the literals when neither the
+                // copy commands nor the optional dictionary reference it.
+                if block.kind == super::hybrid::PATCH
+                    && self.history.len() == super::hybrid::WINDOW
+                    && block.references()? & (1 << (super::hybrid::WINDOW - 1)) == 0
+                    && let Some(old) = self.history.pop_front().flatten().and_then(Arc::into_inner)
+                    && old.capacity() > block.bytes.capacity()
+                {
+                    block.bytes = old;
+                }
                 // Do not start caching for a single remaining frame or a
                 // two-frame tail. A short final frame pays little setup cost.
                 let remaining = self.expected.as_ref().map_or(0, ExactSizeIterator::len);
@@ -1322,14 +1355,19 @@ fn queued_tags_release_only_unreachable_history() -> io::Result<()> {
     let mut expected = Vec::new();
     let mut distance = 0;
     for i in 0..21 {
-        let raw = vec![if i == 18 { 10 } else { i }; 4096];
-        let (tag, packed) = if i == 18 {
-            let mut patch = vec![1, 0, WINDOW as u8];
+        let back = match i {
+            9 => 1,
+            18 => WINDOW as u8,
+            _ => 0,
+        };
+        let raw = vec![i - back; 4096];
+        let (tag, packed) = if back != 0 {
+            let mut patch = vec![1, 0, back];
             patch.extend([0; 8]);
             patch.extend((raw.len() as u32).to_le_bytes());
             patch.push(0);
             distance = wire.len() + 13 + 2;
-            (PATCH, patch)
+            (if i == 9 { PATCH | RETAIN } else { PATCH }, patch)
         } else {
             (if i == 17 { RAW } else { RAW | RETAIN }, raw.clone())
         };
@@ -1351,12 +1389,32 @@ fn queued_tags_release_only_unreachable_history() -> io::Result<()> {
     wire.extend(crc32fast::hash(&expected).to_le_bytes());
     for workers in [1, 2, 4, 8] {
         let mut reader = Decoder::open(&wire[..], workers, Some(index.clone()), 64)?;
-        let mut out = vec![0; 4096 * 10];
-        reader.read_exact(&mut out)?;
+        let mut out = vec![0; 4096 * (WINDOW + 1)];
+        reader.read_exact(&mut out[..4096])?;
+        let first = reader.current.as_ref().unwrap().bytes.as_ptr();
+        reader.read_exact(&mut out[4096..8192])?;
+        let second = reader.current.as_ref().unwrap().bytes.as_ptr();
+        reader.read_exact(&mut out[8192..])?;
+        if workers == 1 {
+            // Frame 8 is independent. Its source buffer can come directly
+            // from frame 0 before we read any of frame 8's payload.
+            assert_eq!(reader.history.len(), WINDOW - 1);
+            assert_eq!(reader.current.as_ref().unwrap().bytes.as_ptr(), first);
+        }
         if workers == WINDOW {
             // Eight already queued independent frames exclude all history.
             assert!(reader.history.is_empty());
         }
+        let tail = out.len();
+        out.resize(expected.len(), 0);
+        reader.read_exact(&mut out[tail..tail + 4096])?;
+        if workers == 1 {
+            // Patch 9 copies frame 8, so it can reuse frame 1.
+            assert_eq!(reader.current.as_ref().unwrap().bytes.as_ptr(), second);
+        }
+        reader.read_exact(&mut out[tail + 4096..])?;
+        // No further patch is possible, even before consuming the footer.
+        assert!(reader.history.is_empty());
         reader.read_to_end(&mut out)?;
         assert_eq!(out, expected);
     }

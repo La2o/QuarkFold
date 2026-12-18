@@ -190,6 +190,17 @@ pub(super) fn encode(data: &[u8]) -> Option<Vec<u8>> {
     Some(result)
 }
 
+/// Try compressing a row stream, counting its decoded-length prefix.
+pub(super) fn pack_smaller(data: &[u8], best: usize) -> io::Result<Option<Vec<u8>>> {
+    let mut packed = Vec::with_capacity(zstd::zstd_safe::compress_bound(data.len()) + 4);
+    zstd::bulk::Compressor::new(1)?.compress_to_buffer(data, &mut packed)?;
+    if packed.len() + 4 >= best {
+        return Ok(None);
+    }
+    packed.splice(..0, (data.len() as u32).to_le_bytes());
+    Ok(Some(packed))
+}
+
 fn literal(out: &mut Vec<u8>, bytes: &[u8]) {
     if !bytes.is_empty() {
         out.push(0);
