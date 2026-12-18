@@ -20,6 +20,7 @@
   <a href="crates/app/locales/README.md"><img src="https://img.shields.io/badge/desktop%20languages-5%20preview-4768bf?style=flat&amp;labelColor=172744" alt="5 desktop languages in preview"></a>
   <a href="https://github.com/La2o/QuarkFold/releases"><img src="https://img.shields.io/github/downloads/La2o/QuarkFold/total?style=flat&amp;labelColor=172744&amp;color=007f78&amp;label=all%20downloads&amp;displayAssetName=false" alt="All release asset downloads"></a>
   <a href="https://github.com/La2o/QuarkFold/releases/latest"><img src="https://img.shields.io/github/downloads/La2o/QuarkFold/latest/total?style=flat&amp;labelColor=172744&amp;color=6446ce&amp;label=latest%20release%20downloads&amp;displayAssetName=false" alt="Latest release asset downloads"></a>
+  <a href="https://ko-fi.com/ygsnaffy"><img src="https://img.shields.io/badge/Support_on_Ko--fi-ff5e5b?style=flat&amp;logo=kofi&amp;logoColor=white" alt="Support QuarkFold on Ko-fi"></a>
 </p>
 
 <p align="center">
