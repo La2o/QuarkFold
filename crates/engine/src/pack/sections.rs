@@ -156,7 +156,83 @@ pub(super) fn plan(sources: &[Source], job: &Job) -> Result<Plan> {
 }
 
 pub(super) fn indexed_plan(sources: &[Source], job: &Job, v6: bool) -> Result<Plan> {
-    plan_sections(sources, job, !job.options.thorough, v6)
+    let dense = v6 && job.options.preset == Preset::Small;
+    let (copies, mut recipes) = plan_sections(sources, job, !job.options.thorough, v6 && !dense)?;
+    if dense {
+        for (&i, recipe) in &mut recipes {
+            job.check()?;
+            refine_edges(recipe, &sources[i], sources)?;
+        }
+    }
+    Ok((copies, recipes))
+}
+
+// A shifted revision can share more bytes than its first and last whole
+// CDC chunks suggest. Extend a single large reference into its two literal
+// neighbors. Keep the same ordinary source and never introduce a new edge.
+fn refine_edges(recipe: &mut Recipe, current: &Source, sources: &[Source]) -> Result<()> {
+    let [head, body, tail] = recipe.operations.as_slice() else {
+        return Ok(());
+    };
+    let Some(mut origin) = body.origin else {
+        return Ok(());
+    };
+    if head.origin.is_some()
+        || tail.origin.is_some()
+        || u64::from(body.len) < current.entry.size / 2
+        || current.entry.size > u64::from(u32::MAX)
+    {
+        return Ok(());
+    }
+    let base = &sources[origin.entry as usize];
+    let left = origin.offset.min(u64::from(head.len)).min(MAX as u64);
+    let end = origin.offset + u64::from(body.len);
+    let right = (base.entry.size - end)
+        .min(u64::from(tail.len))
+        .min(MAX as u64);
+    if left.max(right) < MIN as u64 {
+        return Ok(());
+    }
+
+    let mut old = File::open(&base.path)?;
+    let mut new = File::open(&current.path)?;
+    let mut buffers = vec![0; 2 * left.max(right) as usize];
+    let mut compare = |x, y, len: u64, reverse: bool| -> io::Result<u32> {
+        if len < MIN as u64 {
+            return Ok(0);
+        }
+        let (a, b) = buffers[..2 * len as usize].split_at_mut(len as usize);
+        old.seek(SeekFrom::Start(x))?;
+        new.seek(SeekFrom::Start(y))?;
+        old.read_exact(a)?;
+        new.read_exact(b)?;
+        let pairs = a.iter().zip(b.iter());
+        let n = if reverse {
+            pairs.rev().take_while(|(x, y)| x == y).count()
+        } else {
+            pairs.take_while(|(x, y)| x == y).count()
+        };
+        Ok(if n >= MIN { n as u32 } else { 0 })
+    };
+    let prefix = compare(origin.offset - left, u64::from(head.len) - left, left, true)?;
+    let suffix = compare(end, u64::from(head.len) + u64::from(body.len), right, false)?;
+    if prefix + suffix == 0 {
+        return Ok(());
+    }
+    let mut shorter = Recipe {
+        length: 8,
+        ..Default::default()
+    };
+    if head.len > prefix {
+        shorter.push(None, head.len - prefix);
+    }
+    origin.offset -= u64::from(prefix);
+    shorter.push(Some(origin), body.len + prefix + suffix);
+    if tail.len > suffix {
+        shorter.push(None, tail.len - suffix);
+    }
+    *recipe = shorter;
+    Ok(())
 }
 
 fn plan_sections(sources: &[Source], job: &Job, sample: bool, v6: bool) -> Result<Plan> {
