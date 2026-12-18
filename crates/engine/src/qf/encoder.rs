@@ -3,7 +3,10 @@ use crate::indexed::Frame;
 use std::{
     collections::VecDeque,
     io::{self, Write},
-    sync::mpsc::{self, Receiver},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver},
+    },
 };
 
 type Compressor = zstd::bulk::Compressor<'static>;
@@ -27,7 +30,7 @@ struct Slot {
     retain: bool,
     level: i32,
     constant: Option<(usize, u8)>,
-    raw: Vec<u8>,
+    raw: Arc<Vec<u8>>,
     packed: Vec<u8>,
     encoder: Option<Compressor>,
     kind: u8,
@@ -48,12 +51,21 @@ impl Slot {
             retain: false,
             level,
             constant: None,
-            raw,
+            raw: Arc::new(raw),
             packed: Vec::new(),
             encoder,
             kind: RAW,
             crc: crc32fast::Hasher::new(),
         })
+    }
+
+    // The rolling window may outlive the worker. Never clone a retained
+    // frame just to overwrite it with unrelated input.
+    fn writable(&mut self) -> &mut Vec<u8> {
+        if Arc::strong_count(&self.raw) > 1 {
+            self.raw = Arc::default();
+        }
+        Arc::make_mut(&mut self.raw)
     }
 
     fn on_worker(mut self, cache: Option<std::sync::Arc<super::Cache>>) -> io::Result<Self> {
@@ -97,7 +109,7 @@ impl Slot {
     }
 
     fn compress(mut self) -> io::Result<Self> {
-        let raw = &self.raw;
+        let raw = self.raw.as_slice();
         if self.hybrid.is_some() {
             // Large sparse files can contain thousands of identical fill
             // frames. Only reuse this slot's own independent payload and CRC
@@ -132,13 +144,17 @@ impl Slot {
                 return Ok(self);
             }
             if matches!(self.level, 3..=5)
-                && super::branch::encode(&mut self.raw, &mut self.packed)?
+                && super::branch::promising(raw)
+                && super::branch::encode(
+                    Arc::make_mut(&mut self.raw).as_mut_slice(),
+                    &mut self.packed,
+                )?
             {
                 self.kind = super::hybrid::BRANCH;
                 return Ok(self);
             }
         }
-        let raw = &self.raw;
+        let raw = self.raw.as_slice();
         encoder.compress_to_buffer(raw, &mut self.packed)?;
         self.kind = if self.packed.len() < raw.len() {
             ZSTD
@@ -182,7 +198,7 @@ impl Slot {
     }
 
     fn emit(&mut self, out: &mut dyn Write, checksum: &mut crc32fast::Hasher) -> io::Result<()> {
-        let payload = if self.kind == RAW {
+        let payload: &[u8] = if self.kind == RAW {
             &self.raw
         } else {
             &self.packed
@@ -300,7 +316,7 @@ pub(crate) fn single(out: &mut dyn Write, level: i32, bytes: u64, raw: Vec<u8>) 
         None
     };
     let mut slot = if let Some((_, mut slot)) = cached {
-        slot.raw = raw;
+        slot.raw = Arc::new(raw);
         slot
     } else {
         Slot::new(&plan, 0, raw)?
@@ -310,7 +326,7 @@ pub(crate) fn single(out: &mut dyn Write, level: i32, bytes: u64, raw: Vec<u8>) 
     out.write_all(MAGIC)?;
     slot.emit(out, &mut checksum)?;
     if reuse && let Ok(mut c) = CACHE.try_lock() {
-        slot.raw = Vec::new();
+        slot.raw = Arc::default();
         slot.packed.clear();
         *c = Some((plan.first_level, slot));
     }
@@ -422,7 +438,7 @@ impl Encoder<'_> {
         }
         let slot = if let Some(history) = &mut self.history {
             let mut slot = slot;
-            let task = history.prepare(&slot.raw, slot.level);
+            let task = history.prepare_shared(&slot.raw, slot.level);
             slot.retain = task.retain();
             slot.restore_overhead = self.restore_overhead;
             slot.hybrid = Some(task);
@@ -440,7 +456,7 @@ impl Encoder<'_> {
         } else {
             let mut done = slot.with_checkpoint(self.checkpoint.clone())?;
             self.emit(&mut done)?;
-            done.raw.clear();
+            done.writable().clear();
             self.current = Some(done);
         }
         Ok(())
@@ -477,7 +493,7 @@ impl Encoder<'_> {
         if self.current.is_none() {
             self.current = Some(if self.pending.len() >= self.limit {
                 let mut slot = self.receive()?;
-                slot.raw.clear();
+                slot.writable().clear();
                 slot
             } else {
                 Slot::new(
@@ -487,7 +503,7 @@ impl Encoder<'_> {
                 )?
             });
         }
-        Ok(&mut self.current.as_mut().unwrap().raw)
+        Ok(self.current.as_mut().unwrap().writable())
     }
 
     // Large regular files can fill a worker slot directly. Keep the tail
@@ -502,8 +518,9 @@ impl Encoder<'_> {
                 && self.pending.len() >= self.limit
             {
                 let mut slot = self.receive()?;
-                slot.raw.resize(size, 0);
-                file.read_exact(&mut slot.raw)?;
+                let raw = slot.writable();
+                raw.resize(size, 0);
+                file.read_exact(raw)?;
                 self.current = Some(slot);
                 self.submit()?;
                 remaining -= size as u64;
@@ -601,15 +618,15 @@ mod tests {
             (BLOCK, 3, 3),
             (BLOCK - 1, 3, 3),
         ] {
-            slot.raw = vec![byte; n];
-            slot.raw[n - 1] = tail;
-            let task = history.prepare(&slot.raw, slot.level);
+            slot.raw = Arc::new(vec![byte; n]);
+            slot.writable()[n - 1] = tail;
+            let task = history.prepare_shared(&slot.raw, slot.level);
             slot.retain = task.retain();
             slot.hybrid = Some(task);
             slot = slot.compress()?;
             assert_eq!(slot.crc.clone().finalize(), crc32fast::hash(&slot.raw));
             assert_eq!(slot.kind, ZSTD);
-            assert_eq!(zstd::bulk::decompress(&slot.packed, n)?, slot.raw);
+            assert_eq!(zstd::bulk::decompress(&slot.packed, n)?, *slot.raw);
         }
         Ok(())
     }
@@ -686,6 +703,36 @@ mod tests {
                 assert!(plan.size <= BLOCK);
             }
         }
+    }
+
+    #[test]
+    fn retained_binary_frames_survive_slot_reuse() -> anyhow::Result<()> {
+        // Force both direct reads and partial fills beyond the history window.
+        let mut seed = 37u64;
+        let mut binary = vec![0; BLOCK];
+        for word in binary.as_chunks_mut::<8>().0 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            word.copy_from_slice(&seed.to_le_bytes());
+        }
+        let write = |threads| -> anyhow::Result<Vec<u8>> {
+            let mut out = Vec::new();
+            let bytes = (12 * BLOCK + 77) as u64;
+            let frames = encode(&mut out, 3, threads, bytes, 6, |writer| {
+                for i in 0..12 {
+                    writer.ingest(&binary[i..], (BLOCK - i) as u64)?;
+                    writer.write_all(&binary[..i])?;
+                }
+                writer.write_all(&binary[..77])?;
+                Ok(())
+            })?;
+            assert_eq!(frames.len(), 13);
+            assert!(out.len() < BLOCK * 2);
+            Ok(out)
+        };
+        assert!(write(1)? == write(2)?);
+        Ok(())
     }
 
     /// Profile v6 independently of filesystem writes. Keep the input and

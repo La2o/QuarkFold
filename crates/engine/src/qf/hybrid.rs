@@ -17,7 +17,7 @@ const MIN: usize = 4096;
 const MAX_MATCHES: usize = super::LARGE / MIN;
 
 struct Piece {
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     anchors: OnceLock<Vec<(u64, usize)>>,
 }
 impl Piece {
@@ -76,7 +76,12 @@ pub(crate) fn diverse(sample: &[u8]) -> bool {
 }
 
 impl History {
-    pub(super) fn prepare(&mut self, raw: &[u8], level: i32) -> Task {
+    #[cfg(test)]
+    fn prepare(&mut self, raw: &[u8], level: i32) -> Task {
+        self.prepare_shared(&Arc::new(raw.to_vec()), level)
+    }
+
+    pub(super) fn prepare_shared(&mut self, raw: &Arc<Vec<u8>>, level: i32) -> Task {
         // Sparse sampling keeps the CDC search off ordinary text and numeric data.
         let candidate = level != 12
             && raw.len() >= 2 * MIN
@@ -86,7 +91,7 @@ impl History {
             });
         let present = candidate.then(|| {
             Arc::new(Piece {
-                bytes: raw.to_vec(),
+                bytes: Arc::clone(raw),
                 anchors: OnceLock::new(),
             })
         });
@@ -153,8 +158,10 @@ impl Task {
     fn matches(&self, here: &Piece) -> Vec<Match> {
         let mut found = Vec::new();
         let mut lower = 0;
+        // Build this frame's index before waiting on earlier workers.
+        // Otherwise a run of binary blocks can serialize on the newest prior.
+        let anchors = here.anchors();
         if self.prior.is_empty() {
-            here.anchors();
             return found;
         }
         // Frames are at most 4 MiB and the window is eight frames. Store
@@ -167,7 +174,7 @@ impl Task {
                 index.entry(key).or_insert((i as u8, y as u32));
             }
         }
-        for &(key, x) in here.anchors() {
+        for &(key, x) in anchors {
             if x < lower {
                 continue;
             }
@@ -254,14 +261,16 @@ impl Task {
                     .chunks(65536)
                     .all(|s| s.len() < 1024 || diverse(&s[..1024]))
             {
-                let fast = zstd::bulk::compress(raw, 1)?;
-                if fast.len() >= raw.len() {
+                out.reserve_exact(zstd::zstd_safe::compress_bound(raw.len()));
+                Compressor::new(1)?.compress_to_buffer(raw, out)?;
+                if out.len() >= raw.len() {
+                    out.clear();
                     return Ok(Some(RAW));
                 }
-                if fast.len() * 100 > raw.len() * 99 {
-                    *out = fast;
+                if out.len() * 100 > raw.len() * 99 {
                     return Ok(Some(super::ZSTD));
                 }
+                out.clear();
             }
         }
         if super::four::encode(raw, out)? {
