@@ -687,4 +687,29 @@ mod tests {
             }
         }
     }
+
+    /// Profile v6 independently of filesystem writes. Keep the input and
+    /// output resident, and hash the encoded stream outside the timed region.
+    #[test]
+    #[ignore = "requires QFOLD_PROFILE_INPUT and QFOLD_PROFILE_THREADS"]
+    fn profile_v6_writer() -> anyhow::Result<()> {
+        use sha2::{Digest, Sha256};
+        let input = std::fs::read(std::env::var("QFOLD_PROFILE_INPUT")?)?;
+        let threads: usize = std::env::var("QFOLD_PROFILE_THREADS")?.parse()?;
+        let mut out = vec![0; input.len() + (1 << 20)];
+        out.clear();
+        let len = input.len() as u64;
+        let start = std::time::Instant::now();
+        encode(&mut out, 3, threads, len, 6, |writer| {
+            writer.ingest(input.as_slice(), len)?;
+            Ok(())
+        })?;
+        let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+        print!("v6writer {elapsed:.4} {} ", out.len());
+        for b in Sha256::digest(&out) {
+            print!("{b:02x}");
+        }
+        println!();
+        Ok(())
+    }
 }
