@@ -273,18 +273,30 @@ fn unpack(input: &mut &[u8], count: usize, left: Option<&[u64]>) -> io::Result<V
         (0, 0)
     };
     let mut values = Vec::with_capacity(count);
-    let mut acc = 0u128;
-    let mut used = 0;
-    let mask = (1u128 << width) - 1;
+    let bits = usize::from(width) * count;
+    let data = bytes(input, bits.div_ceil(8))?;
+    if !bits.is_multiple_of(8) && data[data.len() - 1] >> (bits % 8) != 0 {
+        return Err(invalid());
+    }
+    // A field can straddle at most nine bytes. Read a complete word for
+    // common widths and handle the last short read without crossing columns.
+    let mask = ((1u128 << width) - 1) as u64;
     for i in 0..count {
-        while used < width {
-            let [b] = take(input)?;
-            acc |= (b as u128) << used;
-            used += 8;
-        }
-        let v = (acc & mask) as u64;
-        acc >>= width;
-        used -= width;
+        let bit = i * usize::from(width);
+        let shift = bit % 8;
+        let rest = &data[bit / 8..];
+        let v = if width == 0 {
+            0
+        } else if width <= 57
+            && let Some(word) = rest.first_chunk::<8>()
+        {
+            (u64::from_le_bytes(*word) >> shift) & mask
+        } else {
+            let mut word = [0; 16];
+            let n = rest.len().min(9);
+            word[..n].copy_from_slice(&rest[..n]);
+            (u128::from_le_bytes(word) >> shift) as u64 & mask
+        };
         let value = if mode == 0 {
             v
         } else {
@@ -298,10 +310,33 @@ fn unpack(input: &mut &[u8], count: usize, left: Option<&[u64]>) -> io::Result<V
         }
         values.push(value);
     }
-    if acc != 0 {
-        return Err(invalid());
-    }
     Ok(values)
+}
+
+const DIGITS: [[u8; 2]; 100] = {
+    let mut table = [[0; 2]; 100];
+    let mut i = 0;
+    while i < 100 {
+        table[i] = [b'0' + i as u8 / 10, b'0' + i as u8 % 10];
+        i += 1;
+    }
+    table
+};
+
+// unpack limits values and padding to 18 digits. Emit two digits per
+// division, preserving leading zeroes only when requested by the column.
+fn decimal(out: &mut Vec<u8>, mut v: u64, pad: usize) {
+    let mut buf = [b'0'; 18];
+    let mut p = 18;
+    while v >= 100 {
+        p -= 2;
+        buf[p..p + 2].copy_from_slice(&DIGITS[(v % 100) as usize]);
+        v /= 100;
+    }
+    p -= 2;
+    buf[p..p + 2].copy_from_slice(&DIGITS[v as usize]);
+    p += usize::from(v < 10);
+    out.extend_from_slice(&buf[p.min(18 - pad)..]);
 }
 
 pub(super) fn decode(mut input: &[u8], len: usize) -> io::Result<Vec<u8>> {
@@ -347,18 +382,7 @@ pub(super) fn decode(mut input: &[u8], len: usize) -> io::Result<Vec<u8>> {
         for row in 0..count {
             for (i, (pad, col)) in cols.iter().enumerate() {
                 out.extend_from_slice(fragments[i]);
-                let mut v = col[row];
-                let mut buf = [b'0'; 18];
-                let mut p = 18;
-                loop {
-                    p -= 1;
-                    buf[p] += (v % 10) as u8;
-                    v /= 10;
-                    if v == 0 {
-                        break;
-                    }
-                }
-                out.extend_from_slice(&buf[p.min(18 - pad)..]);
+                decimal(&mut out, col[row], *pad);
             }
             out.extend_from_slice(fragments[fields]);
             if out.len() > len {
@@ -375,6 +399,48 @@ pub(super) fn decode(mut input: &[u8], len: usize) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn decimal_boundaries_and_padding() {
+        for width in 0..=18 {
+            for digits in 0..18 {
+                let power = 10u64.pow(digits);
+                for v in [power - 1, power, power + 1, power * 10 - 1] {
+                    let mut out = Vec::new();
+                    decimal(&mut out, v, width);
+                    assert_eq!(out, format!("{v:0width$}").as_bytes());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unpack_every_width_checks_padding_and_column_boundaries() {
+        for width in 0..=64u8 {
+            let count = 19;
+            let bits = count * usize::from(width);
+            let mut wire = vec![0, width];
+            wire.resize(2 + bits.div_ceil(8), 0);
+            let mut expected = Vec::new();
+            for i in 0..count {
+                let v = (123456789012345678u64 ^ i as u64) & ((1u128 << width) - 1) as u64;
+                expected.push(v);
+                for k in 0..usize::from(width) {
+                    let bit = i * usize::from(width) + k;
+                    wire[2 + bit / 8] |= ((v >> k) as u8 & 1) << (bit % 8);
+                }
+            }
+            assert!(unpack(&mut &wire[..wire.len() - 1], count, None).is_err());
+            wire.push(0xff);
+            let mut input = wire.as_slice();
+            assert_eq!(unpack(&mut input, count, None).unwrap(), expected);
+            assert_eq!(input, [0xff]);
+            if !bits.is_multiple_of(8) {
+                wire[1 + bits.div_ceil(8)] |= 0x80;
+                assert!(unpack(&mut wire.as_slice(), count, None).is_err());
+            }
+        }
+    }
+
     #[test]
     fn mixed_padding_is_lossless() {
         let mut raw = Vec::new();

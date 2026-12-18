@@ -68,6 +68,25 @@ fn ppm_limit(data: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
+// On text, PPMd often supplies a tighter bound for the slower LZMA search.
+// This probe only orders the candidates. Both still get a chance to win.
+fn text_like(raw: &[u8]) -> bool {
+    if raw.len() < 64 << 10 {
+        return false;
+    }
+    const SAMPLE: usize = 1024;
+    let mut printable = 0;
+    let mut letters = 0;
+    for i in [1, 3, 5, 7] {
+        let start = (raw.len() - SAMPLE) * i / 8;
+        for b in &raw[start..start + SAMPLE] {
+            printable += usize::from(b.is_ascii_graphic() || b.is_ascii_whitespace());
+            letters += usize::from(b.is_ascii_alphabetic());
+        }
+    }
+    printable >= 3 * SAMPLE && letters * 5 >= 4 * SAMPLE
+}
+
 pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>, restore_overhead: u8) -> io::Result<u8> {
     if raw.is_empty() {
         return Ok(RAW);
@@ -105,6 +124,13 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>, restore_overhead: u8) -> io:
         best = four;
         kind = super::hybrid::FOUR;
     }
+    // Fast restore needs the runner-up, so retain the original search there.
+    // lz_limit accepts an equal length, preserving LZMA's tie priority.
+    let ppm_first = restore_overhead == 0 && best.is_empty() && text_like(raw);
+    if ppm_first && let Some(model) = ppm_limit(raw, raw.len() - 1)? {
+        best = model;
+        kind = PPMD;
+    }
     let limit = if best.is_empty() {
         raw.len() - 1
     } else {
@@ -120,7 +146,8 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>, restore_overhead: u8) -> io:
         best.len() - usize::from(kind == LZMA)
     };
     let mut alternate = None;
-    if raw.len() >= 4096
+    if !ppm_first
+        && raw.len() >= 4096
         && let Some(model) = ppm_limit(raw, limit)?
     {
         if restore_overhead != 0 && !best.is_empty() {
@@ -197,6 +224,7 @@ pub(super) fn decode(
     n: usize,
     out: &mut Vec<u8>,
     ppm: &mut Option<SevenZDecoder>,
+    lzma: &mut Option<LzmaDecoder>,
 ) -> io::Result<()> {
     if !(1..=super::LARGE).contains(&n) {
         return Err(invalid());
@@ -236,12 +264,26 @@ pub(super) fn decode(
         }
         data = rest;
     }
-    // Raw LZMA property 93 is lc=3, lp=0, pb=2. Release the dictionary
-    // before allocating any inverse transform buffers.
+    // Raw LZMA property 93 is lc=3, lp=0, pb=2. Reset the entire coding
+    // state before reusing the allocation for an equal-size dictionary.
     let props = LzmaProps::new(3, 0, 2, dictionary(n)).map_err(|_| invalid())?;
-    let step = LzmaDecoder::new(props)
-        .and_then(|mut reader| reader.decode(data, out, FinishMode::End))
+    let reader = match &mut *lzma {
+        Some(reader) if reader.props() == props => {
+            reader.reset();
+            reader
+        }
+        slot => {
+            *slot = None;
+            slot.insert(LzmaDecoder::new(props).map_err(|_| invalid())?)
+        }
+    };
+    let step = reader
+        .decode(data, out, FinishMode::End)
         .map_err(|_| invalid())?;
+    if kind != LZMA {
+        // Release the dictionary before allocating inverse transform buffers.
+        *lzma = None;
+    }
     if step.read != data.len()
         || step.written != n
         || step.status != Status::MaybeFinishedWithoutMark
@@ -264,7 +306,7 @@ mod tests {
     use ppmd_rust::Ppmd7Encoder;
 
     fn decode(kind: u8, data: &[u8], n: usize, out: &mut Vec<u8>) -> io::Result<()> {
-        super::decode(kind, data, n, out, &mut None)
+        super::decode(kind, data, n, out, &mut None, &mut None)
     }
 
     fn lz(data: &[u8]) -> io::Result<Vec<u8>> {
@@ -274,6 +316,23 @@ mod tests {
         let mut writer = LzmaWriter::new_no_header(Vec::new(), &opts, false)?;
         writer.write_all(data)?;
         writer.finish()
+    }
+
+    #[test]
+    fn lzma_reuse_resets_state_and_checks_boundaries() -> io::Result<()> {
+        let mut cache = None;
+        let mut out = Vec::new();
+        for (size, fill) in [(65536, 3), (65536, 9), (6000, 4), (65536, 3)] {
+            let raw = vec![fill; size];
+            let mut data = lz(&raw)?;
+            super::decode(LZMA, &data, size, &mut out, &mut None, &mut cache)?;
+            assert_eq!(out, raw);
+            data.push(0);
+            assert!(super::decode(LZMA, &data, size, &mut out, &mut None, &mut cache).is_err());
+            data.truncate(data.len() - 2);
+            assert!(super::decode(LZMA, &data, size, &mut out, &mut None, &mut cache).is_err());
+        }
+        Ok(())
     }
 
     fn ppm(data: &[u8]) -> io::Result<Vec<u8>> {
@@ -295,6 +354,28 @@ mod tests {
             assert_eq!(limited(raw.as_bytes(), original.len())?.unwrap(), original);
             assert!(limited(raw.as_bytes(), original.len() - 1)?.is_none());
             assert!(limited(raw.as_bytes(), 10)?.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn text_search_matches_both_full_models() -> io::Result<()> {
+        let words = ["red ", "green ", "blue ", "yellow ", "orange ", "violet "];
+        let mut state = 13u32;
+        let mut varied = Vec::new();
+        for _ in 0..16000 {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            varied.extend_from_slice(words[(state >> 24) as usize % words.len()].as_bytes());
+        }
+        let repeated = varied[..32768].repeat(4);
+        for (text, winner) in [(varied, PPMD), (repeated, LZMA)] {
+            assert!(text_like(&text));
+            let lzma = lz(&text)?;
+            let model = ppm(&text)?;
+            let mut out = Vec::new();
+            assert_eq!(encode(&text, &mut out, 0)?, winner);
+            assert_eq!(out.len(), lzma.len().min(model.len()));
+            assert_eq!(out, if winner == PPMD { model } else { lzma });
         }
         Ok(())
     }
@@ -332,8 +413,8 @@ mod tests {
             let mut trailing = data.clone();
             trailing.push(0);
             for bad in [&data[..data.len() - 1], &invalid_end, &trailing] {
-                assert!(super::decode(PPMD, bad, n, &mut out, &mut cache).is_err());
-                super::decode(PPMD, &data, n, &mut out, &mut cache)?;
+                assert!(super::decode(PPMD, bad, n, &mut out, &mut cache, &mut None).is_err());
+                super::decode(PPMD, &data, n, &mut out, &mut cache, &mut None)?;
                 assert_eq!(out, raw);
             }
         }
