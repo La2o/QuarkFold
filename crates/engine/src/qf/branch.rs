@@ -5,9 +5,16 @@ const BIAS: u32 = 1 << 27;
 const MASK: u32 = 2 * BIAS - 1;
 
 pub(super) fn promising(raw: &[u8]) -> bool {
-    if raw.len() < 256 << 10 {
-        return false;
-    }
+    raw.len() >= 256 << 10 && dense_addresses(raw)
+}
+
+// Small can compare an extra candidate against the exact winning size.
+// Keep the more conservative threshold for presets that commit on this probe.
+pub(super) fn short_promising(raw: &[u8]) -> bool {
+    (64 << 10..256 << 10).contains(&raw.len()) && dense_addresses(raw)
+}
+
+fn dense_addresses(raw: &[u8]) -> bool {
     let mut candidates = 0;
     let mut hits = 0;
     for i in [1, 3, 5, 7] {
