@@ -187,6 +187,23 @@ fn extend(a: &[u8], b: &[u8], mut x: usize, mut y: usize, lower: usize, back: u8
     })
 }
 
+// MPEG-4 Part 2 video object planes contain short repeated bit patterns.
+// Check the start codes in separated regions so one header in an otherwise
+// unrelated block cannot select the video path. No media parsing is needed.
+fn video_packets(raw: &[u8]) -> bool {
+    if raw.len() < 1 << 20 {
+        return false;
+    }
+    let marker = memchr::memmem::Finder::new(&[0, 0, 1, 0xb6]);
+    [1, 3, 5, 7].iter().all(|i| {
+        let pos = (raw.len() - 128 * 1024) * i / 8;
+        marker
+            .find_iter(&raw[pos..pos + 128 * 1024])
+            .nth(1)
+            .is_some()
+    })
+}
+
 impl Task {
     pub(super) fn retain(&self) -> bool {
         self.present.is_some()
@@ -377,6 +394,21 @@ impl Task {
         out: &mut Vec<u8>,
     ) -> io::Result<Option<u8>> {
         if self.present.is_some() {
+            if self.level == 3 && video_packets(raw) {
+                // Use the existing Zstd wire format with a five-byte minimum
+                // and enough hash entries to catch distant packet fragments.
+                use zstd::zstd_safe::CParameter::{HashLog, MinMatch, WindowLog};
+                let mut fast = Compressor::new(1)?;
+                fast.set_parameter(WindowLog(22))?;
+                fast.set_parameter(HashLog(19))?;
+                fast.set_parameter(MinMatch(5))?;
+                out.reserve_exact(zstd::zstd_safe::compress_bound(raw.len()));
+                fast.compress_to_buffer(raw, out)?;
+                if out.len() * 100 < raw.len() * 99 {
+                    return Ok(Some(super::ZSTD));
+                }
+                out.clear();
+            }
             // A broad alphabet alone cannot rule out local repetition.
             // Use a fast full-block pass before deciding to store raw bytes.
             if raw.len() >= 65536
@@ -949,6 +981,30 @@ mod tests {
         let mut out = Vec::new();
         restore(&patch, shifted.len(), &VecDeque::from([source]), &mut out)?;
         assert_eq!(out, shifted);
+        Ok(())
+    }
+
+    #[test]
+    fn video_packet_search_needs_distributed_markers_and_keeps_standard_zstd() -> io::Result<()> {
+        let mut raw = noise(1 << 20);
+        assert!(!video_packets(&raw));
+        let marker = [0, 0, 1, 0xb6];
+        for chunk in raw[..128 << 10].chunks_mut(4096) {
+            chunk[..4].copy_from_slice(&marker);
+        }
+        assert!(!video_packets(&raw));
+        for packet in raw.chunks_mut(4096) {
+            packet[..4].copy_from_slice(&marker);
+            packet[8..256].fill(0x55);
+        }
+        assert!(video_packets(&raw));
+        let task = History::default().prepare(&raw, 3);
+        let mut encoded = Vec::new();
+        let mut encoder = Compressor::new(3)?;
+        let kind = task.independent(&raw, &mut encoder, &mut encoded)?;
+        assert_eq!(kind, Some(super::super::ZSTD));
+        assert!(encoded.len() < raw.len());
+        assert_eq!(zstd::bulk::decompress(&encoded, raw.len())?, raw);
         Ok(())
     }
 

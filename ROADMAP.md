@@ -13,11 +13,20 @@
 
 ## Next update · Balanced first
 
+- [x] [Rerun Balanced on 915 mixed files, 14 folders and Silesia](benchmarks/v6-serial/containers/README.md). Compare both builds and 7-Zip Ultra on the same inputs. The sample changed from the previous 951 files. The single-worker gap went from 11.51% to 11.06%, saving 2,401,819 bytes. Eight workers saved 2,467,166 bytes.
+- [x] Measure repeat distances in large ZIP files and short matches in MPEG-4 Part 2 video. Wider history saved 38.2% on the ZIP folder alone. The full backup already used this layout. The video search saved 1.48 MB standalone at a 28.6% creation cost.
+- [x] Check 318 full restores including warmups and the alternative video trial, 132 selected restores with both readers, three corrupted archives with no partial output, Windows and Linux engine and mutation suites, and earlier-reader compatibility.
+- [ ] Recover immediate extraction speed before promoting this candidate. Mixed creation took 1.6% less time on one worker and 2.1% more on eight. Immediate restore took 6.3% and 7.3% longer. Existing archive pairs took 2.0% longer and 1.6% less time respectively. Ten repeated Silesia pairs differed by 0.6%. Recheck on an independent idle host.
+- [ ] Reduce ZIP restore peak memory from 41 MiB toward 14 MiB and eight-worker mixed creation from 193 toward 178 MiB. Investigate reusing decoded history without copying.
+- [ ] Close the remaining 59,990,819 bytes to Ultra. Investigate the large standalone gaps in Video, Office and Notes, then measure the full backup again before counting any gain.
+
+### Earlier Balanced work on 951 files
+
 - [x] [Recheck Balanced on 951 files and Silesia](benchmarks/v6-serial/reuse/README.md) against `5ffee1f` (earlier speed), `0669b2e` (previous compression) and 7-Zip 26.06 Ultra. Single-worker creation fell from 3,692 to 2,750 ms. Eight workers recovered 85% of the prior time penalty. Peak creation memory fell 21.2% and 7.2% respectively.
 - [x] Reuse binary match indexes and select likely text settings before running a second full compression pass. The mixed archive shrank by 2,197,680 bytes on one worker and 2,667,178 on eight. Five individual folders improved and nine tied. Silesia shrank by 31,850 bytes.
 - [x] Check v6 interoperability, edited archives, full and selected restores, the Windows and Linux engine suites and all six mutation tests on both platforms. Verify all timed restores byte for byte.
-- [ ] Recheck extraction on an idle host. Under load, the first three-way run showed a 9.1% single-thread slowdown. Ten alternating pairs favored the candidate by 2.2%. A separate six-pair check showed 1.1% less CPU time and 0.8% less elapsed time. The immediate eight-worker restore took 6.6% longer in the first run and 4.1% less time in a ten-pair repeat. Monitor the longer eight-worker dependency chain (12 to 13 links) and the extra 1.15 MiB of restore memory on Silesia.
-- [ ] Close the remaining 57,372,865-byte gap to Ultra (10.18% on this sample). Start with Video, which did not shrink, and Archives, which saved only 19,283 bytes standalone. Investigate the distribution of repeat distances before extending the rolling window. Preserve existing v6 limits.
+- Idle-host follow-up carried forward. Under load, the first three-way run showed a 9.1% single-thread slowdown. Ten alternating pairs favored the candidate by 2.2%. A separate six-pair check showed 1.1% less CPU time and 0.8% less elapsed time. The immediate eight-worker restore took 6.6% longer in the first run and 4.1% less time in a ten-pair repeat. Monitor the longer eight-worker dependency chain (12 to 13 links) and the extra 1.15 MiB of restore memory on Silesia.
+- The gap to Ultra was 57,372,865 bytes (10.18% on this sample). Video did not shrink, and Archives saved only 19,283 bytes standalone.
 
 ### Previous Balanced search
 

@@ -461,7 +461,7 @@ pub(crate) fn encode_tracked<'a>(
         } else if version == 6 && bytes >= 256 << 20 && level == 3 {
             // Large Balanced slots already carry up to 8 MiB of buffers.
             // Leave space for the rolling index and concurrent text searches.
-            if workers >= 6 { workers } else { workers + 1 }
+            large_slot_limit(workers)
         } else if version == 6 && bytes >= 96 << 20 && level == 3 {
             workers + workers.div_ceil(2)
         } else {
@@ -500,7 +500,20 @@ pub(crate) struct Encoder<'a> {
     checksum: crc32fast::Hasher,
 }
 
+fn large_slot_limit(workers: usize) -> usize {
+    if workers >= 6 { workers } else { workers + 1 }
+}
+
 impl Encoder<'_> {
+    // Choose the existing 4 MiB v6 layout before accepting the first byte.
+    // The reference distance stays at eight blocks and the usual large-job
+    // queue cap still applies.
+    pub(crate) fn widen_history(&mut self) {
+        debug_assert!(self.history.is_some() && self.current.is_none() && self.pending.is_empty());
+        self.plan.size = super::LARGE;
+        self.limit = large_slot_limit(self.plan.workers);
+    }
+
     pub(crate) fn submit(&mut self) -> io::Result<()> {
         let Some(slot) = self.current.take() else {
             return Ok(());
