@@ -12,6 +12,37 @@ mod split_lab;
 const INLINE: u64 = 64 << 10;
 const BATCH: usize = 64;
 
+// A run of large ZIP containers can have identical compressed members
+// farther apart than the usual 16 or 24 MiB history. Probe local headers
+// only when at least two files can benefit from the full 32 MiB reach.
+fn large_containers(sources: &[Source], total: u64, job: &Job) -> Result<bool> {
+    if !(32 << 20..256 << 20).contains(&total) || (1..64).contains(&job.options.memory_mib) {
+        return Ok(false);
+    }
+    let minimum = if total < 96 << 20 { 16 << 20 } else { 24 << 20 };
+    let candidates = sources.iter().filter(|s| {
+        !s.entry.dir && s.link.is_none() && (minimum..=32 << 20).contains(&s.entry.size)
+    });
+    if candidates.clone().count() < 2 {
+        return Ok(false);
+    }
+    let mut count = 0;
+    let mut bytes = 0;
+    for s in candidates {
+        job.check()?;
+        let mut magic = [0; 4];
+        File::open(&s.path)?.read_exact(&mut magic)?;
+        if &magic == b"PK\x03\x04" {
+            count += 1;
+            bytes += s.entry.size;
+            if count >= 2 && bytes >= total / 2 {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn write(
     out: &mut dyn Write,
     sources: &[Source],
@@ -25,6 +56,8 @@ pub(super) fn write(
     job.done.store(0, Relaxed);
     job.total.store(total, Relaxed);
     job.phase("Archiving", sources.len());
+    let wide =
+        v6 && job.options.preset == Preset::Balanced && large_containers(sources, total, job)?;
     let threads = job.options.qfold_workers(false);
     let threads = if dense {
         // The model and the match finder run sequentially in each worker.
@@ -35,7 +68,7 @@ pub(super) fn write(
         };
         threads.min((budget.saturating_sub(16) / 72).max(1))
     } else if v6
-        && total >= 96 << 20
+        && (wide || total >= 96 << 20)
         && job.options.memory_mib != 0
         && job.options.preset == Preset::Balanced
     {
@@ -60,6 +93,9 @@ pub(super) fn write(
     let mut tags = Vec::new();
     let track = (v6 && !job.has_password()).then_some(&mut tags);
     let frames = qf::encode_tracked(out, level, threads, total, version, track, |stream| {
+        if wide {
+            stream.widen_history();
+        }
         stream.checkpoint = job.checkpoint.clone();
         stream.restore_overhead = job.options.restore_overhead;
         // Align sizable files to independent frames in the Small preset.
@@ -191,4 +227,36 @@ pub(super) fn write(
         offset += 13 + u64::from(frame.packed);
     }
     Ok(edits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wide_history_requires_multiple_large_containers_and_enough_memory() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().join("data");
+        fs::create_dir(&root)?;
+        let first = root.join("first.dat");
+        let second = root.join("second.dat");
+        fs::write(&first, b"PK\x03\x04")?;
+        fs::write(&second, b"data")?;
+        let mut job = Job::default();
+        let (mut sources, _) = collect(&[root], None, &job)?;
+        // The layout probe only reads the four-byte signatures.
+        for source in sources.iter_mut().filter(|s| !s.entry.dir) {
+            source.entry.size = 24 << 20;
+        }
+        assert!(!large_containers(&sources, 48 << 20, &job)?);
+        fs::write(&second, b"PK\x03\x04")?;
+        assert!(large_containers(&sources, 48 << 20, &job)?);
+        assert!(!large_containers(&sources, 128 << 20, &job)?);
+        job.options.memory_mib = 32;
+        assert!(!large_containers(&sources, 48 << 20, &job)?);
+        job.options.memory_mib = 128;
+        job.cancel();
+        assert!(large_containers(&sources, 48 << 20, &job).is_err());
+        Ok(())
+    }
 }

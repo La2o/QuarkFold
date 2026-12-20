@@ -106,7 +106,11 @@ impl Block {
             } else {
                 packed
             };
-            self.payload = Vec::with_capacity(reserve.next_multiple_of(64 << 10));
+            // Request zeroed storage directly on fresh allocations. In
+            // particular, retained raw blocks need not dirty every new
+            // page just before the archive read fills it.
+            self.payload = vec![0; reserve.next_multiple_of(64 << 10)];
+            self.payload.truncate(packed);
         }
         // Keep the initialized tail of recycled Zstd and patch inputs. Shrinking the
         // vector would zero that tail on the next grow just before read_exact
