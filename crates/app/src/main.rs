@@ -122,6 +122,7 @@ struct App {
     archive_protected: bool,
     editor: Option<view::Editor>,
     rows: Vec<Entry>,
+    tree: view::Tree,
     selected: BTreeSet<usize>,
     search: String,
     cached_query: Option<String>,
@@ -196,6 +197,7 @@ impl App {
             archive_protected: false,
             editor: None,
             rows: vec![],
+            tree: Default::default(),
             selected: BTreeSet::new(),
             search: String::new(),
             cached_query: None,
@@ -246,17 +248,12 @@ impl App {
         self.search.clear();
         self.cached_query = None;
         self.visible_rows.clear();
+        self.tree = Default::default();
         self.anchor = None;
         self.destination = None;
     }
-    fn browse(&mut self, dir: PathBuf) {
-        let read = match fs::read_dir(&dir) {
-            Ok(files) => files,
-            Err(e) => {
-                self.error = Some(e.to_string());
-                return;
-            }
-        };
+    fn directory(dir: &Path, prefix: &Path) -> std::io::Result<Vec<Entry>> {
+        let read = fs::read_dir(dir)?;
         let mut rows = Vec::new();
         for file in read.flatten() {
             let Ok(name) = file.file_name().into_string() else {
@@ -264,12 +261,22 @@ impl App {
             };
             let Ok(meta) = file.metadata() else { continue };
             rows.push(Entry {
-                name,
+                name: prefix.join(name).to_string_lossy().into_owned(),
                 dir: meta.is_dir(),
                 size: if meta.is_file() { meta.len() } else { 0 },
             });
         }
         rows.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
+        Ok(rows)
+    }
+    fn browse(&mut self, dir: PathBuf) {
+        let rows = match Self::directory(&dir, Path::new("")) {
+            Ok(rows) => rows,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
         self.reset();
         self.folder = dir;
         self.archive = None;
@@ -504,9 +511,16 @@ impl App {
         if self.archive.is_some() {
             return Vec::new();
         }
+        let roots: BTreeSet<_> = self
+            .selected
+            .iter()
+            .map(|&i| Path::new(&self.rows[i].name))
+            .collect();
         self.selected
             .iter()
-            .map(|&i| self.folder.join(&self.rows[i].name))
+            .map(|&i| Path::new(&self.rows[i].name))
+            .filter(|p| !p.ancestors().skip(1).any(|a| roots.contains(a)))
+            .map(|p| self.folder.join(p))
             .collect()
     }
     fn active(&self) -> Option<PathBuf> {

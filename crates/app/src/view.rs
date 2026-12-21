@@ -2,7 +2,9 @@ use super::*;
 use icons::{Icon, draw};
 
 mod browser;
+mod tree;
 pub(super) use browser::Column;
+pub(crate) use tree::Tree;
 mod dialogs;
 mod edit;
 mod links;
@@ -644,23 +646,8 @@ impl App {
     fn table(&mut self, ctx: &Context, ui: &mut Ui) {
         let c = Palette::new(self.dark);
         let type_x = self.header(ui, c);
-        // Scrolling an indexed archive should touch only the visible rows.
-        // Rebuild matches once per query or directory change.
-        if self.cached_query.as_ref() != Some(&self.search) {
-            self.visible_rows.clear();
-            let query = self.search.to_lowercase();
-            if query.is_empty() {
-                self.visible_rows.extend(0..self.rows.len());
-            } else {
-                self.visible_rows.extend(
-                    self.rows.iter().enumerate().filter_map(|(i, row)| {
-                        row.name.to_lowercase().contains(&query).then_some(i)
-                    }),
-                );
-            }
-            self.order_visible();
-            self.cached_query = Some(self.search.clone());
-        }
+        self.refresh_rows();
+        let hierarchy = self.search.is_empty() && !self.tree.flat;
         let indices = &self.visible_rows;
         if indices.is_empty() {
             ui.centered_and_justified(|ui| {
@@ -681,9 +668,14 @@ impl App {
             && !ctx.wants_keyboard_input()
             && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A))
         {
-            self.selected = indices.iter().copied().collect();
+            self.selected = if hierarchy && self.archive.is_some() {
+                (0..self.rows.len()).collect()
+            } else {
+                indices.iter().copied().collect()
+            };
         }
         let mut open = None;
+        let mut expand = None;
         ui.spacing_mut().item_spacing.y = 0.;
         ScrollArea::vertical()
             .id_salt((&self.folder, &self.archive))
@@ -691,9 +683,36 @@ impl App {
             .show_rows(ui, 34., indices.len(), |ui, range| {
                 for visible in range {
                     let idx = indices[visible];
-                    let e = &self.rows[idx];
-                    let (r, res) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
+                    let e = self.tree.entry(&self.rows, idx);
+                    let member = idx < self.rows.len();
+                    let packed = self.archive.is_some();
+                    let name = if hierarchy {
+                        tree::leaf(&e.name, packed)
+                    } else {
+                        &e.name
+                    };
+                    let branch = hierarchy && e.dir && self.tree.branch(idx, packed);
+                    let (depth, lines) = if hierarchy {
+                        self.tree.guides[visible]
+                    } else {
+                        (0, 0)
+                    };
+                    let (r, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
+                    let step = 18.;
+                    let levels = depth
+                        .min(((type_x - r.left() - 150.) / step) as usize)
+                        .min(32);
+                    let indent = levels as f32 * step;
+                    let x = r.left() + 23. + indent;
+                    let mut hit = r;
+                    if branch {
+                        hit.min.x = x + 12.;
+                    }
+                    let res = ui.interact(hit, ui.id().with(("member", idx)), Sense::click());
+                    res.widget_info(|| {
+                        WidgetInfo::labeled(WidgetType::SelectableLabel, true, name)
+                    });
                     let p = ui.painter();
                     if self.selected.contains(&idx) {
                         p.rect_filled(r.shrink2(vec2(6., 1.)), 7., c.pale);
@@ -704,6 +723,40 @@ impl App {
                         );
                     } else if res.hovered() {
                         p.rect_filled(r.shrink2(vec2(6., 1.)), 7., c.paper);
+                    }
+                    if branch {
+                        let mut arrow = r;
+                        arrow.min.x = x - 12.;
+                        arrow.max.x = x + 12.;
+                        let button =
+                            ui.interact(arrow, ui.id().with(("folder", idx)), Sense::click());
+                        let label = tr(
+                            ctx,
+                            if self.tree.open(idx) {
+                                "Collapse folder"
+                            } else {
+                                "Expand folder"
+                            },
+                        );
+                        button.widget_info(|| {
+                            WidgetInfo::labeled(WidgetType::Button, true, format!("{label} {name}"))
+                        });
+                        let hot = button.hovered() || button.has_focus();
+                        if button
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(label)
+                            .clicked()
+                        {
+                            expand = Some(idx);
+                        }
+                        let a = arrow.center();
+                        let stroke = Stroke::new(1.65_f32, if hot { c.blue } else { c.muted });
+                        let points = if self.tree.open(idx) {
+                            vec![a + vec2(-4., -2.), a + vec2(0., 2.), a + vec2(4., -2.)]
+                        } else {
+                            vec![a + vec2(-2., -4.), a + vec2(2., 0.), a + vec2(-2., 4.)]
+                        };
+                        ui.painter().line(points, stroke);
                     }
                     let path = Path::new(&e.name);
                     let archive = Format::detect(path).ok();
@@ -727,7 +780,23 @@ impl App {
                         }
                     };
                     let y = r.center().y;
-                    draw(p, r.left_center() + vec2(25., 0.), icon, 19., color);
+                    let line = Stroke::new(1_f32, c.line);
+                    for level in 0..levels {
+                        let guide = x - step * (levels - level) as f32;
+                        let more = lines & (1 << level) != 0;
+                        let current = level + 1 == levels;
+                        if more || current {
+                            p.vline(guide, r.top()..=if more { r.bottom() } else { y }, line);
+                        }
+                        if current {
+                            p.hline(guide..=if branch { x - 9. } else { x + 6. }, y, line);
+                        }
+                    }
+                    if branch && self.tree.open(idx) {
+                        p.vline(x, y + 9.0..=r.bottom(), line);
+                    }
+                    let icon_x = if hierarchy { x + 22. } else { r.left() + 25. };
+                    draw(p, pos2(icon_x, y), icon, 19., color);
                     let text = |a, b, value: &str, color| {
                         p.with_clip_rect(r.intersect(Rect::from_x_y_ranges(a..=b, r.y_range())))
                             .text(
@@ -738,8 +807,8 @@ impl App {
                                 color,
                             );
                     };
-                    text(r.left() + 44., type_x - 18., &e.name, c.ink);
-                    if archive.is_some() {
+                    text(icon_x + 17., type_x - 18., name, c.ink);
+                    if !e.dir && archive.is_some() {
                         let rect = Rect::from_min_size(
                             pos2(type_x - 6., y - 10.),
                             vec2((kind.len() as f32 * 8.5 + 14.).min(108.), 20.),
@@ -773,7 +842,13 @@ impl App {
                             c.muted,
                         );
                     }
-                    if res.clicked() {
+                    if branch
+                        && ((!member && res.clicked())
+                            || (member && packed && res.double_clicked()))
+                    {
+                        expand = Some(idx);
+                    }
+                    if member && res.clicked() {
                         let mods = ctx.input(|i| i.modifiers);
                         if !mods.command {
                             self.selected.clear();
@@ -781,8 +856,12 @@ impl App {
                         if mods.shift
                             && let Some(a) = self.anchor
                         {
-                            self.selected
-                                .extend(indices[a.min(visible)..=a.max(visible)].iter().copied());
+                            self.selected.extend(
+                                indices[a.min(visible)..=a.max(visible)]
+                                    .iter()
+                                    .copied()
+                                    .filter(|&i| i < self.rows.len()),
+                            );
                         } else {
                             if !self.selected.insert(idx) {
                                 self.selected.remove(&idx);
@@ -799,6 +878,9 @@ impl App {
                     res.on_hover_text(&e.name);
                 }
             });
+        if let Some(id) = expand {
+            self.toggle_branch(id);
+        }
         if let Some((path, dir)) = open {
             if dir {
                 self.browse(path)
