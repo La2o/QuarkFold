@@ -249,5 +249,7 @@
   "Save progress…": "حفظ التقدم…",
   "Checks a sample. May miss repeated parts of edited files.": "يفحص عينة وقد يفوّت أجزاء مكررة في الملفات المعدلة.",
   "Checks more of each file. Useful for backups with small edits.": "يفحص جزءًا أكبر من كل ملف. مفيد للنسخ الاحتياطية ذات التعديلات البسيطة.",
-  "If a file points to another location, stop and show where the link is.": "عندما يشير ملف إلى موقع آخر، يتوقف البرنامج ويعرض مسار الرابط."
+  "If a file points to another location, stop and show where the link is.": "عندما يشير ملف إلى موقع آخر، يتوقف البرنامج ويعرض مسار الرابط.",
+  "Expand folder": "توسيع المجلد",
+  "Collapse folder": "طي المجلد"
 }

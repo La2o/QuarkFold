@@ -23,7 +23,9 @@ impl App {
     pub(super) fn sort_rows(&mut self, column: Column) {
         let descending = self
             .sort
-            .or_else(|| self.archive.is_none().then_some((Column::Name, false)))
+            .or_else(|| {
+                (self.archive.is_none() || self.search.is_empty()).then_some((Column::Name, false))
+            })
             .filter(|s| s.0 == column)
             .map_or(column == Column::Size, |s| !s.1);
         self.sort = Some((column, descending));
@@ -82,9 +84,9 @@ impl App {
             if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 self.sort_rows(key);
             }
-            let active = self
-                .sort
-                .or_else(|| self.archive.is_none().then_some((Column::Name, false)));
+            let active = self.sort.or_else(|| {
+                (self.archive.is_none() || self.search.is_empty()).then_some((Column::Name, false))
+            });
             let arrow = active.filter(|s| s.0 == key);
             let color = if arrow.is_some() { c.blue } else { c.muted };
             let y = r.center().y;

@@ -249,5 +249,7 @@
   "Save progress…": "…ﻡﺪﻘﺘﻟﺍ ﻆﻔﺣ",
   "Checks a sample. May miss repeated parts of edited files.": ".ﺔﻟﺪﻌﻤﻟﺍ ﺕﺎﻔﻠﻤﻟﺍ ﻲﻓ ﺓﺭﺮﻜﻣ ﺀﺍﺰﺟﺃ ﺕﻮﻔﻳ ﺪﻗﻭ ﺔﻨﻴﻋ ﺺﺤﻔﻳ",
   "Checks more of each file. Useful for backups with small edits.": ".ﺔﻄﻴﺴﺒﻟﺍ ﺕﻼﻳﺪﻌﺘﻟﺍ ﺕﺍﺫ ﺔﻴﻃﺎﻴﺘﺣﻻﺍ ﺦﺴﻨﻠﻟ ﺪﻴﻔﻣ .ﻒﻠﻣ ﻞﻛ ﻦﻣ ﺮﺒﻛﺃ ﺍﺀﺰﺟ ﺺﺤﻔﻳ",
-  "If a file points to another location, stop and show where the link is.": ".ﻂﺑﺍﺮﻟﺍ ﺭﺎﺴﻣ ﺽﺮﻌﻳﻭ ﺞﻣﺎﻧﺮﺒﻟﺍ ﻒﻗﻮﺘﻳ ،ﺮﺧﺁ ﻊﻗﻮﻣ ﻰﻟﺇ ﻒﻠﻣ ﺮﻴﺸﻳ ﺎﻣﺪﻨﻋ"
+  "If a file points to another location, stop and show where the link is.": ".ﻂﺑﺍﺮﻟﺍ ﺭﺎﺴﻣ ﺽﺮﻌﻳﻭ ﺞﻣﺎﻧﺮﺒﻟﺍ ﻒﻗﻮﺘﻳ ،ﺮﺧﺁ ﻊﻗﻮﻣ ﻰﻟﺇ ﻒﻠﻣ ﺮﻴﺸﻳ ﺎﻣﺪﻨﻋ",
+  "Expand folder": "ﺪﻠﺠﻤﻟﺍ ﻊﻴﺳﻮﺗ",
+  "Collapse folder": "ﺪﻠﺠﻤﻟﺍ ﻲﻃ"
 }

@@ -8,6 +8,16 @@
 - Click an ancestor folder in the path to go there. Click the final name or the copy icon to copy the full path.
 - Click **Name**, **Type** or **Size** to sort. Click the same heading to reverse the order. Folders stay first and selections follow the original entries. The × in the filter clears it.
 
+### Browse folders in place
+
+In the development build, click the arrow beside a folder to expand or collapse it. Click a name to select it. Double-click a local folder to enter it. Inside an archive, double-click a folder to toggle its contents. ZIP folders inferred from file paths only group items for browsing.
+
+Sorting keeps children under their folder. Search shows full paths across the archive or the folders already loaded from disk. Clear the filter to return to your tree. Collapsing a branch clears hidden selections. When adding both a folder and a file inside it, QuarkFold includes the folder once.
+
+![Expanded archive with nested folders and a selected PDF](tree-dark.png)
+
+[Light theme](tree-light.png) · Development preview using example names and sizes
+
 ## Make your first archive
 
 1. Select files or folders in the main QuarkFold window, then click **Add**. Hold **Ctrl** while clicking to select several folders. You can also drag a folder into QuarkFold.

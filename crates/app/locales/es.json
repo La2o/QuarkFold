@@ -249,5 +249,7 @@
   "Save progress…": "Guardar progreso…",
   "Checks a sample. May miss repeated parts of edited files.": "Revisa una muestra. Puede omitir partes repetidas en archivos modificados.",
   "Checks more of each file. Useful for backups with small edits.": "Revisa más de cada archivo. Útil para copias con pequeños cambios.",
-  "If a file points to another location, stop and show where the link is.": "Si un archivo apunta a otro lugar, se detiene y muestra la ruta del enlace."
+  "If a file points to another location, stop and show where the link is.": "Si un archivo apunta a otro lugar, se detiene y muestra la ruta del enlace.",
+  "Expand folder": "Expandir carpeta",
+  "Collapse folder": "Contraer carpeta"
 }
