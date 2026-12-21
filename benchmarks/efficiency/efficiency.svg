@@ -70,6 +70,6 @@
 <text x="945" y="384" font-size="21" font-weight="700" text-anchor="end" fill="#60efc1">1,297.7</text>
 <text x="1155" y="384" font-size="21" font-weight="700" text-anchor="end" fill="#f3f7ff">1,150.4</text>
 <text x="1155" y="405" font-size="16" font-weight="400" text-anchor="end" fill="#b1c4e2">TAR + Zstd</text>
-<text x="43" y="465" font-size="18" font-weight="400" text-anchor="start" fill="#b1c4e2">QuarkFold 0.7.0  ·  Windows x64  ·  8 threads requested  ·  Median of 3 runs</text>
+<text x="43" y="465" font-size="18" font-weight="400" text-anchor="start" fill="#b1c4e2">Historical 0.7.0  ·  Balanced vs defaults  ·  Windows x64  ·  8 threads requested  ·  Median of 3 runs</text>
 <text x="43" y="492" font-size="17" font-weight="400" text-anchor="start" fill="#b1c4e2">Four public corpora combined by total bytes saved and total creation time. Synthetic tests excluded.</text>
 </g></svg>

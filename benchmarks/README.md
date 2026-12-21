@@ -1,5 +1,7 @@
 # QuarkFold benchmarks
 
+[**Matched presets** · Fast, Balanced and Small on a 915-file backup and Silesia](presets/README.md)
+
 [How to reproduce the comparisons](../BENCHMARKS.md#reproduce) · [Sample data and sources](../BENCHMARKS.md#public-data) · [Run a comparison on your files](../README.md#compare-once-save-your-choice)
 
 For the one-thread comparison, see [QFold Small and 7-Zip with PPMd and LZMA2](reliability-010/README.md). This test extracts a single archive containing the full Silesia directory. The [space saved per second](efficiency/RESULTS.md) report measures creation efficiency separately.

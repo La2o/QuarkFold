@@ -206,7 +206,7 @@ def chart(total, per):
     text(
         43,
         465,
-        "QuarkFold 0.7.0  ·  Windows x64  ·  8 threads requested  ·  Median of 3 runs",
+        "Historical 0.7.0  ·  Balanced vs defaults  ·  Windows x64  ·  8 threads requested  ·  Median of 3 runs",
         18,
         muted,
     )

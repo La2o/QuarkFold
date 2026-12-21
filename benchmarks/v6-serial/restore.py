@@ -74,12 +74,12 @@ def measure(args):
         cases[f"{preset}-old"] = (before, path)
         cases[f"{preset}-new"] = (after, candidate)
     if not args.pair:
-        cases["7z-ultra"] = (seven, archives / f"{src.name}.7z")
+        cases[f"7z-{args.seven_preset}"] = (seven, archives / f"{src.name}.7z")
     saved = {path: digest(path) for _, path in cases.values()}
     # These commands open only the local archives built for the trial.
     # Test once separately, keeping integrity-test time out of restore time.
     for method, (exe, path) in cases.items():
-        test = ([exe, "t", f"-mmt={args.threads}", path] if method == "7z-ultra"
+        test = ([exe, "t", f"-mmt={args.threads}", path] if exe == seven
                 else [exe, "test", path, "--threads", str(args.threads)])
         subprocess.run(test, cwd=work, check=True, stdout=subprocess.DEVNULL)
     # A changed size is useful only if both generations can still fully restore
@@ -105,7 +105,7 @@ def measure(args):
                 exe, path = cases[method]
                 with tempfile.TemporaryDirectory(dir=work) as tmp:
                     out = Path(tmp) / "out"
-                    if method == "7z-ultra":
+                    if exe == seven:
                         cmd = [exe, "x", f"-mmt={args.threads}", path, f"-o{out}"]
                     else:
                         cmd = [exe, "extract", path, out, "--threads", str(args.threads)]
@@ -130,6 +130,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("source", "work", "archives", "before", "after", "seven", "csv"):
         parser.add_argument("--" + arg, required=True, type=Path)
+    parser.add_argument("--seven-preset", choices=("fast", "normal", "ultra"), default="ultra",
+                        help="Label the prebuilt 7z archive with the setting used to create it")
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--compare-balanced", action="store_true",
@@ -141,17 +143,17 @@ if __name__ == "__main__":
     parser.add_argument("--cpu-time", action="store_true",
                         help="Also record aggregate child CPU milliseconds, excluding verification")
     parser.add_argument("--balanced-only", action="store_true",
-                        help="Compare two Balanced generations and Ultra, cross-restoring both")
+                        help="Compare two Balanced generations and 7-Zip, cross-restoring both")
     parser.add_argument("--release", type=Path,
-                        help="Compare three Balanced generations and Ultra using NAME-release.qfold")
+                        help="Compare three Balanced generations and 7-Zip using NAME-release.qfold")
     args = parser.parse_args()
     if args.balanced_only:
         if args.release or args.pair or args.compare_small:
-            parser.error("--balanced-only needs two Balanced archives and Ultra")
+            parser.error("--balanced-only needs two Balanced archives and 7-Zip")
         args.compare_balanced = True
     if args.release:
         if args.pair or args.compare_small:
-            parser.error("--release compares only Balanced and Ultra")
+            parser.error("--release compares only Balanced and 7-Zip")
         args.compare_balanced = True
     if args.compare_small and args.pair == "balanced":
         parser.error("--compare-small needs both Small archives")

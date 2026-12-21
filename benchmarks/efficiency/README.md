@@ -1,5 +1,7 @@
 # How much space does each second of compression save?
 
+[**Matched presets** · Fast, Balanced and Small on a 915-file backup and Silesia](../presets/README.md)
+
 [All results](RESULTS.md) · [360 trials, including warmups](trials.csv) · [Runner](../../scripts/space_saved.py) · [Chart and table generator](report.py)
 
 **Saved MiB/s** = (original file bytes − final archive bytes) ÷ 1,048,576 ÷ creation seconds. For example, shrinking 100 MiB to 40 MiB in 2 seconds saves 30 MiB/s. The input throughput is 50 MiB/s. A larger archive gives a negative rate. When all archives grow, no setting wins this metric.

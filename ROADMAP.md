@@ -6,19 +6,31 @@
 
 **Make stable QFold beat competing archivers on real workloads.** Rank each preset by archive bytes, creation and full extraction MiB/s, peak memory and MiB saved per second. Show verification separately. Keep every loss visible. A Small size win and a Balanced speed win are two different outcomes.
 
-1. Compare Balanced with 7-Zip, RAR, TAR.Zst and TAR.LZ4 on the same data. Compare Small with 7-Zip LZMA2 and PPMd, RAR Best and XZ. Measure one thread and eight threads where supported. Track actual settings and versions.
+1. Match user intent first. Compare Fast with fast settings, Balanced with normal settings and Small with size-focused settings. Use 7-Zip LZMA2 levels 3, 5 and 9 respectively. Include RAR, TAR.Zst, TAR.LZ4, PPMd and XZ where supported. Keep unmatched settings in separate reference tables. Measure one thread and eight threads where supported. Track actual settings and versions.
 2. Use public corpora and a representative mixed backup capped at 1 GiB on RAM storage for routine trials. Report generated stress tests separately. Recheck the most expensive losses first.
 3. Require byte-exact restores and old-reader compatibility. For speed changes require unchanged archive bytes. For size changes report creation, extraction and memory costs. Repeat small or noisy timing leads on independent hardware before claiming them.
 4. Promote changes to the stable writer only after the broader checks pass. Keep v7 in the lab until it clears the existing gates.
 
 ## Next update · Balanced first
 
+## Next update · Balanced first
+
+- [x] [Match presets across QFold, 7-Zip, TAR + Zstd and ZIP](benchmarks/presets/README.md) on the 915-file mixed backup and Silesia. Update comparison graphics, the desktop guide and the interactive download page. Track the gap to 7-Zip Normal separately from Ultra.
+- [x] Try short decimal matches with a smaller table, keeping the previous output unless the candidate wins. Balanced saved another 2,470,035 bytes at one worker and 2,470,033 at eight. Silesia stayed the same size.
+- [x] Bound the ordinary large-frame restore queue and reuse allocator pages on the reader thread. Eight-worker peak restore memory fell from 91.02 to 70.83 MiB. Six alternating pairs gave 466.83 vs 445.52 ms for existing archives. Immediate restore improved less than 1% on eight workers. Treat small timing differences as inconclusive.
+- [x] Add expandable folders to the desktop browser, preserve member identity through sorting and filtering, and check both themes at minimum size. Verify 71 desktop and 125 engine tests on Windows, 117 Linux engine tests, six mutation checks on each platform, old readers and 16 focused selected restores. Two corrupted backups left no output.
+- [ ] Close the remaining 37,036,170 bytes to **Normal** (6.58%). Improve the Notes creation cost (+30.6%) and lower eight-worker creation memory from 189 MiB. Keep the size guard for each frame.
+- [ ] Address Small creating a larger mixed backup than Balanced (~5.14 MB extra) and restoring more slowly. Keep its Silesia size win. Recheck the full suite on independent hardware, including RAR and PPMd.
+- [ ] Recheck standalone ZIP memory and the previous pre-container extraction target on an independent host. Avoid promoting small timing leads until repeated.
+
+### Earlier container work on 915 files
+
 - [x] [Rerun Balanced on 915 mixed files, 14 folders and Silesia](benchmarks/v6-serial/containers/README.md). Compare both builds and 7-Zip Ultra on the same inputs. The sample changed from the previous 951 files. The single-worker gap went from 11.51% to 11.06%, saving 2,401,819 bytes. Eight workers saved 2,467,166 bytes.
 - [x] Measure repeat distances in large ZIP files and short matches in MPEG-4 Part 2 video. Wider history saved 38.2% on the ZIP folder alone. The full backup already used this layout. The video search saved 1.48 MB standalone at a 28.6% creation cost.
 - [x] Check 318 full restores including warmups and the alternative video trial, 132 selected restores with both readers, three corrupted archives with no partial output, Windows and Linux engine and mutation suites, and earlier-reader compatibility.
-- [ ] Recover immediate extraction speed before promoting this candidate. Mixed creation took 1.6% less time on one worker and 2.1% more on eight. Immediate restore took 6.3% and 7.3% longer. Existing archive pairs took 2.0% longer and 1.6% less time respectively. Ten repeated Silesia pairs differed by 0.6%. Recheck on an independent idle host.
-- [ ] Reduce ZIP restore peak memory from 41 MiB toward 14 MiB and eight-worker mixed creation from 193 toward 178 MiB. Investigate reusing decoded history without copying.
-- [ ] Close the remaining 59,990,819 bytes to Ultra. Investigate the large standalone gaps in Video, Office and Notes, then measure the full backup again before counting any gain.
+- Earlier extraction target. Mixed creation took 1.6% less time on one worker and 2.1% more on eight. Immediate restore took 6.3% and 7.3% longer. Existing archive pairs took 2.0% longer and 1.6% less time respectively. Ten repeated Silesia pairs differed by 0.6%. Recheck on an independent idle host.
+- Earlier targets were ZIP restore peak memory from 41 MiB toward 14 MiB and eight-worker mixed creation from 193 toward 178 MiB. Investigate reusing decoded history without copying.
+- The earlier reference gap to Ultra was 59,990,819 bytes. Investigate the large standalone gaps in Video, Office and Notes, then measure the full backup again before counting any gain.
 
 ### Earlier Balanced work on 951 files
 
