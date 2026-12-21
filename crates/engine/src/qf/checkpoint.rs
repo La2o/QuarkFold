@@ -71,6 +71,10 @@ impl Cache {
         let hash = Sha256::digest(raw);
         use std::fmt::Write;
         let mut name = format!("v6-{level}-");
+        // Older Small records did not compare the Balanced payload.
+        if level == 12 {
+            name.push_str("dual-");
+        }
         if restore_overhead != 0 {
             write!(name, "restore{restore_overhead}-").unwrap();
         }

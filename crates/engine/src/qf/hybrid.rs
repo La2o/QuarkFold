@@ -44,7 +44,7 @@ impl Piece {
         a
     }
 
-    // Balanced reuses one index for the lifetime of a source. The word
+    // Reuse one index for the lifetime of a source. The word
     // selects a candidate only. extend checks every byte before copying.
     fn markers(&self) -> &Markers {
         self.markers.get_or_init(|| {
@@ -205,6 +205,13 @@ fn video_packets(raw: &[u8]) -> bool {
 }
 
 impl Task {
+    // History admission depends only on the bytes. Small can compare a
+    // Balanced encoding without advancing the rolling window a second time.
+    pub(super) fn into_balanced(mut self) -> Self {
+        self.level = 3;
+        self
+    }
+
     pub(super) fn retain(&self) -> bool {
         self.present.is_some()
     }
@@ -255,6 +262,18 @@ impl Task {
                 }
             }
             return found;
+        }
+        // A recent edit can shadow an exact older frame at every anchor.
+        // Small can represent the entire original with one copy command.
+        if self.level == 12
+            && let Some((back, _)) = self.prior.iter().find(|(_, src)| src.bytes == here.bytes)
+        {
+            return vec![Match {
+                back: *back,
+                start: 0,
+                source: 0,
+                len: here.bytes.len(),
+            }];
         }
         let anchors = here.anchors();
         let capacity = self.prior.iter().map(|(_, p)| p.anchors().len()).sum();
@@ -1009,6 +1028,42 @@ mod tests {
         let mut out = Vec::new();
         restore(&patch, shifted.len(), &VecDeque::from([source]), &mut out)?;
         assert_eq!(out, shifted);
+        Ok(())
+    }
+
+    #[test]
+    fn small_reuses_history_for_balanced_matches_between_edits() -> io::Result<()> {
+        let source = noise(1 << 20);
+        let mut edited = source.clone();
+        for i in (8192..edited.len()).step_by(8192) {
+            edited[i] ^= 1;
+        }
+        let mut history = History::default();
+        history.prepare(&source, 12);
+        let task = history.prepare(&edited, 12);
+        let original = task.smaller_patch(edited.len())?;
+        let limit = original.as_ref().map_or(edited.len(), Vec::len);
+        // Keep the original Small bound. Its coarser anchors miss some
+        // repeats even though the exact bytes are still in the window.
+        let balanced = task.into_balanced();
+        let mut packed = Vec::new();
+        let mut backup = None;
+        let mut encoder = Compressor::new(3)?;
+        assert_eq!(
+            balanced.encode(&edited, &mut encoder, &mut packed, &mut backup, true)?,
+            Some(PATCH)
+        );
+        assert!(packed.len() < limit);
+        assert!(packed.len() < edited.len() / 8);
+        assert_eq!(dependencies(&packed[..])?, 1);
+        let mut output = Vec::new();
+        restore(
+            &packed,
+            edited.len(),
+            &VecDeque::from([source]),
+            &mut output,
+        )?;
+        assert!(edited == output);
         Ok(())
     }
 

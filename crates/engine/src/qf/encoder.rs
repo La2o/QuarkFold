@@ -142,8 +142,42 @@ impl Slot {
                 self.kind = super::hybrid::PATCH;
                 self.packed = patch;
             }
-            return Ok(self);
+            // Dense and Balanced share the same bytes, CRC and history. Compare
+            // complete payloads, including patch commands, without advancing the
+            // history or passing the level-12 workspace to a level-3 search.
+            let dense_kind = self.kind;
+            let dense = std::mem::take(&mut self.packed);
+            let original = Arc::clone(&self.raw);
+            self.level = 3;
+            self.hybrid = Some(task.into_balanced());
+            self.encoder = None;
+            let mut slot = self.standard()?;
+            slot.level = 12;
+            // The branch filter can transform the trial input in place.
+            slot.raw = original;
+            let trial_len = if slot.kind == RAW {
+                slot.raw.len()
+            } else {
+                slot.packed.len()
+            };
+            let dense_len = if dense_kind == RAW {
+                slot.raw.len()
+            } else {
+                dense.len()
+            };
+            if dense_len < trial_len {
+                slot.kind = dense_kind;
+                slot.packed = dense;
+            }
+            // Discard the trial workspace before the next dense model starts.
+            slot.encoder = None;
+            return Ok(slot);
         }
+        self.standard()
+    }
+
+    fn standard(mut self) -> io::Result<Self> {
+        let raw = self.raw.as_slice();
         self.packed.clear();
         self.packed
             .reserve_exact(zstd::zstd_safe::compress_bound(raw.len()));
@@ -696,6 +730,58 @@ impl Write for Encoder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_compares_both_searches_and_restores_mixed_frames() -> anyhow::Result<()> {
+        use std::io::Read;
+        let mut seed = 111u32;
+        let binary: Vec<u8> = (0..256 << 10)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as u8
+            })
+            .collect();
+        let mut edited = binary.clone();
+        for i in (8192..edited.len()).step_by(8192) {
+            edited[i] ^= 1;
+        }
+        let text: Vec<u8> = (0..4096)
+            .flat_map(|i| {
+                format!("A letter from street number {i}, received today.\n").into_bytes()
+            })
+            .collect();
+        let parts = [&binary, &edited, &text, &binary];
+        let expected: Vec<_> = parts.iter().flat_map(|p| p.iter().copied()).collect();
+        let write = |level, threads| -> anyhow::Result<Vec<_>> {
+            let mut encoded = vec![];
+            let frames = encode(&mut encoded, level, threads, 16 << 20, 6, |stream| {
+                for part in parts {
+                    stream.write_all(part)?;
+                    stream.submit()?;
+                }
+                Ok(())
+            })?;
+            let sizes = frames.iter().map(|f| f.packed).collect();
+            let mut restored = vec![];
+            super::super::Decoder::open(&encoded[..], threads, Some(frames), 0)?
+                .read_to_end(&mut restored)?;
+            assert!(restored == expected);
+            Ok(sizes)
+        };
+        for workers in [1, 2] {
+            let balanced = write(3, workers)?;
+            let small = write(12, workers)?;
+            assert_eq!(small.len(), parts.len());
+            assert!(small.iter().zip(&balanced).all(|(s, b)| s <= b));
+            assert!(small[1] < binary.len() as u32 / 8);
+            assert!(small[2] < balanced[2]);
+            // The more recent edit must not hide the exact original.
+            assert_eq!(small[3], 16);
+        }
+        Ok(())
+    }
 
     #[test]
     fn pooled_workspaces_preserve_v6_frames_across_parameter_changes() -> anyhow::Result<()> {

@@ -56,8 +56,15 @@ pub(super) fn write(
     job.done.store(0, Relaxed);
     job.total.store(total, Relaxed);
     job.phase("Archiving", sources.len());
-    let wide =
-        v6 && job.options.preset == Preset::Balanced && large_containers(sources, total, job)?;
+    // Use the full eight-frame reach for larger backups. Per-file cuts
+    // otherwise consume history slots even for short tails, preventing
+    // matches that the Balanced writer can still see.
+    let dense_window = dense && !(1..96).contains(&job.options.memory_mib);
+    let wide = v6
+        && (dense_window || job.options.preset == Preset::Balanced)
+        && large_containers(sources, total, job)?;
+    let continuous = dense_window && (wide || total >= 256 << 20);
+    let align = dense && !continuous;
     let threads = job.options.qfold_workers(false);
     let threads = if dense {
         // The model and the match finder run sequentially in each worker.
@@ -93,14 +100,14 @@ pub(super) fn write(
     let mut tags = Vec::new();
     let track = (v6 && !job.has_password()).then_some(&mut tags);
     let frames = qf::encode_tracked(out, level, threads, total, version, track, |stream| {
-        if wide {
+        if wide || continuous {
             stream.widen_history();
         }
         stream.checkpoint = job.checkpoint.clone();
         stream.restore_overhead = job.options.restore_overhead;
-        // Align sizable files to independent frames in the Small preset.
+        // Keep independent frames for smaller Small jobs.
         // A zero-capacity writer forwards every byte before a frame boundary.
-        let mut buf = BufWriter::with_capacity(if dense { 0 } else { 256 << 10 }, stream);
+        let mut buf = BufWriter::with_capacity(if align { 0 } else { 256 << 10 }, stream);
         for (batch_id, batch) in sources.chunks(BATCH).enumerate() {
             job.check()?;
             let start = batch_id * BATCH;
@@ -137,7 +144,7 @@ pub(super) fn write(
                 job.check()?;
                 job.file_item(i, &s.entry.name, s.entry.size);
                 let size = s.entry.size;
-                if dense && size >= INLINE {
+                if align && size >= INLINE {
                     buf.get_mut().submit()?;
                 }
                 let kind = if s.entry.dir {
@@ -200,7 +207,7 @@ pub(super) fn write(
                     }
                     Kind::File
                 };
-                if dense && size >= INLINE {
+                if align && size >= INLINE {
                     buf.get_mut().submit()?;
                 }
                 let mtime = filetime::FileTime::from_system_time(s.metadata.modified()?)

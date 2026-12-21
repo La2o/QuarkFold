@@ -291,9 +291,31 @@ fn v5_size_identity_and_direct_copy() -> Result<()> {
 
 #[test]
 fn selected_small_file_checks_every_dense_frame_before_publication() -> Result<()> {
+    // Nonlinear chapter numbers keep both frames on a dense model even
+    // when Small also tries Zstd and the specialized row codec.
+    let chapters = (0u64..120_000)
+        .flat_map(|i| {
+            format!(
+                "Independent chapters share a short title {}.\n",
+                i * i % 8191
+            )
+            .into_bytes()
+        })
+        .collect();
+    check_selected_small(chapters, 9..=13)
+}
+
+#[test]
+fn selected_small_file_checks_the_balanced_fallback_before_publication() -> Result<()> {
+    check_selected_small(
+        b"Independent chapters share a short title.\n".repeat(120_000),
+        2..=2,
+    )
+}
+
+fn check_selected_small(expected: Vec<u8>, tags: std::ops::RangeInclusive<u8>) -> Result<()> {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("book");
-    let expected = b"Independent chapters share a short title.\n".repeat(120_000);
     fs::write(&source, &expected)?;
     let mut job = Job::default();
     job.options.threads = 4;
@@ -312,8 +334,8 @@ fn selected_small_file_checks_every_dense_frame_before_publication() -> Result<(
         if !protected {
             let mut wire = fs::read(&archive)?;
             let second = 8 + 13 + u32::from_le_bytes(wire[13..17].try_into()?) as usize;
-            assert!((9..=13).contains(&wire[8]));
-            assert!((9..=13).contains(&wire[second]));
+            assert!(tags.contains(&wire[8]));
+            assert!(tags.contains(&wire[second]));
             wire[second + 13] ^= 1;
             fs::write(&archive, wire)?;
             let failed = dir.path().join("partial");
