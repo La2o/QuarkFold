@@ -347,10 +347,17 @@ impl Limits {
             .saturating_mul(1 << 20)
             .saturating_sub(frame * super::hybrid::WINDOW);
         let slot = 2 * frame;
+        // At 4 MiB per frame, four ordinary slots can already hold 32 MiB
+        // alongside the 32 MiB rolling window. Larger queues keep input and
+        // output live while the reader writes earlier frames. Dense codecs
+        // still expand their own queue under the model limits in admits().
+        let slots = if frame == LARGE {
+            4
+        } else {
+            (24 << 20) / frame
+        };
         let workers = threads.clamp(1, 8).min((space / slot).max(1));
-        let queue = (workers + 1)
-            .min((24 << 20) / frame)
-            .min((space / slot).max(1));
+        let queue = (workers + 1).min(slots).min((space / slot).max(1));
         Self {
             workers,
             queue,
@@ -824,17 +831,7 @@ impl<R: Read> Decoder<R> {
                 self.history.pop_front();
             }
         }
-        // During a run of references, checked sources and their queued
-        // consumers coexist. Save one large slot only while that pressure
-        // lasts. Independent frames retain their normal parallelism.
-        let pressure = self.version == 6
-            && self.limits.frame == LARGE
-            && self.limits.queue == 6
-            && self.history.iter().flatten().take(3).count() == 3;
         while self.pending.len() < self.limits.queue && self.footer.is_none() {
-            if pressure && self.pending.len() >= 5 {
-                break;
-            }
             let kind = match self.deferred_tag.take() {
                 Some(tag) => tag,
                 None => take::<1>(&mut self.input)?[0],
@@ -921,6 +918,19 @@ impl<R: Read> Decoder<R> {
                 return Err(invalid());
             }
             if let Some(pool) = &self.pool {
+                // The reader also releases expired history. Reserve new large
+                // outputs on that same thread so allocator arenas can reuse
+                // those pages instead of growing a separate pool per worker.
+                // Workers still initialize the output and check its CRC.
+                if block.len == LARGE
+                    && block.bytes.capacity() < block.len
+                    && matches!(
+                        block.kind,
+                        ZSTD | DELTA16 | SHUFFLE | super::hybrid::BRANCH | super::hybrid::PATCH
+                    )
+                {
+                    block.bytes = Vec::with_capacity(block.len);
+                }
                 let tx = self.finished.0.clone();
                 let references = block.references()?;
                 let id = self.next_id;
@@ -1281,6 +1291,18 @@ fn queue_accounts_for_both_buffers_history_and_active_models() {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn largest_ordinary_frames_limit_live_buffers_without_limiting_smaller_frames() {
+    let large = Limits::new(8, 0, LARGE);
+    assert_eq!(large.workers, 8);
+    assert_eq!(large.queue, 4);
+    assert_eq!(Limits::new(2, 0, LARGE).queue, 3);
+    assert_eq!(Limits::new(8, 48, LARGE).queue, 2);
+    assert_eq!(Limits::new(8, 0, 3 << 20).queue, 8);
+    assert_eq!(Limits::new(8, 0, BLOCK).queue, 9);
 }
 
 #[cfg(test)]
