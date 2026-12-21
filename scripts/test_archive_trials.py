@@ -122,8 +122,11 @@ class ArchiveTests(unittest.TestCase):
             hybrid_formats.report(folder / "formats.csv")
         tables = output.getvalue().strip()
         self.assertIn(tables, (folder / "FORMATS.md").read_text(encoding="utf-8"))
-        self.assertIn(tables.split("### Silesia")[1].strip(),
-                      (folder.parents[1] / "README.md").read_text(encoding="utf-8"))
+        # The landing page now links the historical table and renders
+        # the current preset comparison from a separate set of trials.
+        landing = (folder.parents[1] / "README.md").read_text(encoding="utf-8")
+        self.assertIn("(benchmarks/hybrid/FORMATS.md)", landing)
+        self.assertIn("benchmarks/presets/mix.svg", landing)
         first = [{"create_ms": "101", "archive_bytes": "200"}]
         second = [{"create_ms": "100", "archive_bytes": "199"}]
         self.assertEqual(hybrid_report.marked((first, second), "create_ms"), ["101.00", "100.00"])

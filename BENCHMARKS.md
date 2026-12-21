@@ -1,5 +1,7 @@
 # QuarkFold 0.3.0 benchmarks
 
+[**Matched presets** · Fast, Balanced and Small on a 915-file backup and Silesia](benchmarks/presets/README.md)
+
 **Development builds** · [Small and 7-Zip on 14 real folders](benchmarks/v6-serial/small/README.md) · [Single-thread v6 and 7-Zip restores](benchmarks/v6-serial/README.md) · [Stable v6 competition and regressions](benchmarks/v6-competition/README.md) · [V6 mixed-folder creation, extraction and memory](benchmarks/v6-real/README.md) · [Five public corpora and external apps](benchmarks/3b886d9/RESULTS.md) · [Paired v5 and v6 lab trials on Windows, Linux and macOS](benchmarks/3b886d9/PAIRED.md). [Program defaults and Max CPU](benchmarks/43321a8/README.md) use a later build. The tables below cover the published 0.3.0 binary.
 
 [Full tables and raw runs](benchmarks/v0.3.0/README.md) · [Run the tests](#reproduce) · [Synthetic project snapshots](#project-versions) · [Zarr experiments](zarr/SENTINEL.md)

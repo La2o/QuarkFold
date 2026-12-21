@@ -102,17 +102,13 @@ QuarkFold creates [13 formats](GUIDE.md#formats), including ZIP, 7Z, compressed 
 
 ## Archive benchmarks
 
-**Full extraction to disk** on Silesia, with all 12 files in one archive and one thread requested. Each row shows the median of three timed restores after warmup. All restored files matched the originals.
+**QFold Balanced extracted a 915-file backup 12× as fast as 7-Zip Normal.** Its archive was 6.58% larger, 599.71 MB versus 562.67 MB. This was a [separate single-CPU restore comparison](benchmarks/presets/restore-1.csv) on RAM storage. Both archives restored byte for byte.
 
-| Archiver and setting | Archive bytes | Extract MiB/s ↑ | Time | Peak working set |
-| --- | ---: | ---: | ---: | ---: |
-| QuarkFold 0.10.0 dev · v6 Small | ✅ 46,514,373 | 47.41 | 4.263 s | ✅ 24.49 MiB |
-| 7-Zip 26.06 · LZMA2 | 48,686,799 | ✅ 184.04 | ✅ 1.098 s | 210.47 MiB |
-| 7-Zip 26.06 · PPMd | 48,056,247 | 12.39 | 16.314 s | 264.36 MiB |
+[![Fast, Balanced and Small on a 915-file backup. Checks show each preset’s best size, speed, savings rate and restore memory.](benchmarks/presets/mix.svg)](benchmarks/presets/RESULTS.md)
 
-Small produced the smallest archive here. LZMA2 extracted 3.88 times as fast. Both 7-Zip runs used level 9 and one solid block. The presets use different memory budgets. Results depend on the workload and machine.
+**Fast** beat 7-Zip Fast on both size and extraction on this backup. **Small** made the smallest archive on [Silesia](benchmarks/presets/silesia.svg), but on this mixed backup it produced a larger file than Balanced. Test your files before choosing a preset.
 
-[Method and raw results](benchmarks/reliability-010/README.md) · [More workloads](benchmarks/README.md) · [Space saved per second](benchmarks/efficiency/RESULTS.md)
+These are development measurements under WSL 2. The chart compares each preset separately. Each setting had one creation and three timed full extractions after warmup. Timings vary, especially when other work is running. [See all times, memory and sizes](benchmarks/presets/RESULTS.md) · [Settings and limitations](benchmarks/presets/README.md) · [Other workloads](benchmarks/README.md) · [Historical format tables](benchmarks/hybrid/FORMATS.md)
 
 ## Development
 

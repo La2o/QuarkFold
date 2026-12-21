@@ -31,7 +31,7 @@ def chart(root, version="0.3.0"):
 
     muted = 'fill="#adbfd5" font-size="14"'
     label(24, 39, "Silesia", 'font-size="26" font-weight="bold"')
-    label(126, 38, f'{int(rows[0]["input_bytes"])/1e6:,.2f} MB input   ·   QuarkFold {version}   ·   Median of three runs', muted)
+    label(126, 38, f'{int(rows[0]["input_bytes"])/1e6:,.2f} MB input   ·   Historical QuarkFold {version}   ·   Median of three runs', muted)
     label(24, 81, "Archive workflow")
     label(267, 81, "Size (MB)")
     label(534, 81, "Create (ms)")
@@ -59,7 +59,7 @@ def chart(root, version="0.3.0"):
                 out.append(f'<rect x="{x}" y="{y-5}" width="{length:.2f}" height="10" rx="2" fill="{color}"/>')
             text = f"{value:,.1f}" if axis else f"{value/1e6:.2f}"
             label(x+224, y+5, text, 'text-anchor="end" style="font-variant-numeric:tabular-nums"')
-    label(24, 541, "Smaller or faster is left. Size bars start at zero. Time dots use a separate logarithmic scale per column.", muted)
+    label(24, 541, "Compare the same row in each group. Size bars start at zero. Time dots use separate logarithmic scales.", muted)
     out.append("</g></svg>")
     return "\n".join(out) + "\n"
 
