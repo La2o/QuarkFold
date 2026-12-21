@@ -96,9 +96,9 @@ QuarkFold creates [13 formats](GUIDE.md#formats), including ZIP, 7Z, compressed 
 
 **New QFold archives use v6.** The reader supports [v1 through v6](QFOLD.md#format-history-and-compatibility). V7 remains a research build.
 
-**New in 0.12.0** · QFold Small can reuse matching sections of earlier binary data. On a [920-file backup](benchmarks/v6-serial/small/README.md), it saved another 28.9 MB at a cost of 17.8 MiB more peak extraction memory. Balanced remains the default. Both write v6 archives.
+**New in 0.13.0** · [Expand folders](docs/desktop/README.md) inside archives and on disk. Balanced finds more repeated data, and Small now tries both compression strategies on each block. The [915-file comparison](benchmarks/presets/small/README.md) shows the size, speed and memory tradeoffs. Balanced remains the default. Both write v6 archives.
 
-[QuarkFold 0.12.0](docs/desktop/README.md#choose-a-compression-level) lets you select files and folders together and adjust compression levels for nine formats. It carries Windows download marks to extracted files and can skip links with a report. Read the [limits on links, permissions and backup metadata](GUIDE.md#links-and-permissions) before archiving a project. Use trusted inputs.
+[QuarkFold 0.13.0](docs/desktop/README.md#choose-a-compression-level) lets you select files and folders together and adjust compression levels for nine formats. It carries Windows download marks to extracted files and can skip links with a report. Read the [limits on links, permissions and backup metadata](GUIDE.md#links-and-permissions) before archiving a project. Use trusted inputs.
 
 ## Archive benchmarks
 

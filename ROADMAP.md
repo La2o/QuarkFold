@@ -1,6 +1,6 @@
 # QuarkFold roadmap
 
-**QuarkFold 0.12.0** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+**QuarkFold 0.13.0** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
 ## Primary goal
 
@@ -11,7 +11,7 @@
 3. Require byte-exact restores and old-reader compatibility. For speed changes require unchanged archive bytes. For size changes report creation, extraction and memory costs. Repeat small or noisy timing leads on independent hardware before claiming them.
 4. Promote changes to the stable writer only after the broader checks pass. Keep v7 in the lab until it clears the existing gates.
 
-## Next update · Balanced first
+## 0.13.0 · Balanced, Small and folder trees
 
 - [x] [Match presets across QFold, 7-Zip, TAR + Zstd and ZIP](benchmarks/presets/README.md) on the 915-file mixed backup and Silesia. Update comparison graphics, the desktop guide and the interactive download page. Track the gap to 7-Zip Normal separately from Ultra.
 - [x] Try short decimal matches with a smaller table, keeping the previous output unless the candidate wins. Balanced saved another 2,470,035 bytes at one worker and 2,470,033 at eight. Silesia stayed the same size.
