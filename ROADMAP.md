@@ -13,14 +13,14 @@
 
 ## Next update · Balanced first
 
-## Next update · Balanced first
-
 - [x] [Match presets across QFold, 7-Zip, TAR + Zstd and ZIP](benchmarks/presets/README.md) on the 915-file mixed backup and Silesia. Update comparison graphics, the desktop guide and the interactive download page. Track the gap to 7-Zip Normal separately from Ultra.
 - [x] Try short decimal matches with a smaller table, keeping the previous output unless the candidate wins. Balanced saved another 2,470,035 bytes at one worker and 2,470,033 at eight. Silesia stayed the same size.
 - [x] Bound the ordinary large-frame restore queue and reuse allocator pages on the reader thread. Eight-worker peak restore memory fell from 91.02 to 70.83 MiB. Six alternating pairs gave 466.83 vs 445.52 ms for existing archives. Immediate restore improved less than 1% on eight workers. Treat small timing differences as inconclusive.
 - [x] Add expandable folders to the desktop browser, preserve member identity through sorting and filtering, and check both themes at minimum size. Verify 71 desktop and 125 engine tests on Windows, 117 Linux engine tests, six mutation checks on each platform, old readers and 16 focused selected restores. Two corrupted backups left no output.
 - [ ] Close the remaining 37,036,170 bytes to **Normal** (6.58%). Improve the Notes creation cost (+30.6%) and lower eight-worker creation memory from 189 MiB. Keep the size guard for each frame.
-- [ ] Address Small creating a larger mixed backup than Balanced (~5.14 MB extra) and restoring more slowly. Keep its Silesia size win. Recheck the full suite on independent hardware, including RAR and PPMd.
+- [x] [Fix the mixed-backup size reversal](benchmarks/presets/small/README.md). Small now compares both frame searches and keeps a longer history on larger jobs. On the 915-file sample it beat Balanced by 33,902,768 bytes. Silesia stayed byte-identical and 3.69% smaller than Ultra.
+- [x] Check the optional 8% restore allowance separately. The backup extracted 2.61× as fast as Ultra and was 5.64% larger. Run 240 Windows tests, 161 Linux tests, six mutation checks, prior readers and selected restores in all 14 categories. Two corrupted copies left no partial output.
+- [ ] Close the 23,618,424-byte gap to Ultra on the mixed backup. Reduce Small creation time and the 124.91 MiB serial creation peak. Speed up single-thread extraction while keeping the zero-overhead size policy. Recheck on independent hardware, including RAR and PPMd.
 - [ ] Recheck standalone ZIP memory and the previous pre-container extraction target on an independent host. Avoid promoting small timing leads until repeated.
 
 ### Earlier container work on 915 files

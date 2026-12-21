@@ -1,5 +1,7 @@
 # Single-thread v6 restore versus 7-Zip
 
+[**Updated Small vs Ultra** · mixed backup and Silesia](../presets/small/README.md)
+
 [**Matched presets** · Fast, Balanced and Small on a 915-file backup and Silesia](../presets/README.md)
 
 [Latest Balanced results on 915 files](containers/README.md) · [951-file backup](reuse/README.md) · [Earlier 939-file backup](ratio/README.md) · [Balanced and Small on 941 files](balanced/README.md) · [Earlier Small comparison](small/README.md)

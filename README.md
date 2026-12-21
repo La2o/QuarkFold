@@ -106,7 +106,7 @@ QuarkFold creates [13 formats](GUIDE.md#formats), including ZIP, 7Z, compressed 
 
 [![Fast, Balanced and Small on a 915-file backup. Checks show each preset’s best size, speed, savings rate and restore memory.](benchmarks/presets/mix.svg)](benchmarks/presets/RESULTS.md)
 
-**Fast** beat 7-Zip Fast on both size and extraction on this backup. **Small** made the smallest archive on [Silesia](benchmarks/presets/silesia.svg), but on this mixed backup it produced a larger file than Balanced. Test your files before choosing a preset.
+**Fast** beat 7-Zip Fast on both size and extraction in the preset sweep above. In a [newer Small comparison](benchmarks/presets/small/README.md), Small cut the backup from 604.85 to **565.80 MB**, below Balanced at 599.71 MB. Ultra still won on size and extraction on that backup. On Silesia, Small beat Ultra by 3.69% on size and took longer to extract.
 
 These are development measurements under WSL 2. The chart compares each preset separately. Each setting had one creation and three timed full extractions after warmup. Timings vary, especially when other work is running. [See all times, memory and sizes](benchmarks/presets/RESULTS.md) · [Settings and limitations](benchmarks/presets/README.md) · [Other workloads](benchmarks/README.md) · [Historical format tables](benchmarks/hybrid/FORMATS.md)
 

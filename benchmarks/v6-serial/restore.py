@@ -59,6 +59,12 @@ def measure(args):
         cases["balanced-release"] = (release, archive)
         cross_checks.extend([(release, current), (after, archive)])
     presets = ("balanced",) if args.release or args.balanced_only else ("small", "balanced")
+    if args.small_budget:
+        # Measure the optional restore policy separately from the default.
+        candidate = archives / f"{src.name}-small-{args.small_budget}pct.qfold"
+        cases[f"small-{args.small_budget}pct"] = (after, candidate)
+        cross_checks.append((before, candidate))
+        presets = ()
     for preset in ([args.pair] if args.pair else presets):
         path = archives / f"{src.name}-{preset}.qfold"
         candidate = archives / f"{src.name}-{preset}-new.qfold"
@@ -146,7 +152,14 @@ if __name__ == "__main__":
                         help="Compare two Balanced generations and 7-Zip, cross-restoring both")
     parser.add_argument("--release", type=Path,
                         help="Compare three Balanced generations and 7-Zip using NAME-release.qfold")
+    parser.add_argument("--small-budget", type=int, metavar="PCT",
+                        help="Compare NAME-small-PCTpct.qfold with 7-Zip and check the older reader")
     args = parser.parse_args()
+    if args.small_budget is not None:
+        if not 1 <= args.small_budget <= 100:
+            parser.error("--small-budget requires a percentage from 1 to 100")
+        if args.pair or args.release or args.balanced_only or args.compare_small or args.compare_balanced:
+            parser.error("--small-budget runs separately from default presets")
     if args.balanced_only:
         if args.release or args.pair or args.compare_small:
             parser.error("--balanced-only needs two Balanced archives and 7-Zip")

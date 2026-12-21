@@ -1,0 +1,14 @@
+dataset,build,preset,threads,cpu,archive_bytes,seconds,peak_kib
+mix,old,balanced,1,12,599707021,3.29,72664
+mix,old,small,1,12,604846031,313.82,71976
+mix,new,balanced,1,10,599707021,4.25,72692
+mix,new,small,1,10,565804253,382.41,127908
+mix,ultra,ultra,1,14,542185829,419.76,2761196
+mix,final,small,1,0,565804253,332.23,127620
+mix,opt,small-8pct,1,2,572786173,502.76,131120
+silesia,old,balanced,1,12,61598679,1.34,26212
+silesia,old,small,1,12,46514383,95.52,50800
+silesia,new,balanced,1,10,61598679,0.85,26200
+silesia,new,small,1,8,46514383,83.67,45516
+silesia,ultra,ultra,1,14,48295085,73.61,2080532
+silesia,final,small,1,4,46514383,174.56,45556
