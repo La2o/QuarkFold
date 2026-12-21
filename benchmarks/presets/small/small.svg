@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 600" width="1120" height="600" role="img">
+<title>QFold Small and 7-Zip Ultra on one CPU</title>
+<desc>Checks mark smaller archives, faster restores and lower restore memory in each pair.</desc>
+<rect width="1120" height="600" rx="20" fill="#0c192e"/>
+<g font-family="DejaVu Sans,Arial,sans-serif" style="font-variant-numeric:tabular-nums">
+<text x="38" y="51" font-size="31" fill="#f6f9ff" text-anchor="start" font-weight="700">QFold Small   /   7-Zip Ultra</text>
+<text x="1080" y="49" font-size="20" fill="#b4c5dd" text-anchor="end" font-weight="400">One CPU   ·   Full extraction to RAM</text>
+<rect x="24" y="79" width="1072" height="146" rx="12" fill="#132640"/>
+<text x="44" y="113" font-size="19" fill="#83bafa" text-anchor="start" font-weight="700">915-file backup</text>
+<text x="489" y="113" font-size="17" fill="#b4c5dd" text-anchor="end" font-weight="400">Archive MB ↓</text>
+<text x="698" y="113" font-size="17" fill="#b4c5dd" text-anchor="end" font-weight="400">Extract MiB/s ↑</text>
+<text x="886" y="113" font-size="17" fill="#b4c5dd" text-anchor="end" font-weight="400">Extract ms ↓</text>
+<text x="1077" y="113" font-size="17" fill="#b4c5dd" text-anchor="end" font-weight="400">Peak MiB ↓</text>
+<text x="44" y="158" font-size="19" fill="#f6f9ff" text-anchor="start" font-weight="400">QFold Small</text>
+<text x="489" y="158" font-size="19" fill="#f6f9ff" text-anchor="end" font-weight="400">565.80</text>
+<text x="698" y="158" font-size="19" fill="#f6f9ff" text-anchor="end" font-weight="400">46.65</text>
+<text x="886" y="158" font-size="19" fill="#f6f9ff" text-anchor="end" font-weight="400">21,146.55</text>
+<rect x="916" y="134" width="169" height="33" rx="6" fill="#123f42"/>
+<path d="M927 150l5 5 10-12" stroke="#60edbd" fill="none" stroke-width="3"/>
+<text x="1077" y="158" font-size="19" fill="#60edbd" text-anchor="end" font-weight="700">50.34</text>
+<text x="44" y="202" font-size="19" fill="#f6f9ff" text-anchor="start" font-weight="400">7-Zip Ultra</text>
+<rect x="328" y="178" width="169" height="33" rx="6" fill="#123f42"/>
+<path d="M339 194l5 5 10-12" stroke="#60edbd" fill="none" stroke-width="3"/>
+<text x="489" y="202" font-size="19" fill="#60edbd" text-anchor="end" font-weight="700">542.19</text>
+<rect x="537" y="178" width="169" height="33" rx="6" fill="#123f42"/>
+<path d="M548 194l5 5 10-12" stroke="#60edbd" fill="none" stroke-width="3"/>
+<text x="698" y="202" font-size="19" fill="#60edbd" text-anchor="end" font-weight="700">122.92</text>
+<rect x="725" y="178" width="169" height="33" rx="6" fill="#123f42"/>
+<path d="M736 194l5 5 10-12" stroke="#60edbd" fill="none" stroke-width="3"/>
+<text x="886" y="202" font-size="19" fill="#60edbd" text-anchor="end" font-weight="700">8,025.61</text>
+<text x="1077" y="202" font-size="19" fill="#f6f9ff" text-anchor="end" font-weight="400">263.27</text>
+<rect x="24" y="236" width="1072" height="146" rx="12" fill="#132640"/>
+<text x="44" y="270" font-size="19" fill="#83bafa" text-anchor="start" font-weight="700">Silesia</text>
+<text x="489" y="270" font-size="17" fill="#b4c5dd" text-anchor="end" font-weight="400">Archive MB ↓</text>
+<text x="698" y="270" font-size="17" fill="#b4c5dd" text-anchor="end" font-weight="400">Extract MiB/s ↑</text>
+<text x="886" y="270" font-size="17" fill="#b4c5dd" text-anchor="end" font-weight="400">Extract ms ↓</text>
+<text x="1077" y="270" font-size="17" fill="#b4c5dd" text-anchor="end" font-weight="400">Peak MiB ↓</text>
+<text x="44" y="315" font-size="19" fill="#f6f9ff" text-anchor="start" font-weight="400">QFold Small</text>
+<rect x="328" y="291" width="169" height="33" rx="6" fill="#123f42"/>
+<path d="M339 307l5 5 10-12" stroke="#60edbd" fill="none" stroke-width="3"/>
+<text x="489" y="315" font-size="19" fill="#60edbd" text-anchor="end" font-weight="700">46.51</text>
+<text x="698" y="315" font-size="19" fill="#f6f9ff" text-anchor="end" font-weight="400">30.07</text>
+<text x="886" y="315" font-size="19" fill="#f6f9ff" text-anchor="end" font-weight="400">6,722.16</text>
+<rect x="916" y="291" width="169" height="33" rx="6" fill="#123f42"/>
+<path d="M927 307l5 5 10-12" stroke="#60edbd" fill="none" stroke-width="3"/>
+<text x="1077" y="315" font-size="19" fill="#60edbd" text-anchor="end" font-weight="700">25.23</text>
+<text x="44" y="359" font-size="19" fill="#f6f9ff" text-anchor="start" font-weight="400">7-Zip Ultra</text>
+<text x="489" y="359" font-size="19" fill="#f6f9ff" text-anchor="end" font-weight="400">48.30</text>
+<rect x="537" y="335" width="169" height="33" rx="6" fill="#123f42"/>
+<path d="M548 351l5 5 10-12" stroke="#60edbd" fill="none" stroke-width="3"/>
+<text x="698" y="359" font-size="19" fill="#60edbd" text-anchor="end" font-weight="700">112.91</text>
+<rect x="725" y="335" width="169" height="33" rx="6" fill="#123f42"/>
+<path d="M736 351l5 5 10-12" stroke="#60edbd" fill="none" stroke-width="3"/>
+<text x="886" y="359" font-size="19" fill="#60edbd" text-anchor="end" font-weight="700">1,790.07</text>
+<text x="1077" y="359" font-size="19" fill="#f6f9ff" text-anchor="end" font-weight="400">202.74</text>
+<rect x="24" y="393" width="1072" height="146" rx="12" fill="#132640"/>
+<text x="44" y="427" font-size="19" fill="#83bafa" text-anchor="start" font-weight="700">Backup · 8% restore budget</text>
+<text x="489" y="427" font-size="17" fill="#b4c5dd" text-anchor="end" font-weight="400">Archive MB ↓</text>
+<text x="698" y="427" font-size="17" fill="#b4c5dd" text-anchor="end" font-weight="400">Extract MiB/s ↑</text>
+<text x="886" y="427" font-size="17" fill="#b4c5dd" text-anchor="end" font-weight="400">Extract ms ↓</text>
+<text x="1077" y="427" font-size="17" fill="#b4c5dd" text-anchor="end" font-weight="400">Peak MiB ↓</text>
+<text x="44" y="472" font-size="19" fill="#f6f9ff" text-anchor="start" font-weight="400">Small · 8% budget</text>
+<text x="489" y="472" font-size="19" fill="#f6f9ff" text-anchor="end" font-weight="400">572.79</text>
+<rect x="537" y="448" width="169" height="33" rx="6" fill="#123f42"/>
+<path d="M548 464l5 5 10-12" stroke="#60edbd" fill="none" stroke-width="3"/>
+<text x="698" y="472" font-size="19" fill="#60edbd" text-anchor="end" font-weight="700">333.75</text>
+<rect x="725" y="448" width="169" height="33" rx="6" fill="#123f42"/>
+<path d="M736 464l5 5 10-12" stroke="#60edbd" fill="none" stroke-width="3"/>
+<text x="886" y="472" font-size="19" fill="#60edbd" text-anchor="end" font-weight="700">2,955.83</text>
+<rect x="916" y="448" width="169" height="33" rx="6" fill="#123f42"/>
+<path d="M927 464l5 5 10-12" stroke="#60edbd" fill="none" stroke-width="3"/>
+<text x="1077" y="472" font-size="19" fill="#60edbd" text-anchor="end" font-weight="700">43.12</text>
+<text x="44" y="516" font-size="19" fill="#f6f9ff" text-anchor="start" font-weight="400">7-Zip Ultra</text>
+<rect x="328" y="492" width="169" height="33" rx="6" fill="#123f42"/>
+<path d="M339 508l5 5 10-12" stroke="#60edbd" fill="none" stroke-width="3"/>
+<text x="489" y="516" font-size="19" fill="#60edbd" text-anchor="end" font-weight="700">542.19</text>
+<text x="698" y="516" font-size="19" fill="#f6f9ff" text-anchor="end" font-weight="400">127.84</text>
+<text x="886" y="516" font-size="19" fill="#f6f9ff" text-anchor="end" font-weight="400">7,716.44</text>
+<text x="1077" y="516" font-size="19" fill="#f6f9ff" text-anchor="end" font-weight="400">263.27</text>
+<text x="38" y="576" font-size="17" fill="#b4c5dd" text-anchor="start" font-weight="400">Development build   ·   7-Zip 26.06   ·   Median of three restores after warmup   ·   All bytes checked</text>
+</g></svg>

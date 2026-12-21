@@ -8,6 +8,10 @@
 
 ![Public Silesia corpus by preset](silesia.svg)
 
+### Small after the preset sweep
+
+[The updated Small test](small/README.md) compares the revised writer against the previous one, Balanced and 7-Zip Ultra. The charts above preserve the original sweep. The follow-up uses a fresh snapshot and measures the optional faster restore setting separately.
+
 ## Settings
 
 | Goal | QFold v6 | 7-Zip 26.06 solid LZMA2 | QuarkFold TAR + Zstd | QuarkFold ZIP |
@@ -41,7 +45,7 @@ These paired runs started after the preset sweep, comparing the same inputs with
 
 - The mixed archive shrank by 2.47 MB at either worker count. Eleven frames shrank and none grew. The gap to 7-Zip Normal narrowed from 7.02% to 6.58%. Against Ultra as a separate reference, it went from 11.06% to 10.61%. Silesia payloads were unchanged.
 - Eight-worker peak restore memory fell 22.2% on existing archives. Single-worker memory was nearly unchanged. Earlier concurrent trials showed [5.8% longer immediate restore on one worker](final-1.csv) and [10.7% shorter on eight](final-8.csv). Neither difference held to the same extent in the quieter repeat.
-- [Notes](final-Notes.csv) shrank from 18.02 MB to 15.64 MB but creation took 364 vs 279 ms. The standalone [ZIP collection](final-Archives.csv) kept its size, used about 41 MiB for serial extraction and took 58.8 vs 54.5 ms under load. Small produced a 604.85 MB mixed archive, **5.14 MB larger than Balanced**. This remains an open problem.
+- [Notes](final-Notes.csv) shrank from 18.02 MB to 15.64 MB but creation took 364 vs 279 ms. The standalone [ZIP collection](final-Archives.csv) kept its size, used about 41 MiB for serial extraction and took 58.8 vs 54.5 ms under load. Small produced a 604.85 MB mixed archive, **5.14 MB larger than Balanced**. The [follow-up](small/README.md) reversed this result on the mixed backup.
 - Rejected trials include [seven writer slots instead of eight](slots.csv), which slowed creation, and keeping binary probe workspaces on each worker. Returning to temporary probe workspaces reduced peak memory with byte-identical archives in both [one-worker](unpool-1.csv) and [eight-worker](unpool-8.csv) comparisons. In the latter files, “before” means the pooled trial and “after” means the retained implementation.
 
 ## Reproduce
