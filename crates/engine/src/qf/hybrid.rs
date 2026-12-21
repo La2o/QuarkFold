@@ -635,6 +635,9 @@ fn direct_text(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<bool> {
         packed.clear();
         return Ok(false);
     }
+    if matches!(search, TextSearch::Decimal) {
+        refine_decimal(raw, packed)?;
+    }
     Ok(true)
 }
 
@@ -649,7 +652,32 @@ pub(super) fn refine_text(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<()> {
     let Some(search) = text_search(raw, best * 3 > raw.len()) else {
         return Ok(());
     };
-    let mut text = text_encoder(search)?;
+    compare_text(raw, packed, text_encoder(search)?)?;
+    refine_decimal(raw, packed)
+}
+
+// Short decimal values in arrays repeat punctuation and leading digits.
+// A tiny table favors nearby matches and leaves unrelated digits as literals.
+// Keep the full previous result for comparison, including on mixed frames.
+fn refine_decimal(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<()> {
+    if ![1, 3, 5, 7].iter().all(|i| {
+        let pos = (raw.len() - 1024) * i / 8;
+        let sample = &raw[pos..pos + 1024];
+        sample.iter().filter(|&&b| b == b'.').count() >= 102
+            && sample.iter().filter(|b| b.is_ascii_digit()).count() >= 614
+    }) {
+        return Ok(());
+    }
+    use zstd::zstd_safe::CParameter::{HashLog, MinMatch};
+    let mut text = text_encoder(TextSearch::Decimal)?;
+    text.set_parameter(HashLog(11))?;
+    text.set_parameter(MinMatch(6))?;
+    compare_text(raw, packed, text)
+}
+
+fn compare_text(raw: &[u8], packed: &mut Vec<u8>, mut text: Compressor<'_>) -> io::Result<()> {
+    let best = packed.len();
+    debug_assert!(best * 2 <= packed.capacity());
     packed.resize(best * 2, 0);
     let result = text.compress_to_buffer(raw, &mut packed[best..]);
     if let Ok(n) = result
@@ -1242,6 +1270,32 @@ mod tests {
         assert!(text_search(&rows, true).is_none());
         assert!(!direct_text(&rows, &mut out)?);
         assert!(out.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn short_decimals_keep_the_smaller_stream_in_place() -> io::Result<()> {
+        use std::io::Write;
+        let mut table = Vec::new();
+        let mut value = 0_i32;
+        for &step in noise(1 << 18).as_chunks::<2>().0 {
+            let delta = i32::from(u16::from_le_bytes(step) % 1024) - 512;
+            value = (value + delta).rem_euclid(50_000);
+            write!(table, "{}.{:04} ", 20 + value / 10000, value % 10000)?;
+        }
+        let mut packed = text_encoder(TextSearch::Decimal)?.compress(&table)?;
+        packed.reserve(table.len());
+        let capacity = packed.capacity();
+        let previous = packed.len();
+        refine_decimal(&table, &mut packed)?;
+        assert!(packed.len() < previous);
+        assert_eq!(packed.capacity(), capacity);
+        assert!(zstd::bulk::decompress(&packed, table.len())? == table);
+        // A smaller existing stream must survive an exhausted output slice.
+        let mut shorter = vec![42; 64];
+        shorter.reserve(64);
+        refine_decimal(&table, &mut shorter)?;
+        assert_eq!(shorter, [42; 64]);
         Ok(())
     }
 
