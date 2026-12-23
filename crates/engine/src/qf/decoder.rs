@@ -98,12 +98,12 @@ impl Block {
             }
         }
         // Read raw literals straight into the output tail for queued and
-        // selected patches. A serial slot without its own full buffer can
-        // still borrow expired history after parsing the references.
+        // selected patches. Serial restores can recycle expired history
+        // after parsing the references. Prefilling there pins an extra
+        // full-frame allocation across a run of retained frames.
         if kind == super::hybrid::PATCH
             && packed >= LARGE * 3 / 4
-            && (plan.is_none_or(|(_, stride)| stride > 1)
-                || self.payload.capacity().max(self.bytes.capacity()) >= self.len)
+            && plan.is_none_or(|(_, stride)| stride > 1)
         {
             let count = take::<2>(input)?;
             let header = super::hybrid::patch_header_size(count)?;
@@ -1348,7 +1348,7 @@ fn indexed_large_patch_prefills_only_validated_literals() -> io::Result<()> {
     assert_eq!(block.references()?, 1);
     block.restore_patch(|_| Some(&source))?;
     assert!(block.bytes == expected);
-    // A single-worker restore can prefill its own recycled buffer too.
+    // A serial restore keeps the history recycling path even with spare capacity.
     block.load_for_slot(
         &mut wire.as_slice(),
         super::hybrid::PATCH,
@@ -1356,8 +1356,8 @@ fn indexed_large_patch_prefills_only_validated_literals() -> io::Result<()> {
         true,
         Some((&[], 1)),
     )?;
-    assert_eq!(block.literal_tail, Some(LARGE - 8192));
-    assert_eq!(block.bytes.as_ptr(), previous);
+    assert_eq!(block.literal_tail, None);
+    assert_eq!(block.payload.len(), header + LARGE - 8192);
     block.restore_patch(|_| Some(&source))?;
     assert!(block.bytes == expected);
     assert!(load(&mut block, &wire[..wire.len() - 1]).is_err());

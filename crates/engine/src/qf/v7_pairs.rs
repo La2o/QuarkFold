@@ -109,8 +109,10 @@ pub(super) fn encode(raw: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
     let mut coder = SevenZEncoder::new(params).map_err(io::Error::other)?;
     // Keep the single-byte over-budget sentinel without allocating a second
     // payload-sized buffer to append the compressed data to the header.
-    header.resize(limit + 1, 0);
-    let bytes = &mut header[HEADER..];
+    // A zeroed allocation lets the OS defer committing untouched pages.
+    let mut payload = vec![0; limit + 1];
+    payload[..HEADER].copy_from_slice(&header);
+    let bytes = &mut payload[HEADER..];
     let step = coder.encode(&tokens, bytes).map_err(io::Error::other)?;
     if step.consumed != tokens.len() || step.produced >= bytes.len() {
         return Ok(None);
@@ -122,8 +124,9 @@ pub(super) fn encode(raw: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
     if !end.done || size >= bytes.len() {
         return Ok(None);
     }
-    header.truncate(HEADER + size);
-    Ok(Some(header))
+    payload.truncate(HEADER + size);
+    payload.shrink_to_fit();
+    Ok(Some(payload))
 }
 
 pub(super) fn decode(payload: &[u8], n: usize) -> io::Result<Vec<u8>> {
