@@ -53,22 +53,22 @@ Every desktop package includes the desktop app and the [CLI](#command-line). No 
 
 ## Try it
 
-Select a folder and click **Add**. Choose **QFold Balanced** for everyday backups or **ZIP** for sharing. **Estimate** previews size and time. Save outside the source folder, then open the archive and click **Test**. For important backups, restore a copy and compare the files with the originals.
+Select a folder and click **Add**. Choose **QFold Balanced** for everyday backups or **ZIP** for sharing. **Compare presets** shows size, time and memory estimates from one sample. Save outside the source folder, then open the archive and click **Test**. For important backups, restore a copy and compare the files with the originals.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/desktop/presets-dark.png">
+    <img src="docs/desktop/presets-light.png" width="860" alt="Fast, Balanced and Small estimates on the same set of Canterbury files.">
+  </picture>
+  <br>
+  <sub>QuarkFold 0.14.0 desktop preview · Estimated ranges on Canterbury · <a href="docs/desktop/presets-light.png">Light</a> / <a href="docs/desktop/presets-dark.png">Dark</a></sub>
+</p>
 
 ### Compare once, save your choice
 
 Choose **Benchmark** to create and verify seven archives. Include 7Z, XZ and Bzip2 to compare ten. The green checks show which format wins each measurement.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/compare-dark.png">
-    <img src="assets/compare-light.png" width="860" alt="QuarkFold comparing ten archive formats on Canterbury. TAR + XZ made the smallest archive, Snappy was quickest to create and QFold v6 was quickest to test.">
-  </picture>
-  <br>
-  <sub>QuarkFold 0.10.0 development build · Canterbury corpus · Balanced preset · <a href="assets/compare-light.png">Light</a> / <a href="assets/compare-dark.png">Dark</a></sub>
-</p>
-
-In these two individual runs, **TAR + XZ** was smallest, **Snappy** created fastest and **QFold** verified fastest.
+[View a ten-format comparison](assets/compare-dark.png) · [Light theme](assets/compare-light.png) · Earlier 0.10.0 interface
 
 - **Create MiB/s** and **Test MiB/s** divide the original size by the seconds spent creating or verifying. Test skips restoring files to disk. The adjacent columns show elapsed milliseconds.
 - **Saved MiB/s** divides the space saved by creation time. Compressing 100 MiB to 40 MiB in two seconds processes 50 MiB/s and saves 30 MiB/s.
@@ -96,19 +96,23 @@ QuarkFold creates [13 formats](GUIDE.md#formats), including ZIP, 7Z, compressed 
 
 **New QFold archives use v6.** The reader supports [v1 through v6](QFOLD.md#format-history-and-compatibility). V7 remains a research build.
 
-**New in 0.13.0** · [Expand folders](docs/desktop/README.md) inside archives and on disk. Balanced finds more repeated data, and Small now tries both compression strategies on each block. The [915-file comparison](benchmarks/presets/small/README.md) shows the size, speed and memory tradeoffs. Balanced remains the default. Both write v6 archives.
+**New in 0.14.0** · [Pick files across folders](docs/desktop/README.md), find large files and identical copies, compare presets and save a job for next time. Track progress in a compact window and check the result against the estimate. Compare two archive listings and review the destination before restoring.
 
-[QuarkFold 0.13.0](docs/desktop/README.md#choose-a-compression-level) lets you select files and folders together and adjust compression levels for nine formats. It carries Windows download marks to extracted files and can skip links with a report. Read the [limits on links, permissions and backup metadata](GUIDE.md#links-and-permissions) before archiving a project. Use trusted inputs.
+QuarkFold carries Windows download marks to extracted files and can skip links with a report. Check the [limits on links, permissions and backup metadata](GUIDE.md#links-and-permissions) before archiving a project.
 
 ## Archive benchmarks
 
-**QFold Balanced extracted a 915-file backup 12× as fast as 7-Zip Normal.** Its archive was 6.58% larger, 599.71 MB versus 562.67 MB. This was a [separate single-CPU restore comparison](benchmarks/presets/restore-1.csv) on RAM storage. Both archives restored byte for byte.
+**QFold Balanced created a 934-file backup 14.4× as fast as 7-Zip Normal and extracted it 7.0× as fast.** The tradeoff was a **3.15% larger archive**. These are eight-thread medians on one PC using RAM storage and 7-Zip type sorting.
 
-[![Fast, Balanced and Small on a 915-file backup. Checks show each preset’s best size, speed, savings rate and restore memory.](benchmarks/presets/mix.svg)](benchmarks/presets/RESULTS.md)
+[![0.14.0 Balanced vs 7-Zip Normal on the mixed backup, with separate comparisons for one and eight threads.](benchmarks/presets/0140/mix.svg)](benchmarks/presets/0140/RESULTS.md)
 
-**Fast** beat 7-Zip Fast on both size and extraction in the preset sweep above. In a [newer Small comparison](benchmarks/presets/small/README.md), Small cut the backup from 604.85 to **565.80 MB**, below Balanced at 599.71 MB. Ultra still won on size and extraction on that backup. On Silesia, Small beat Ultra by 3.69% on size and took longer to extract.
+Compared with 0.13.0, the new Balanced preset saved **21.07 MB**, but eight-thread creation rose from **0.71 s to 4.58 s**. Existing archives restored in 0.43 s versus 0.45 s. [Restores immediately after creation were slower.](benchmarks/presets/0140/README.md#comparison-with-0130)
 
-These are development measurements under WSL 2. The chart compares each preset separately. Each setting had one creation and three timed full extractions after warmup. Timings vary, especially when other work is running. [See all times, memory and sizes](benchmarks/presets/RESULTS.md) · [Settings and limitations](benchmarks/presets/README.md) · [Other workloads](benchmarks/README.md) · [Historical format tables](benchmarks/hybrid/FORMATS.md)
+Across all four formats on that eight-thread test, **TAR + Zstd** created fastest and saved the most space per second, **QFold** extracted fastest and **7-Zip** made the smallest archive. **ZIP** used the least peak memory.
+
+On the public corpora, **QFold Small** made smaller archives than **7-Zip Ultra** on Silesia (4.46%) and Canterbury (13.64%). Ultra was faster to create and extract both. The [interactive chart](https://quarkfold.la2o.chatgpt.site/#benchmarks) includes Fast and Balanced.
+
+[Full results](benchmarks/presets/0140/RESULTS.md) · [Methods and limitations](benchmarks/presets/0140/README.md) · [Raw timings](benchmarks/presets/0140/runs.csv) · [Earlier benchmarks](benchmarks/README.md)
 
 ## Development
 

@@ -1,6 +1,12 @@
 # How much does each preset save?
 
-[All results](RESULTS.md) · [Raw runs](runs.csv) · [Interactive comparison](https://quarkfold.la2o.chatgpt.site/#benchmarks)
+[**0.14.0 results**](0140/RESULTS.md) · [Raw runs](0140/runs.csv) · [Reproduce the tests](0140/README.md) · [Interactive chart](https://quarkfold.la2o.chatgpt.site/#benchmarks)
+
+![QFold Balanced and 7-Zip Normal on a mixed backup](0140/mix.svg)
+
+## Historical sweep before 0.14.0
+
+[Original results](RESULTS.md) · [Raw runs](runs.csv) · [Interactive comparison](https://quarkfold.la2o.chatgpt.site/#benchmarks)
 
 **Balanced extracted fastest on the mixed backup and Silesia.** 7-Zip Normal made smaller archives on both. On the 915-file backup, QFold Fast also beat 7-Zip Fast on archive size, creation and extraction. On Silesia, QFold Small won on size, while 7-Zip Ultra extracted 3.75 times as fast.
 
@@ -10,7 +16,7 @@
 
 ### Balanced after 0.13.0
 
-[Balanced vs type-sorted 7-Zip](ordering/README.md) compares the latest development build with 7-Zip Normal using `-mqs=on`. Grouping related ZIPs saved 11.51 MB on a 934-file backup. QFold extracted faster. Type-sorted 7-Zip still made the smaller archive.
+[Balanced vs type-sorted 7-Zip](ordering/README.md) compares the earlier development build with 7-Zip Normal using `-mqs=on`. Grouping related ZIPs saved 11.51 MB on a 934-file backup. QFold extracted faster. Type-sorted 7-Zip still made the smaller archive.
 
 [The earlier Balanced comparison](reuse/README.md) checked a fresh backup against the previous development build. Eight-worker peak creation memory fell from 199.24 to 185.78 MiB and the archive shrank by 460,088 bytes. Creation took 5.3% longer in the six-pair run. 7-Zip Normal still won on size and QFold won on full extraction speed.
 

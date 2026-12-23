@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 VERSION = "0.14.0"
 SEVEN_VERSION = "26.06"
 MIB = 1 << 20
-LABELS = {"mix": "Mixed backup", "silesia": "Silesia corpus"}
+LABELS = {"mix": "Mixed backup", "silesia": "Silesia corpus", "canterbury": "Canterbury corpus"}
 FORMATS = ("qfold", "7z", "tar.zst", "zip")
 NAMES = {
     "balanced": ("QFold Balanced", "7-Zip Normal", "TAR + Zstd 3", "ZIP Balanced"),
@@ -56,7 +56,8 @@ def load(path):
         raise ValueError("No benchmark runs")
     for (key, threads, preset, fmt), runs in groups.items():
         packed = {int(r["archive_bytes"]) for r in runs.values()}
-        runs.pop(0, None)
+        if runs.pop(0, None) is None:
+            raise ValueError(f"Missing warmup for {key}, {threads}, {preset}, {fmt}")
         if not runs or sorted(runs) != list(range(1, len(runs) + 1)):
             raise ValueError(f"Missing measured round for {key}, {threads}, {preset}, {fmt}")
         if len(packed) != 1 or min(packed) <= 0:
@@ -79,6 +80,9 @@ def load(path):
         dataset["rows"].sort(key=lambda r: (
             r["threads"], tuple(NAMES).index(r["preset"]), FORMATS.index(r["format"])
         ))
+        for _, group in groupby(dataset["rows"], lambda r: (r["threads"], r["preset"])):
+            if len({row["rounds"] for row in group}) != 1:
+                raise ValueError("Methods in a comparison must have the same number of runs")
     return datasets
 
 
@@ -193,7 +197,7 @@ def result_line(rows, row):
 def markdown(datasets, link):
     lines = [
         f"# QuarkFold {VERSION} benchmark results", "",
-        f"[Raw runs]({link}) · QFold v6 · 7-Zip {SEVEN_VERSION} solid LZMA2 with type sorting on", "",
+        f"[Method and limitations](README.md) · [Raw runs]({link}) · QFold v6 · 7-Zip {SEVEN_VERSION} solid LZMA2 with type sorting on", "",
         "✅ marks the best measured value within one preset, dataset and thread count. "
         "Exact ties share a check. Small timing differences and single runs are inconclusive.", "",
         "Speeds use input bytes divided by elapsed time. Saved MiB/s measures space saved per "
