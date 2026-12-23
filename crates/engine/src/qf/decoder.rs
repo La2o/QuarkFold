@@ -64,6 +64,12 @@ impl Block {
         v6: bool,
         plan: Option<(&[Frame], usize)>,
     ) -> io::Result<()> {
+        // The same slot returns on every serial frame. A second full
+        // shuffle can use the same pair of buffers as a worker slot.
+        let serial_shuffle = self.kind == SHUFFLE
+            && self.len == LARGE
+            && !self.retain
+            && plan.is_some_and(|(_, stride)| stride == 1);
         let limit = if legacy { ZSTD } else { SHUFFLE };
         let (kind, limit) = if v6 {
             self.retain = kind & super::hybrid::RETAIN != 0;
@@ -150,14 +156,23 @@ impl Block {
         // For full-size shuffled records the two buffers
         // trade places on each decode. Reserve both on the reader thread
         // so workers need not replace the short payload with a fresh 4 MiB
-        // destination on every pass. Keep serial and retained slots lean.
+        // destination on every pass. Keep isolated serial frames lean,
+        // and release the spare after a run before reading short payloads.
         if kind == SHUFFLE
             && self.len == LARGE
             && !self.retain
             && self.payload.capacity() < LARGE
-            && plan.is_some_and(|(_, stride)| stride > 1)
+            && (serial_shuffle || plan.is_some_and(|(_, stride)| stride > 1))
         {
             self.payload = vec![0; LARGE];
+        } else if serial_shuffle
+            && kind != SHUFFLE
+            && kind != RAW
+            && self.payload.capacity() >= LARGE
+            && self.bytes.capacity() >= LARGE
+            && packed <= LARGE / 2
+        {
+            self.payload = Vec::new();
         }
         // A slightly larger payload must not double every recycled allocation.
         if self.payload.capacity() < packed {
@@ -1233,6 +1248,42 @@ fn parallel_shuffle_alternates_existing_buffers() -> io::Result<()> {
     assert_eq!(slot.bytes.as_ptr(), first);
     assert_eq!(slot.payload.as_ptr(), second);
     assert!(slot.bytes == raw);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn serial_shuffle_reuses_two_buffers_only_after_the_first_frame() -> io::Result<()> {
+    let raw = [1u8, 2, 3, 4, 5, 6].repeat(LARGE / 6 + 1);
+    let raw = &raw[..LARGE];
+    let lanes = shuffle::forward(raw, 6);
+    let plan = Some((&[][..], 1));
+    let mut slot = Block::new()?;
+    let mut storage = None;
+    for (i, kind) in [SHUFFLE, SHUFFLE, SHUFFLE, ZSTD].into_iter().enumerate() {
+        let mut data = if kind == SHUFFLE { vec![6] } else { Vec::new() };
+        let source = if kind == SHUFFLE {
+            lanes.as_slice()
+        } else {
+            raw
+        };
+        data.extend(zstd::bulk::compress(source, 1)?);
+        let mut wire = Vec::new();
+        for n in [LARGE as u32, data.len() as u32, crc32fast::hash(raw)] {
+            wire.extend(n.to_le_bytes());
+        }
+        wire.extend(data);
+        slot.load_for_slot(&mut wire.as_slice(), kind, false, true, plan)?;
+        assert_eq!(slot.payload.capacity() >= LARGE, matches!(i, 1 | 2));
+        slot = slot.decode()?;
+        assert!(slot.bytes == raw);
+        if i == 1 {
+            storage = Some((slot.payload.as_ptr(), slot.bytes.as_ptr()));
+        }
+        if i == 2 {
+            assert_eq!(storage, Some((slot.bytes.as_ptr(), slot.payload.as_ptr())));
+        }
+    }
     Ok(())
 }
 

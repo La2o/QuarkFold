@@ -851,6 +851,29 @@ fn long_decimals(raw: &[u8]) -> bool {
         })
 }
 
+// Prose and marked-up text repeat whole words and longer phrases. Skip
+// short matches there, and spend the saved work looking further ahead.
+// Require consistent samples to avoid switching mixed or binary frames.
+fn word_text(raw: &[u8]) -> bool {
+    raw.len() >= 2 << 20
+        && [1, 3, 5, 7].iter().all(|i| {
+            let pos = (raw.len() - 1024) * i / 8;
+            let mut letters = 0;
+            let mut delimiters = 0;
+            let mut syntax = 0;
+            for &byte in &raw[pos..pos + 1024] {
+                match byte {
+                    b'a'..=b'z' | b'A'..=b'Z' => letters += 1,
+                    b'<' | b'>' | b'(' | b')' => delimiters += 1,
+                    b'{' | b'}' | b'_' | b';' => syntax += 1,
+                    _ if byte.is_ascii_graphic() || byte.is_ascii_whitespace() => {}
+                    _ => return false,
+                }
+            }
+            syntax < 48 && (letters * 3 >= 2048 || (letters >= 192 && delimiters >= 96))
+        })
+}
+
 pub(super) fn deep_candidate(n: usize, best: usize) -> bool {
     n >= 256 << 10 && best * 100 > n && best * 2 <= n
 }
@@ -874,12 +897,7 @@ pub(super) fn binary_trial(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<()> {
     ] {
         coder.set_parameter(p)?;
     }
-    let mut candidate = Vec::with_capacity(best - best.div_ceil(100));
-    if coder.compress_to_buffer(raw, &mut candidate).is_ok() {
-        // Keep full-sized slots reusable for the next frame.
-        packed.clear();
-        packed.extend_from_slice(&candidate);
-    }
+    bounded_trial(coder, raw, packed, best - best.div_ceil(100));
     Ok(())
 }
 
@@ -893,40 +911,54 @@ pub(super) fn refine(raw: &[u8], current: &mut Vec<u8>) -> io::Result<bool> {
         return Ok(false);
     }
     let decimal = long_decimals(raw);
+    let (search, min_match, target) = if decimal {
+        (6, 5, 64)
+    } else if word_text(raw) {
+        (5, 6, 96)
+    } else {
+        (4, 5, 48)
+    };
     let mut deep = Compressor::new(9)?;
     for parameter in [
         ContentSizeFlag(false),
         WindowLog(22),
         ChainLog(if decimal { 15 } else { 20 }),
         HashLog(if decimal { 12 } else { 19 }),
-        SearchLog(if decimal { 6 } else { 4 }),
-        MinMatch(5),
-        TargetLength(if decimal { 64 } else { 48 }),
+        SearchLog(search),
+        MinMatch(min_match),
+        TargetLength(target),
         Strategy(Mode::ZSTD_btopt),
     ] {
         deep.set_parameter(parameter)?;
     }
-    // The search cost is already paid for these frames. A 1/30 saving
-    // also keeps moderate improvements on structured data. Never expand
-    // a frame or extend the search to near-raw data for a marginal gain.
-    let cap = best - best.div_ceil(30);
+    // We have already paid for the deep search. Keep improvements of at
+    // least one percent on compressible frames, with no extra trial.
+    Ok(bounded_trial(deep, raw, current, best - best.div_ceil(100)))
+}
+
+// A short tail can fit beside the incumbent in a recycled full-size slot.
+// Otherwise move a successful trial into the slot without copying the
+// payload back. Keep the same output limit, including on failed trials.
+fn bounded_trial(mut coder: Compressor<'_>, raw: &[u8], current: &mut Vec<u8>, cap: usize) -> bool {
+    let best = current.len();
     if best + cap <= current.capacity() {
         current.resize(best + cap, 0);
-        let result = deep.compress_to_buffer(raw, &mut current[best..]);
+        let result = coder.compress_to_buffer(raw, &mut current[best..]);
+        drop(coder);
         if let Ok(n) = result {
             current.copy_within(best..best + n, 0);
             current.truncate(n);
-            return Ok(true);
+            return true;
         }
         current.truncate(best);
     } else {
         let mut scratch = Vec::with_capacity(cap);
-        if deep.compress_to_buffer(raw, &mut scratch).is_ok() {
+        if coder.compress_to_buffer(raw, &mut scratch).is_ok() {
             *current = scratch;
-            return Ok(true);
+            return true;
         }
     }
-    Ok(false)
+    false
 }
 
 /// Compare a wider text search with the complete ordinary Zstd winner.
@@ -1194,6 +1226,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn word_search_requires_large_consistent_text() {
+        let mut data = b"some ordinary words ".repeat(1 << 17);
+        assert!(word_text(&data));
+        assert!(!word_text(&data[..1 << 20]));
+        let n = data.len();
+        data[n / 4..n / 2].fill(0);
+        assert!(!word_text(&data));
+        assert!(word_text(&b"<li>text</li>".repeat(1 << 18)));
+        assert!(!word_text(&b"let id = f(a, b); ".repeat(1 << 17)));
+        assert!(!word_text(&b"0.1234567890123456,".repeat(1 << 17)));
+    }
+
+    #[test]
     fn decimal_probe_requires_digits_and_separators_across_the_whole_frame() {
         let mut data = b"0.1234567890123456,".repeat(65536);
         assert!(long_decimals(&data));
@@ -1204,6 +1249,29 @@ mod tests {
         data.fill(b'.');
         assert!(!long_decimals(&data));
     }
+    #[test]
+    fn binary_trial_uses_tail_room_or_moves_identical_winner() -> io::Result<()> {
+        let raw = b"aaBBccDD".repeat(1 << 18);
+        let best = raw.len() * 3 / 4;
+        let mut tight = vec![42; best];
+        let mut recycled = Vec::with_capacity(raw.len() * 2);
+        recycled.extend_from_slice(&tight);
+        let old_tight = tight.as_ptr();
+        let old_recycled = recycled.as_ptr();
+        binary_trial(&raw, &mut tight)?;
+        binary_trial(&raw, &mut recycled)?;
+        assert_ne!(old_tight, tight.as_ptr());
+        assert_eq!(old_recycled, recycled.as_ptr());
+        assert_eq!(tight, recycled);
+        assert_eq!(zstd::bulk::decompress(&tight, raw.len())?, raw);
+        // Even an unsuccessful attempt in a spare tail must restore length.
+        recycled.clear();
+        recycled.extend_from_slice(&[1, 2, 3]);
+        binary_trial(&raw, &mut recycled)?;
+        assert_eq!(recycled, [1, 2, 3]);
+        Ok(())
+    }
+
     #[test]
     fn binary_trial_preserves_shorter_input_and_can_roundtrip() -> io::Result<()> {
         let data = b"a123bcde".repeat(1 << 17);

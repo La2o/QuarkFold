@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "v6-real"))
 from run import timed, tree, verify
 from archive_trials import identity
 
-PINNED = "03f99726b6b712634d3e8a5a44937ea14bae87e6"
+PINNED = "f19dd20f9e347895f4c214f94da446da3faafa7b"
 PACKAGES = {
     "QuarkFold-Linux-x64.tar.gz": "e68826e7d5170e2f770f48331e0c9dd53770a734f6a26afbb3e40f9f9b8e1549",
     "QuarkFold-Windows-x64.zip": "e0fb9de6f813ca8cffeb457ce8a92ed62b5cdd64adcdc2c9dcc131cb71d161a2",

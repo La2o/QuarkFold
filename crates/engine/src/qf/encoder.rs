@@ -241,8 +241,13 @@ impl Slot {
     fn standard_inner(mut self) -> io::Result<Self> {
         let raw = self.raw.as_slice();
         self.packed.clear();
-        self.packed
-            .reserve_exact(zstd::zstd_safe::compress_bound(raw.len()));
+        let bound = zstd::zstd_safe::compress_bound(raw.len());
+        if self.packed.capacity() < bound {
+            // A bounded trial can return a smaller allocation. Release it
+            // before reserving instead of reallocating stale frame bytes.
+            self.packed = Vec::new();
+            self.packed.reserve_exact(bound);
+        }
         let encoder = match &mut self.encoder {
             Some(encoder) => encoder,
             None => self.encoder.insert(compressor(self.level, false)?),

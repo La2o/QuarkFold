@@ -97,24 +97,13 @@ pub(super) fn transform(bytes: &mut [u8], inverse: bool) {
     }
 }
 
-// Look ahead on normalized addresses while the base stream stays intact.
-// The second candidate must fit in the existing buffer and save at least 1/30.
-fn refine_normalized(
-    raw: &[u8],
-    out: &mut Vec<u8>,
-    encoder: &mut zstd::bulk::Compressor<'_>,
-) -> io::Result<()> {
+// Try address-aware lookahead first. The former second pass needed to
+// beat a half-size frame by 1/30, so larger streams always use the base
+// encoder. Keep both candidates for unusually compressible data.
+fn normalized(raw: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
     use CParameter::*;
-    let best = out.len();
-    if raw.len() < 256 << 10 || best * 100 <= raw.len() || best * 2 > raw.len() {
-        return Ok(());
-    }
-    let cap = best - best.div_ceil(30);
-    if cap > out.capacity() - best {
-        return Ok(());
-    }
+    let mut encoder = zstd::bulk::Compressor::new(9)?;
     for parameter in [
-        CompressionLevel(9),
         ContentSizeFlag(false),
         WindowLog(22),
         ChainLog(17),
@@ -126,18 +115,23 @@ fn refine_normalized(
     ] {
         encoder.set_parameter(parameter)?;
     }
-    out.resize(best + cap, 0);
-    if let Ok(n) = encoder.compress_to_buffer(raw, &mut out[best..]) {
-        out.copy_within(best..best + n, 0);
-        out.truncate(n);
-    } else {
-        out.truncate(best);
-    }
+    encoder.compress_to_buffer(raw, out)?;
     Ok(())
 }
 
 pub(super) fn encode(raw: &mut [u8], out: &mut Vec<u8>) -> io::Result<bool> {
     use zstd::zstd_safe::CParameter::{ContentSizeFlag, HashLog, MinMatch};
+    transform(raw, false);
+    let mut candidate = 0;
+    if raw.len() >= 256 << 10 {
+        normalized(raw, out)?;
+        if out.len() * 60 <= raw.len() * 29 {
+            if out.len() * 4 >= raw.len() {
+                return Ok(true);
+            }
+            candidate = out.len();
+        }
+    }
     let mut encoder = zstd::bulk::Compressor::new(2)?;
     encoder.set_parameter(ContentSizeFlag(false))?;
     // Split the same 64K entries between short and long matches. Address
@@ -146,10 +140,19 @@ pub(super) fn encode(raw: &mut [u8], out: &mut Vec<u8>) -> io::Result<bool> {
     encoder.set_parameter(MinMatch(4))?;
     encoder.set_parameter(HashLog(15))?;
     encoder.set_parameter(CParameter::ChainLog(15))?;
-    transform(raw, false);
+    if candidate > 0 {
+        // A bounded miss leaves the lookahead winner untouched.
+        out.resize(candidate * 2, 0);
+        if let Ok(n) = encoder.compress_to_buffer(raw, &mut out[candidate..]) {
+            out.copy_within(candidate..candidate + n, 0);
+            out.truncate(n);
+        } else {
+            out.truncate(candidate);
+        }
+        return Ok(true);
+    }
     encoder.compress_to_buffer(raw, out)?;
     if out.len() < raw.len() {
-        refine_normalized(raw, out, &mut encoder)?;
         return Ok(true);
     }
     transform(raw, true);
@@ -162,9 +165,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalized_search_preserves_the_base_until_a_smaller_frame_fits() -> io::Result<()> {
+    fn normalized_search_restores_the_input_on_a_miss() -> io::Result<()> {
         let mut state = 42u32;
-        let noise: Vec<_> = (0..256 << 10)
+        let mut raw: Vec<_> = (0..256 << 10)
             .map(|_| {
                 state ^= state << 13;
                 state ^= state >> 17;
@@ -172,19 +175,16 @@ mod tests {
                 state as u8
             })
             .collect();
-        let mut encoder = zstd::bulk::Compressor::new(2)?;
-        let mut out = Vec::with_capacity(noise.len());
-        out.resize(noise.len() / 3, 17);
-        let base = out.clone();
-        refine_normalized(&noise, &mut out, &mut encoder)?;
-        assert_eq!(out, base);
-        let repeated = vec![0xe8; noise.len()];
-        let mut full = base.clone();
-        refine_normalized(&repeated, &mut full, &mut encoder)?;
-        assert_eq!(full, base);
-        refine_normalized(&repeated, &mut out, &mut encoder)?;
-        assert!(out.len() <= base.len() - base.len().div_ceil(30));
-        assert_eq!(zstd::bulk::decompress(&out, repeated.len())?, repeated);
+        let original = raw.clone();
+        let mut out = Vec::with_capacity(zstd::zstd_safe::compress_bound(raw.len()));
+        assert!(!encode(&mut raw, &mut out)?);
+        assert!(out.is_empty());
+        assert_eq!(raw, original);
+        raw.fill(0xe8);
+        assert!(encode(&mut raw, &mut out)?);
+        let mut restored = zstd::bulk::decompress(&out, raw.len())?;
+        transform(&mut restored, true);
+        assert!(restored.iter().all(|&v| v == 0xe8));
         Ok(())
     }
 

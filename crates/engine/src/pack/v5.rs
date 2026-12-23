@@ -13,6 +13,49 @@ const INLINE: u64 = 64 << 10;
 const BATCH: usize = 64;
 const READ_AHEAD: u64 = 1 << 20;
 
+fn is_inline(s: &Source) -> bool {
+    !s.entry.dir && s.entry.size < INLINE
+}
+
+// The inline deduplication key always includes length. Only repeated,
+// nonempty lengths can ever need a digest or an entry in the copy map.
+// Count across the whole job, including files beyond a read-ahead cut.
+fn inline_lengths(sources: &[Source]) -> (usize, Vec<u64>) {
+    let mut count = 0;
+    let mut seen = [0u64; INLINE as usize / 64];
+    let mut repeated = Vec::new();
+    for source in sources.iter().filter(|s| is_inline(s)) {
+        count += 1;
+        let size = source.entry.size as usize;
+        if size == 0 {
+            continue;
+        }
+        let (word, bit) = (size / 64, 1u64 << (size % 64));
+        if seen[word] & bit != 0 {
+            if repeated.is_empty() {
+                repeated.resize(seen.len(), 0);
+            }
+            repeated[word] |= bit;
+        }
+        seen[word] |= bit;
+    }
+    (count, repeated)
+}
+
+// Even a zero-length file must be opened and checked for growth.
+fn read_inline(s: &Source, repeated: &[u64]) -> Result<(Option<[u8; 32]>, Vec<u8>)> {
+    let size = s.entry.size as usize;
+    let mut bytes = vec![0; size];
+    let mut f = File::open(&s.path)?;
+    f.read_exact(&mut bytes)?;
+    ensure!(f.read(&mut [0])? == 0, "Source length changed");
+    let hash = repeated
+        .get(size / 64)
+        .is_some_and(|word| word & (1u64 << (size % 64)) != 0)
+        .then(|| Sha256::digest(&bytes).into());
+    Ok((hash, bytes))
+}
+
 // Never stage files beyond a direct-read stream. Even a few small files
 // would otherwise stay live while an entire large file is compressed.
 // Count empty files as reads: opening them still detects source changes.
@@ -114,10 +157,8 @@ pub(super) fn write(
     } else {
         threads
     };
-    // Avoid a second, idle worker pool for archives of large files.
-    let pool = sources
-        .iter()
-        .any(|s| !s.entry.dir && s.entry.size < INLINE)
+    let (inline_count, repeated) = inline_lengths(sources);
+    let pool = (threads > 1 && inline_count > 1)
         .then(|| {
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads.min(4))
@@ -152,24 +193,24 @@ pub(super) fn write(
             let batch = &batch[..len];
             // Only the read barrier moves. The source indices, deduplication map,
             // frame boundaries, and order of writes are unchanged.
-            let small = if let Some(pool) = pool.as_ref().filter(|_| read) {
+            // Do not dispatch directory-only or single-reader batches.
+            let parallel = pool
+                .as_ref()
+                .filter(|_| read && batch.iter().filter(|s| is_inline(s)).nth(1).is_some());
+            let small = if let Some(pool) = parallel {
                 pool.install(|| {
                     batch
                         .par_iter()
                         .enumerate()
                         .map(|(j, s)| -> Result<_> {
-                            if s.entry.dir || s.entry.size >= INLINE {
+                            if !is_inline(s) {
                                 return Ok(None);
                             }
                             job.check()?;
                             job.parallel_item(start + j, &s.entry.name);
-                            let mut bytes = vec![0; s.entry.size as usize];
-                            let mut f = File::open(&s.path)?;
-                            f.read_exact(&mut bytes)?;
-                            ensure!(f.read(&mut [0])? == 0, "Source length changed");
-                            let hash: [u8; 32] = Sha256::digest(&bytes).into();
+                            let data = read_inline(s, &repeated)?;
                             job.finished_item(start + j);
-                            Ok(Some((hash, bytes)))
+                            Ok(Some(data))
                         })
                         .collect::<Result<Vec<_>>>()
                 })?
@@ -178,10 +219,14 @@ pub(super) fn write(
             };
             let mut small = small.into_iter();
             for (j, s) in batch.iter().enumerate() {
-                let data = small.next().flatten();
                 let i = start + j;
                 job.check()?;
                 job.file_item(i, &s.entry.name, s.entry.size);
+                let data = if parallel.is_none() && is_inline(s) {
+                    Some(read_inline(s, &repeated)?)
+                } else {
+                    small.next().flatten()
+                };
                 let size = s.entry.size;
                 if align && size >= INLINE {
                     buf.get_mut().submit()?;
@@ -189,7 +234,7 @@ pub(super) fn write(
                 let kind = if s.entry.dir {
                     Kind::Directory
                 } else if let Some((hash, bytes)) = data {
-                    let source = if size > 0 {
+                    let source = if let Some(hash) = hash {
                         *seen.entry((size, hash)).or_insert(i)
                     } else {
                         i
@@ -279,6 +324,58 @@ pub(super) fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_digests_only_for_repeated_positive_lengths() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut inputs = Vec::new();
+        for i in 0..BATCH {
+            let path = tmp.path().join(format!("folder-{i}"));
+            fs::create_dir(&path)?;
+            inputs.push(path);
+        }
+        for (name, size, byte) in [
+            ("empty", 0, 0u8),
+            ("unique", 63, 1),
+            ("first", 64, 2),
+            ("different", 64, 3),
+            ("copy", 64, 2),
+            ("last", 65_535, 4),
+        ] {
+            let path = tmp.path().join(name);
+            fs::write(&path, vec![byte; size])?;
+            inputs.push(path);
+        }
+        let mut job = Job::default();
+        job.options.preset = Preset::Balanced;
+        let (sources, _) = collect(&inputs, None, &job)?;
+        let files = &sources[BATCH..];
+        assert_eq!(inline_lengths(&sources[..BATCH]), (0, Vec::new()));
+        assert_eq!(inline_lengths(&files[..2]), (2, Vec::new()));
+        let (count, repeated) = inline_lengths(&sources);
+        assert_eq!(count, 6);
+        for (i, source) in files.iter().enumerate() {
+            let (hash, _) = read_inline(source, &repeated)?;
+            assert_eq!(hash.is_some(), (2..=4).contains(&i));
+        }
+        for threads in [1, 8] {
+            job.options.threads = threads;
+            let total = 63 + 64 * 3 + 65_535;
+            job.total.store(total, Relaxed);
+            let mut out = Vec::new();
+            write(&mut out, &sources, &job, true, None)?;
+            assert_eq!(job.done.load(Relaxed), total);
+            let directory = crate::indexed::Directory::load(&mut Cursor::new(out), &job)?;
+            let entries = &directory.records[BATCH..];
+            assert!(matches!(entries[3].kind, Kind::File));
+            assert!(matches!(entries[4].kind, Kind::Copy(id) if id == BATCH + 2));
+        }
+        fs::write(&files[0].path, [1u8])?;
+        assert!(read_inline(&files[0], &repeated).is_err());
+        fs::write(&files[1].path, [2u8; 62])?;
+        assert!(read_inline(&files[1], &repeated).is_err());
+        Ok(())
+    }
 
     #[test]
     fn balanced_inline_staging_is_bounded_and_preserves_cross_batch_copies() -> Result<()> {

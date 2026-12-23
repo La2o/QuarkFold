@@ -90,7 +90,7 @@ class PairedChecks(unittest.TestCase):
         clean = [paired.PINNED + "\n", b""]
         with patch("subprocess.check_output", side_effect=clean):
             programs = paired.programs_for(args, self.root)
-        self.assertEqual(programs, {"03f9972": cli.resolve(), "candidate": candidate.resolve()})
+        self.assertEqual(programs, {"f19dd20": cli.resolve(), "candidate": candidate.resolve()})
         for responses, msg in [(["0" * 40], "commit"), ([paired.PINNED, b" M Cargo.toml"], "changes")]:
             with patch("subprocess.check_output", side_effect=responses), self.assertRaisesRegex(ValueError, msg):
                 paired.programs_for(args, self.root)
