@@ -10,6 +10,8 @@
 
 ### Balanced after 0.13.0
 
+[The latest Balanced comparison](reuse/README.md) checked a fresh backup against the previous development build. Eight-worker peak creation memory fell from 199.24 to 185.78 MiB and the archive shrank by 460,088 bytes. Creation took 5.3% longer in the six-pair run. 7-Zip Normal still won on size and QFold won on full extraction speed.
+
 [The decimal-data comparison](decimal/README.md) uses a fresh 934-file snapshot. The candidate saved another 3.16 MB on the backup at both worker limits. Normal still made smaller backups. The Notes subset shrank by up to 48.8% at a cost in creation time and memory.
 
 ### Small after the preset sweep
