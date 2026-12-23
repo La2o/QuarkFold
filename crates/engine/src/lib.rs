@@ -34,7 +34,7 @@ pub use read::{extract_selected, extract_v6_file_to};
 mod read;
 pub mod recovery;
 pub mod volumes;
-pub use pack::{Edits, Preview, Recommendation, create, edit, preview, recommend};
+pub use pack::{Edits, Preview, Recommendation, create, edit, preview, preview_presets, recommend};
 pub use read::{extract, list, list_with_index, test};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,7 +346,7 @@ impl Options {
         } else {
             match self.preset {
                 Preset::Fast => 12,
-                Preset::Balanced => 16,
+                Preset::Balanced => 24,
                 Preset::Small => 56,
             }
         };
@@ -362,7 +362,7 @@ fn qfold_budget_only_reduces_workers() {
         memory_mib: 64,
         ..Options::default()
     };
-    assert_eq!(o.qfold_workers(false), 3);
+    assert_eq!(o.qfold_workers(false), 2);
     assert_eq!(o.qfold_workers(true), 6);
     o.preset = Preset::Small;
     assert_eq!(o.qfold_workers(false), 1);

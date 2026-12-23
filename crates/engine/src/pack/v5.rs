@@ -81,7 +81,7 @@ pub(super) fn write(
         && job.options.preset == Preset::Balanced
     {
         // Reserve room for the rolling history and two waves of larger frames.
-        threads.min((job.options.memory_mib.saturating_sub(32) / 24).max(1))
+        threads.min((job.options.memory_mib.saturating_sub(32) / 32).max(1))
     } else {
         threads
     };
