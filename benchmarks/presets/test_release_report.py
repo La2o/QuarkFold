@@ -52,6 +52,17 @@ class ReleaseReport(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.load(self.csv)
 
+    def test_readme_speed_claim_matches_every_balanced_pair(self):
+        datasets = report.load(report.HERE / "0140/runs.csv")
+        pairs = [(key, threads, pair) for key, data in datasets.items()
+                 for threads, pair in report.paired(data)]
+        self.assertEqual({(key, threads) for key, threads, _ in pairs},
+                         {("mix", 1), ("mix", 8), ("canterbury", 1), ("silesia", 1)})
+        for _, _, (qfold, seven) in pairs:
+            self.assertLess(qfold["create_ms"], seven["create_ms"])
+            self.assertLess(qfold["extract_ms"], seven["extract_ms"])
+            self.assertGreater(qfold["archive_bytes"], seven["archive_bytes"])
+
     def test_published_tables_are_reproducible(self):
         source = report.HERE / "0140"
         target = self.root / "0140"
@@ -62,7 +73,8 @@ class ReleaseReport(unittest.TestCase):
             data = list(csv.DictReader(f))
         self.assertEqual({row["dataset"] for row in data}, {"mix", "canterbury", "silesia"})
         report.render(path, target)
-        for filename in ("mix.svg", "silesia.svg", "canterbury.svg", "RESULTS.md"):
+        ElementTree.parse(target / "highlight.svg")
+        for filename in ("highlight.svg", "mix.svg", "silesia.svg", "canterbury.svg", "RESULTS.md"):
             self.assertEqual((source / filename).read_text(encoding="utf8"),
                              (target / filename).read_text(encoding="utf8"))
 

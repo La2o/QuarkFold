@@ -225,12 +225,68 @@ def markdown(datasets, link):
     return "\n".join(lines)
 
 
+def highlight(data, pair):
+    """Render the README's eight-thread mixed-backup comparison from the same medians."""
+    q, seven = pair
+    create = seven["create_ms"] / q["create_ms"]
+    extract = seven["extract_ms"] / q["extract_ms"]
+    memory = q["create_peak_mib"] / seven["create_peak_mib"] - 1
+    size = q["archive_bytes"] / seven["archive_bytes"] - 1
+    title = f'{q["name"]} vs {seven["name"]}'
+    n = q["rounds"]
+    sample = "1 timed run" if n == 1 else f"Median of {n} runs"
+    subtitle = (f'{data["files"]:,} files   ·   {data["input_bytes"] / MIB:,.1f} MiB   ·   '
+                f'{thread_label(q["threads"])}   ·   RAM storage   ·   {sample}')
+    width = 1068
+    svg = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} 332" '
+        f'width="{width}" height="332" role="img" aria-labelledby="title desc">',
+        f'<title id="title">{escape(title)}</title><desc id="desc">{escape(subtitle)}. '
+        'QFold appears first in every comparison.</desc>',
+        '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
+        '<stop stop-color="#102741"/><stop offset="1" stop-color="#091326"/></linearGradient></defs>',
+        '<rect width="1068" height="332" rx="22" fill="url(#bg)"/>',
+        '<g font-family="Segoe UI,DejaVu Sans,Arial,sans-serif" style="font-variant-numeric:tabular-nums">',
+    ]
+
+    def label(x, y, value, size, color="#eaf2ff", weight=400, anchor="middle"):
+        svg.append(f'<text x="{x}" y="{y}" text-anchor="{anchor}" font-size="{size}" '
+                   f'font-weight="{weight}" fill="{color}">{escape(value)}</text>')
+
+    label(32, 44, title, 28, weight=700, anchor="start")
+    label(1036, 43, f"QuarkFold {VERSION}   /   7-Zip {SEVEN_VERSION}", 18, "#97caff", 600, "end")
+    label(32, 77, subtitle, 19, "#c2d5ee", anchor="start")
+    svg.append('<path d="M32 100H1036 M356 124V239 M712 124V239 M32 264H1036" stroke="#37516f"/>')
+    metrics = [
+        ("Creation speed", f"{create:.1f}×", "create_ms", create > 1),
+        ("Extraction speed", f"{extract:.1f}×", "extract_ms", extract > 1),
+        ("Peak creation memory", f"{memory:+.1%}".replace("-", "−"), "create_peak_mib", memory < 0),
+    ]
+    for x, (name, value, field, wins) in zip((178, 534, 890), metrics):
+        label(x, 143, name, 22, weight=600)
+        label(x, 205, value, 56, "#63f2bd" if wins else "#eaf2ff", 700)
+        if field.endswith("_ms"):
+            values = [f"{row[field] / 1000:.2f} s" for row in pair]
+        else:
+            values = [f"{row[field]:,.1f} MiB" for row in pair]
+        label(x, 239, "  vs  ".join(values), 19, "#c2d5ee")
+    label(32, 305, "Archive size", 21, weight=700, anchor="start")
+    label(534, 305, f'QFold {q["archive_bytes"] / MIB:,.2f} MiB   ·   '
+                    f'7-Zip {seven["archive_bytes"] / MIB:,.2f} MiB', 20)
+    label(1036, 305, f"QFold {size:+.2%}", 21, "#ffce82" if size > 0 else "#63f2bd", 700, "end")
+    return "\n".join(svg + ["</g></svg>", ""])
+
+
 def render(csv_path, out, website=None):
     datasets = load(csv_path)
     out.mkdir(parents=True, exist_ok=True)
     for key, data in datasets.items():
         if list(paired(data)):
             (out / f"{key}.svg").write_text(chart(data), encoding="utf8", newline="\n")
+        if key == "mix":
+            for threads, pair in paired(data):
+                if threads == 8:
+                    (out / "highlight.svg").write_text(highlight(data, pair), encoding="utf8", newline="\n")
     link = quote(Path(os.path.relpath(csv_path, out)).as_posix())
     (out / "RESULTS.md").write_text(markdown(datasets, link), encoding="utf8", newline="\n")
     if website:
