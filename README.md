@@ -129,9 +129,11 @@ Across all four formats on that eight-thread test, **TAR + Zstd** created fastes
 
 ## Development
 
-[Unreleased Balanced benchmarks](benchmarks/balanced-16/README.md) · [Arabic desktop preview](docs/desktop/rtl-dark.png)
+[Balanced on 751 distinct files](benchmarks/unique-v6/README.md) · [All timings and memory results](benchmarks/unique-v6/RESULTS.md) · [Arabic desktop preview](docs/desktop/rtl-dark.png)
 
-**On a 934-file backup, QFold Balanced extracted 7.7× as fast as type-sorted 7-Zip Normal with eight workers.** Its archive was 0.11% smaller. The backup included files that also appeared inside ZIPs, which helped QFold. These are Linux RAM filesystem measurements of the development build. [See both worker counts, memory costs and public corpus results](benchmarks/balanced-16/README.md).
+**The development build of QFold Balanced created and extracted archives faster than type-sorted 7-Zip Normal in all 11 comparisons.** On the 350-file backup with eight CPUs, it created the archive at **131 MiB/s** and extracted at **1,875 MiB/s**. That was 8.7× and 12.0× the speed of 7-Zip respectively. The QFold archive was 9.5% larger.
+
+These Linux RAM tests covered ten datasets without duplicate files. Only the CSV set came out smaller than type-sorted 7-Zip. The [earlier 934-file test](benchmarks/balanced-16/README.md) included ZIPs and overlapping files, which helped QFold win on size there.
 
 [Engine coverage](https://app.codecov.io/gh/La2o/QuarkFold) is informational. [CodeQL scans](https://github.com/La2o/QuarkFold/actions/workflows/codeql.yml) and [fuzz tests](fuzz/README.md) check for defects. Maintainers can [rehearse desktop packaging](packaging/README.md) before a release.
 

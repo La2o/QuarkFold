@@ -13,7 +13,8 @@
 
 ## Next measurements
 
-- [ ] Repeat the [mixed-backup size comparison](benchmarks/balanced-16/README.md) with an independent backup that has fewer repeated ZIP members. The margin over type-sorted 7-Zip Normal was only 0.11% on this tree. Keep all settings and worker limits matched.
+- [ ] Investigate the 13,080,968-byte gap on the duplicate-free 350-file backup. Separate loss from file ordering, frame boundaries and compression within a single file. Start with binaries and source under the same CPU limits. Confirm any improvement on a collection from a different source.
+- [ ] Investigate the 1.1% to 4.3% drop in eight-CPU creation throughput on the 127-file mix and the 6.0% rise in creation memory on the backup repeat. Compare fixed-input creation and restore times and the cost of deeper search. Keep the 6,504-byte saving and check CPU and memory limits.
 - [ ] Reduce the extra memory used during creation and single-worker restore. Measure the lazy binary search separately from reordered ZIPs. Keep the size gains on Silesia and the backup, and keep Canterbury from growing.
 - [ ] Reduce Small extraction time without trading size. PPMd accounted for about 91% of combined isolated verification CPU time on two public corpora. Test improvements inside the decoder on fixed streams. Keep the exact end-of-stream checks and the memory measurements.
 - [ ] Confirm memory and throughput on a quiet eight-core host. Existing-archive and immediately-after-creation results differ. Track one-worker and eight-worker cases separately. Continue to keep v7 in the lab.
@@ -21,6 +22,8 @@
 
 ## Development after 0.14.0
 
+- [x] [Rerun Balanced without exact duplicate files](benchmarks/unique-v6/README.md). Hash all 751 files across ten datasets. Include creation, full extraction, archive bytes, space saved per second and peak memory. Compare against 15 other settings on nine cases and a smaller set on the two largest inputs. Repeat the close single-CPU races in isolation. Only CSV beat type-sorted 7-Zip Normal on size. All 738 local restores passed, and independent Windows and Ubuntu tests confirmed the Silesia size saving.
+- [x] Refine text and executable searches, reuse buffers, skip redundant work for unique small file lengths and streamline fixed-width transforms. Keep stable v6. The mixed sample and Silesia shrank and the other eight datasets stayed the same size. Check both reader generations with full and selected restores and truncated input.
 - [x] [Close the measured size gap on the 934-file backup](benchmarks/balanced-16/README.md) at one and eight workers. Reuse ZIP overlap in the v6 window, compare a second short-match search and narrow the decimal search. Save 15.53–15.59 MB against the preceding development writer. Silesia shrank by 176,316 bytes and Canterbury stayed the same size at both worker limits.
 - [x] Recheck creation, immediate extraction and fixed-archive restores separately. On identical archive bytes, the eight-worker reader used less memory and took about 3–4% less time on this machine. Keep the one-worker tradeoffs visible. Run Windows and Linux engine tests, both reader generations, fixtures, malformed-input checks and the v7 research tests.
 - [x] [Rerun Balanced at one and eight workers](benchmarks/paired-015/RESULTS.md) on a reconstructed 934-file backup in RAM. Save 2.56 MB at each worker limit using the existing v6 streams. Neither public corpus grew. Cross-restore both generations, including selective and checkpointed archives. Measure type-sorted 7-Zip 26.06 and [RAR 7.23](benchmarks/presets/rar/README.md) separately.
