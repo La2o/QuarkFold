@@ -68,7 +68,7 @@ pub(super) fn shortlist(
     pool: &rayon::ThreadPool,
     limit: usize,
     mut fine_bytes: u64,
-    pair: Option<[usize; 2]>,
+    pair: Option<zip_neighbors::Scans>,
 ) -> Result<HashSet<usize>> {
     let mut fine = HashSet::new();
     // Use the full scanner if the sketch table itself would be too large.
@@ -118,7 +118,7 @@ pub(super) fn shortlist(
         }
         // Shifted ZIP members can miss all three fixed sample positions.
         // Metadata only requests scanning. References still need SHA-256.
-        matched || pair.is_some_and(|ids| ids.contains(id))
+        matched || pair.as_ref().is_some_and(|ids| ids.contains(id))
     });
     if fine.len() < 2 {
         fine.clear();

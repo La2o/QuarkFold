@@ -22,7 +22,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - name: Build the engine tests
-        run: cargo test --locked -p quarkfold-engine --lib --no-run
+        run: cargo test --locked -p quarkfold-engine --lib --test reader_fuzz --no-run
       - name: Run bounded mutation campaigns
         env:
           QFOLD_FUZZ_SEED: ${{ inputs.seed || github.run_id }}
@@ -31,3 +31,11 @@ jobs:
           echo "First seed $QFOLD_FUZZ_SEED, $QFOLD_FUZZ_CASES cases per target"
           ulimit -v 2097152
           timeout --kill-after=15s 3m cargo test --offline --locked -p quarkfold-engine --lib parser_fuzz:: -- --nocapture --test-threads=1
+      - name: Check archive readers and failed extraction cleanup
+        env:
+          QFOLD_FUZZ_SEED: ${{ inputs.seed || github.run_id }}
+          QFOLD_READER_CASES: '128'
+        run: |
+          echo "First seed $QFOLD_FUZZ_SEED, $QFOLD_READER_CASES cases per reader"
+          ulimit -v 2097152
+          timeout --kill-after=15s 3m cargo test --offline --locked -p quarkfold-engine --test reader_fuzz -- --nocapture --test-threads=1

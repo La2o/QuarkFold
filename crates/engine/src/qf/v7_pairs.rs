@@ -13,6 +13,51 @@ fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
 
+fn index(a: u8, b: u8) -> usize {
+    usize::from(u16::from_le_bytes([a, b]))
+}
+
+fn histogram(tokens: &[u8]) -> Vec<u32> {
+    let mut counts = vec![0u32; 65536];
+    for w in tokens.windows(2) {
+        counts[index(w[0], w[1])] += 1;
+    }
+    counts
+}
+
+// Replace non-overlapping matches left to right, preserving the original
+// tie order. Only the matched pair and its two neighbors change counts.
+fn substitute(tokens: &mut Vec<u8>, counts: &mut [u32], pair: [u8; 2], code: u8) {
+    let [a, b] = pair;
+    let finder = memchr::memmem::Finder::new(&pair);
+    let (mut read, mut written) = (0, 0);
+    while let Some(gap) = finder.find(&tokens[read..]) {
+        let at = read + gap;
+        if gap != 0 && read != written {
+            tokens.copy_within(read..at, written);
+        }
+        written += gap;
+        counts[index(a, b)] -= 1;
+        // For adjacent matches the previous byte is already a new code.
+        if written > 0 {
+            let prev = tokens[written - 1];
+            counts[index(prev, a)] -= 1;
+            counts[index(prev, code)] += 1;
+        }
+        if let Some(&next) = tokens.get(at + 2) {
+            counts[index(b, next)] -= 1;
+            counts[index(code, next)] += 1;
+        }
+        tokens[written] = code;
+        written += 1;
+        read = at + 2;
+    }
+    if read < tokens.len() {
+        tokens.copy_within(read.., written);
+    }
+    tokens.truncate(written + tokens.len() - read);
+}
+
 pub(super) fn encode(raw: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
     if !(4096..=super::FRAME).contains(&raw.len()) || limit <= HEADER || limit > raw.len() {
         return Ok(None);
@@ -31,14 +76,10 @@ pub(super) fn encode(raw: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
             tokens.extend([ESC, b & 127, b >> 7]);
         }
     }
-    let mut counts = vec![0u32; 65536];
+    let mut counts = histogram(&tokens);
     let mut lens = [1usize; 256];
     let mut header = vec![0; 5];
     for code in (FIRST..=255).rev() {
-        counts.fill(0);
-        for w in tokens.windows(2) {
-            counts[usize::from(u16::from_le_bytes([w[0], w[1]]))] += 1;
-        }
         let mut best = 0;
         for i in 1..counts.len() {
             if counts[i] > counts[best] {
@@ -54,19 +95,9 @@ pub(super) fn encode(raw: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
             return Ok(None);
         }
         header.extend([a, b]);
-        let (mut i, mut j) = (0, 0);
-        while i < tokens.len() {
-            if tokens[i] == a && tokens.get(i + 1) == Some(&b) {
-                tokens[j] = code;
-                i += 2;
-            } else {
-                tokens[j] = tokens[i];
-                i += 1;
-            }
-            j += 1;
-        }
-        tokens.truncate(j);
+        substitute(&mut tokens, &mut counts, [a, b], code);
     }
+    drop(counts);
     if tokens.len() >= raw.len() {
         return Ok(None);
     }
@@ -76,10 +107,11 @@ pub(super) fn encode(raw: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
     header[0] = order as u8;
     let params = Params::new(order, MODEL).map_err(io::Error::other)?;
     let mut coder = SevenZEncoder::new(params).map_err(io::Error::other)?;
-    let mut bytes = vec![0; limit - HEADER + 1];
-    let step = coder
-        .encode(&tokens, &mut bytes)
-        .map_err(io::Error::other)?;
+    // Keep the single-byte over-budget sentinel without allocating a second
+    // payload-sized buffer to append the compressed data to the header.
+    header.resize(limit + 1, 0);
+    let bytes = &mut header[HEADER..];
+    let step = coder.encode(&tokens, bytes).map_err(io::Error::other)?;
     if step.consumed != tokens.len() || step.produced >= bytes.len() {
         return Ok(None);
     }
@@ -90,7 +122,7 @@ pub(super) fn encode(raw: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
     if !end.done || size >= bytes.len() {
         return Ok(None);
     }
-    header.extend_from_slice(&bytes[..size]);
+    header.truncate(HEADER + size);
     Ok(Some(header))
 }
 
@@ -108,25 +140,30 @@ pub(super) fn decode(payload: &[u8], n: usize) -> io::Result<Vec<u8>> {
     }
     // Pair definitions arrive in descending code order. Only literals
     // and previously expanded words may occur in a definition.
-    let mut table: [Vec<u8>; 256] = std::array::from_fn(|_| Vec::new());
+    // Store the 127 expansions together. Indices stay valid when the backing
+    // allocation grows, and long words share the same storage during decode.
+    const WIDTH: usize = 8;
+    let mut words = Vec::with_capacity((256 - FIRST as usize) * WIDTH);
+    let mut table = [(0, 0); 256];
     for (code, pair) in (FIRST..=255)
         .rev()
         .zip(payload[5..HEADER].as_chunks::<2>().0)
     {
-        let mut word = Vec::new();
+        let start = words.len();
         for &b in pair {
             if b < 128 {
-                word.push(b)
+                words.push(b)
             } else if b > code {
-                word.extend_from_slice(&table[b as usize])
+                let (lo, hi) = table[b as usize];
+                words.extend_from_within(lo..hi);
             } else {
                 return Err(invalid());
             }
         }
-        if word.len() > MAX_WORD {
+        if words.len() - start > MAX_WORD {
             return Err(invalid());
         }
-        table[code as usize] = word;
+        table[code as usize] = (start, words.len());
     }
     let data = &payload[HEADER..];
     let params = Params::new(payload[0] as u32, MODEL).map_err(|_| invalid())?;
@@ -135,7 +172,6 @@ pub(super) fn decode(payload: &[u8], n: usize) -> io::Result<Vec<u8>> {
     // At most 5% of raw bytes can expand from one byte to three.
     // Keep the tokens in the same allocation as the output. Eight bytes
     // of slack let us issue a fixed-width store for common short words.
-    const WIDTH: usize = 8;
     // Reserve once but only touch the token prefix while the PPMd
     // model is live. Grow into the slack after releasing the model.
     let bound = n + n / 10 + WIDTH;
@@ -155,7 +191,8 @@ pub(super) fn decode(payload: &[u8], n: usize) -> io::Result<Vec<u8>> {
             bytes[WIDTH - 1] = code as u8;
             *len = 1;
         } else {
-            let word = &table[code];
+            let (lo, hi) = table[code];
+            let word = &words[lo..hi];
             *len = word.len();
             if *len <= WIDTH {
                 bytes[WIDTH - *len..].copy_from_slice(word);
@@ -175,7 +212,8 @@ pub(super) fn decode(payload: &[u8], n: usize) -> io::Result<Vec<u8>> {
         if len <= WIDTH {
             out[start - WIDTH..start].copy_from_slice(&bytes);
         } else {
-            out[start - len..start].copy_from_slice(&table[code]);
+            let (lo, hi) = table[code];
+            out[start - len..start].copy_from_slice(&words[lo..hi]);
         }
         start -= len;
     }
@@ -211,6 +249,48 @@ mod tests {
         (0..500)
             .flat_map(|i| format!("<key>{i}</key> value {} {i} text\n", i * 33).into_bytes())
             .collect()
+    }
+
+    #[test]
+    fn incremental_pairs_match_fresh_counts_and_greedy_substitution() {
+        for mut tokens in [
+            b"aaaaaaabaaaaaaa".to_vec(),
+            b"ababababaababab".to_vec(),
+            vec![0, 0, ESC, 0, 1, ESC, ESC, 0, 1, ESC, ESC, 0, 1],
+            sample(),
+        ] {
+            let mut counts = histogram(&tokens);
+            for code in (FIRST..=255).rev() {
+                let mut best = 0;
+                for i in 1..counts.len() {
+                    if counts[i] > counts[best] {
+                        best = i;
+                    }
+                }
+                if counts[best] == 0 {
+                    break;
+                }
+                let pair = (best as u16).to_le_bytes();
+                // Simple byte-at-a-time reference including overlapping runs.
+                let mut expected = Vec::new();
+                let mut remaining = tokens.as_slice();
+                while !remaining.is_empty() {
+                    if let Some(tail) = remaining.strip_prefix(&pair) {
+                        expected.push(code);
+                        remaining = tail;
+                    } else {
+                        expected.push(remaining[0]);
+                        remaining = &remaining[1..];
+                    }
+                }
+                substitute(&mut tokens, &mut counts, pair, code);
+                assert_eq!(tokens, expected);
+                assert!(
+                    counts == histogram(&tokens),
+                    "count mismatch at code {code}"
+                );
+            }
+        }
     }
 
     #[test]

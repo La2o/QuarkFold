@@ -861,7 +861,10 @@ pub(super) fn refine(raw: &[u8], current: &mut Vec<u8>) -> io::Result<bool> {
     ] {
         deep.set_parameter(parameter)?;
     }
-    let cap = best - best.div_ceil(15);
+    // The search cost is already paid for these frames. A 1/30 saving
+    // also keeps moderate improvements on structured data. Never expand
+    // a frame or extend the search to near-raw data for a marginal gain.
+    let cap = best - best.div_ceil(30);
     if best + cap <= current.capacity() {
         current.resize(best + cap, 0);
         let result = deep.compress_to_buffer(raw, &mut current[best..]);
@@ -1029,6 +1032,7 @@ pub(super) fn patch_header_size(count: [u8; 2]) -> io::Result<usize> {
     Ok(3 + copy_count(&mut count.as_slice())? * COPY_BYTES)
 }
 
+#[cfg(test)]
 pub(super) fn restore_with<'a>(
     data: &[u8],
     len: usize,

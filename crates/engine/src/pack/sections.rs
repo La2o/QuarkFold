@@ -172,7 +172,7 @@ pub(super) fn indexed_plan(
     sources: &[Source],
     job: &Job,
     v6: bool,
-    pair: Option<[usize; 2]>,
+    pair: Option<zip_neighbors::Scans>,
 ) -> Result<Plan> {
     let dense = v6 && job.options.preset == Preset::Small;
     let (copies, mut recipes) =
@@ -259,7 +259,7 @@ fn plan_sections(
     job: &Job,
     sample: bool,
     v6: bool,
-    pair: Option<[usize; 2]>,
+    pair: Option<zip_neighbors::Scans>,
 ) -> Result<Plan> {
     let mut result = HashMap::<usize, Recipe>::new();
     let mut duplicates = HashMap::new();

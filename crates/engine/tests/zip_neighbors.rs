@@ -41,18 +41,48 @@ fn check_bytes(expected: &Path, restored: &Path) -> Result<()> {
     }
 }
 
-#[test]
-fn shifted_zip_members_beyond_history_support_selective_restore() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let root = dir.path();
-    let mut shared = vec![0; 18 << 20];
-    let mut seed = 131u64;
+fn random_member(mib: usize, mut seed: u64) -> Vec<u8> {
+    let mut shared = vec![0; mib << 20];
     for word in shared.as_chunks_mut::<8>().0 {
         seed ^= seed << 13;
         seed ^= seed >> 7;
         seed ^= seed << 17;
         word.copy_from_slice(&seed.to_le_bytes());
     }
+    shared
+}
+
+#[test]
+fn interleaved_zip_families_reuse_both_members() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let paths = ["a.zip", "b.zip", "c.zip", "d.zip"].map(|name| root.join(name));
+    // Two unrelated 15 MiB members occur twice, at different offsets. Both
+    // pairs span more than the 32 MiB history and fit one 128 MiB scan budget.
+    for (i, seed) in [131, 277].into_iter().enumerate() {
+        let member = random_member(15, seed);
+        container(&paths[i], 7, 1 + i as u8, &member)?;
+        container(&paths[i + 2], 5, 3 + i as u8, &member)?;
+    }
+    let job = Job::default();
+    let archive = root.join("backup.qfold");
+    let summary = create(&archive, &paths, &job)?;
+    assert!(summary.packed < 33 << 20, "{} bytes", summary.packed);
+    let out = root.join("selected");
+    let selection = extract_selected(&archive, &out, &["c.zip".into(), "d.zip".into()], &job)?;
+    assert_eq!(selection.count, 2);
+    assert_eq!(fs::read_dir(&out)?.count(), 2);
+    for path in &paths[2..] {
+        check_bytes(path, &out.join(path.file_name().unwrap()))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn shifted_zip_members_beyond_history_support_selective_restore() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let shared = random_member(18, 131);
     // Both ZIPs have different edge samples. Their middle samples land 1 MiB
     // apart within the shared member. Even side by side the member starts are
     // 34 or 36 MiB apart, beyond the largest rolling history in either order.

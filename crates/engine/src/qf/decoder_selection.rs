@@ -128,19 +128,10 @@ impl Selection {
 
     fn resolve(&self, i: usize, block: &mut Block) -> io::Result<()> {
         if block.kind == PATCH {
-            hybrid::restore_with(&block.payload, block.len, &mut block.bytes, |back| {
-                if !(1..=WINDOW as u8).contains(&back) {
-                    return Err(invalid());
-                }
-                let source = i.checked_sub(back as usize).ok_or_else(invalid)?;
-                self.verified
-                    .get(&source)
-                    .map(|bytes| bytes.as_slice())
-                    .ok_or_else(invalid)
+            block.restore_patch(|back| {
+                let source = i.checked_sub(1 + back)?;
+                self.verified.get(&source).map(|bytes| bytes.as_slice())
             })?;
-            if crc32fast::hash(&block.bytes) != block.crc {
-                return Err(invalid());
-            }
         }
         Ok(())
     }
@@ -157,11 +148,7 @@ impl Selection {
         let mut target = load(input, locate(index)?)?;
         if target.kind == PATCH {
             let mut pending = BTreeSet::new();
-            enqueue(
-                &mut pending,
-                index,
-                hybrid::dependencies(target.payload.as_slice())?,
-            )?;
+            enqueue(&mut pending, index, target.references()?)?;
             let mut needed = Vec::new();
             while let Some(i) = pending.pop_last() {
                 if !self.verified.contains_key(&i) {
@@ -200,6 +187,48 @@ impl Selection {
         }
         Ok(bytes)
     }
+}
+
+#[test]
+fn selected_large_patch_reads_literals_into_output_and_rejects_bad_crc() -> io::Result<()> {
+    let mut expected = vec![0x51; super::LARGE];
+    expected[..4096].fill(0x43);
+    let mut patch = vec![1, 0, 1];
+    patch.extend([0; 8]);
+    patch.extend(4096u32.to_le_bytes());
+    patch.push(0);
+    let header = patch.len();
+    patch.extend(&expected[4096..]);
+    let mut wire = Vec::new();
+    let mut index = Vec::new();
+    let source = &expected[..4096];
+    for (tag, raw, payload) in [
+        (super::RAW | RETAIN, source, source),
+        (PATCH, expected.as_slice(), patch.as_slice()),
+    ] {
+        let frame = Frame {
+            raw: raw.len() as u32,
+            packed: payload.len() as u32,
+            crc: crc32fast::hash(raw),
+        };
+        index.push((wire.len() as u64, frame));
+        wire.push(tag);
+        wire.extend(frame.raw.to_le_bytes());
+        wire.extend(frame.packed.to_le_bytes());
+        wire.extend(frame.crc.to_le_bytes());
+        wire.extend(payload);
+    }
+    let mut reader = io::Cursor::new(wire);
+    let block = load(&mut reader, index[1])?;
+    assert_eq!(block.payload.len(), header);
+    assert_eq!(block.literal_tail, Some(expected.len() - source.len()));
+    drop(block);
+    let read =
+        |reader: &mut io::Cursor<Vec<u8>>| Selection::default().read(reader, 1, |i| Ok(index[i]));
+    assert!(*read(&mut reader)? == expected);
+    *reader.get_mut().last_mut().unwrap() ^= 1;
+    assert!(read(&mut reader).is_err());
+    Ok(())
 }
 
 #[test]
