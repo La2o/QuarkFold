@@ -346,10 +346,23 @@ impl Scan<'_> {
                             recipe::read_u64(&mut payload)? == entry.size,
                             "Invalid QFold recipe length"
                         );
-                        recipe::restore_with(payload, stage, to, |id| {
-                            let entry = &recipe_source(&records[..i], id)?.entry;
-                            Some((entry.size, Some(entry.name.as_str())))
-                        })?;
+                        recipe::restore_with(
+                            payload,
+                            stage,
+                            to,
+                            |decoder, len, to| {
+                                if hybrid {
+                                    decoder.copy_entry(len, to)?;
+                                    Ok(())
+                                } else {
+                                    recipe::copy_literal(decoder, len, to)
+                                }
+                            },
+                            |id| {
+                                let entry = &recipe_source(&records[..i], id)?.entry;
+                                Some((entry.size, Some(entry.name.as_str())))
+                            },
+                        )?;
                     }
                 }
                 Ok(())
@@ -435,17 +448,22 @@ impl Scan<'_> {
                             recipe::read_u64(&mut payload)? == e.size,
                             "Invalid QFold recipe length"
                         );
-                        recipe::process(payload, to, |id, offset, len, to| {
-                            let source = recipe_source(&dir.records[..i], id)
-                                .context("Invalid QFold origin")?;
-                            ensure!(
-                                offset
-                                    .checked_add(len)
-                                    .is_some_and(|n| n <= source.entry.size),
-                                "Invalid QFold copy range"
-                            );
-                            deps.copy(source.offset + offset, len, to)
-                        })?;
+                        recipe::process(
+                            payload,
+                            to,
+                            recipe::copy_literal,
+                            |id, offset, len, to| {
+                                let source = recipe_source(&dir.records[..i], id)
+                                    .context("Invalid QFold origin")?;
+                                ensure!(
+                                    offset
+                                        .checked_add(len)
+                                        .is_some_and(|n| n <= source.entry.size),
+                                    "Invalid QFold copy range"
+                                );
+                                deps.copy(source.offset + offset, len, to)
+                            },
+                        )?;
                     }
                 }
                 Ok(())
@@ -695,36 +713,7 @@ mod tests {
             ("last", Kind::File, 0),
             ("another", Kind::File, 0),
         ]);
-        let mut builder = indexed::Builder::new(records.len())?;
-        for &(name, kind, size) in &records {
-            let entry = Entry {
-                name: name.into(),
-                dir: matches!(kind, Kind::Directory),
-                size,
-            };
-            builder.push(&entry, 1_700_000_000, kind)?;
-        }
-        let mut bytes = indexed::V6.to_vec();
-        let mut frames = Vec::new();
-        for raw in payload.chunks(size as usize + 7) {
-            let len = raw.len() as u32;
-            let crc = crc32fast::hash(raw);
-            bytes.push(0);
-            for n in [len, len, crc] {
-                bytes.extend(n.to_le_bytes());
-            }
-            bytes.extend(raw);
-            frames.push(Frame {
-                raw: len,
-                packed: len,
-                crc,
-            });
-        }
-        bytes.push(qf::END);
-        bytes.extend((payload.len() as u64).to_le_bytes());
-        let checksum = bytes.len();
-        bytes.extend(crc32fast::hash(&payload).to_le_bytes());
-        builder.finish(&mut bytes, &frames)?;
+        let (mut bytes, checksum) = raw_v6(&records, &payload, size as usize + 7)?;
         let temp = tempfile::tempdir()?;
         let archive = temp.path().join("data.qfold");
         let dest = temp.path().join("out");
@@ -771,6 +760,104 @@ mod tests {
                 fs::read(dest.join(format!("{name}:Zone.Identifier")))?,
                 mark
             );
+        }
+        Ok(())
+    }
+
+    fn raw_v6(
+        records: &[(&str, Kind, u64)],
+        payload: &[u8],
+        chunk: usize,
+    ) -> Result<(Vec<u8>, usize)> {
+        let mut builder = indexed::Builder::new(records.len())?;
+        for &(name, kind, size) in records {
+            let entry = Entry {
+                name: name.into(),
+                dir: matches!(kind, Kind::Directory),
+                size,
+            };
+            builder.push(&entry, 1_700_000_000, kind)?;
+        }
+        let mut bytes = indexed::V6.to_vec();
+        let mut frames = Vec::new();
+        for raw in payload.chunks(chunk) {
+            let len = raw.len() as u32;
+            let crc = crc32fast::hash(raw);
+            bytes.push(0);
+            for n in [len, len, crc] {
+                bytes.extend(n.to_le_bytes());
+            }
+            bytes.extend(raw);
+            frames.push(Frame {
+                raw: len,
+                packed: len,
+                crc,
+            });
+        }
+        bytes.push(qf::END);
+        bytes.extend((payload.len() as u64).to_le_bytes());
+        let checksum = bytes.len();
+        bytes.extend(crc32fast::hash(payload).to_le_bytes());
+        builder.finish(&mut bytes, &frames)?;
+        Ok((bytes, checksum))
+    }
+
+    #[test]
+    fn v6_recipe_literals_respect_frames_and_payload_limits() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("data.qfold");
+        let dest = root.path().join("out");
+        let base = vec![2u8; 64 << 10];
+        let literal = b"abcdefg".repeat(20_000);
+        let size = (base.len() + literal.len()) as u64;
+        let mut payload = base.clone();
+        payload.extend(size.to_le_bytes());
+        payload.push(1);
+        payload.extend((base.len() as u32).to_le_bytes());
+        payload.extend([0u8; 16]); // source 0, offset 0
+        payload.push(0);
+        payload.extend((literal.len() as u32).to_le_bytes());
+        payload.extend_from_slice(&literal);
+        let n = (payload.len() - base.len()) as u64;
+        payload.extend(b"next");
+        let archive = |n, next| {
+            raw_v6(
+                &[
+                    ("base", Kind::File, base.len() as u64),
+                    ("edited", Kind::Recipe(n), size),
+                    ("tail", Kind::File, next),
+                ],
+                &payload,
+                64 << 10,
+            )
+        };
+        // Keep the overall payload length and checksums valid. The literal
+        // must not borrow a byte from the following entry.
+        fs::write(&path, archive(n - 1, 5)?.0)?;
+        let error = extract(&path, &dest, &Job::default()).unwrap_err();
+        assert!(format!("{error:#}").contains("Truncated QFold literal"));
+        assert_eq!(fs::read_dir(root.path())?.count(), 1);
+
+        let (mut bytes, _) = archive(n, 4)?;
+        let damaged = 2 * ((64 << 10) + 13) + 8 + 13; // third frame's first byte
+        bytes[damaged] ^= 1;
+        fs::write(&path, &bytes)?;
+        assert!(extract(&path, &dest, &Job::default()).is_err());
+        assert_eq!(fs::read_dir(root.path())?.count(), 1);
+        bytes[damaged] ^= 1;
+        fs::write(&path, &bytes)?;
+        for threads in [1, 4] {
+            let mut job = Job::default();
+            job.options.threads = threads;
+            let expected = test(&path, &job)?;
+            let dest = root.path().join(threads.to_string());
+            assert_eq!(extract(&path, &dest, &job)?, expected);
+            assert_eq!(job.done.load(Relaxed), expected.bytes);
+            assert_eq!(
+                fs::read(dest.join("edited"))?,
+                [&base[..], &literal[..]].concat()
+            );
+            assert_eq!(fs::read(dest.join("tail"))?, b"next");
         }
         Ok(())
     }

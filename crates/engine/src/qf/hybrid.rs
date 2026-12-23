@@ -413,6 +413,9 @@ impl Task {
                 }
             }
         }
+        if self.level == 3 && refine(literals, &mut payload)? {
+            kind = 1;
+        }
         out[tag] = kind;
         out.truncate(tag + 1);
         out.extend_from_slice(&payload);
@@ -836,6 +839,48 @@ fn direct_text(raw: &[u8], packed: &mut Vec<u8>, encoder: &mut Compressor<'_>) -
     Ok(true)
 }
 
+// Spend extra search time on compressible data. Near-raw frames
+// can shrink slightly while creating many more short matches to decode.
+// Require a material win before replacing the original Zstd stream.
+pub(super) fn refine(raw: &[u8], current: &mut Vec<u8>) -> io::Result<bool> {
+    use zstd::zstd_safe::{CParameter::*, Strategy as Mode};
+    let best = current.len();
+    if raw.len() < 256 << 10 || best * 100 <= raw.len() || best * 2 > raw.len() {
+        return Ok(false);
+    }
+    let mut deep = Compressor::new(9)?;
+    for parameter in [
+        ContentSizeFlag(false),
+        WindowLog(22),
+        ChainLog(20),
+        HashLog(19),
+        SearchLog(4),
+        MinMatch(5),
+        TargetLength(48),
+        Strategy(Mode::ZSTD_btopt),
+    ] {
+        deep.set_parameter(parameter)?;
+    }
+    let cap = best - best.div_ceil(15);
+    if best + cap <= current.capacity() {
+        current.resize(best + cap, 0);
+        let result = deep.compress_to_buffer(raw, &mut current[best..]);
+        if let Ok(n) = result {
+            current.copy_within(best..best + n, 0);
+            current.truncate(n);
+            return Ok(true);
+        }
+        current.truncate(best);
+    } else {
+        let mut scratch = Vec::with_capacity(cap);
+        if deep.compress_to_buffer(raw, &mut scratch).is_ok() {
+            *current = scratch;
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Compare a wider text search with the complete ordinary Zstd winner.
 /// Keep both in the slot's existing allocation. A poor candidate cannot
 /// overwrite the original or grow the buffer, even on a mixed frame.
@@ -1098,6 +1143,32 @@ pub(super) fn restore_with_tail<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deeper_search_keeps_the_winner_on_a_miss() -> io::Result<()> {
+        // A high-entropy input will not fit inside the limited output buffer.
+        let mut state = 42u32;
+        let noise: Vec<u8> = (0..256 << 10)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect();
+        for spare in [0, noise.len()] {
+            let mut payload = Vec::with_capacity(noise.len() / 3 + spare);
+            payload.resize(noise.len() / 3, 17);
+            let original = payload.clone();
+            assert!(!refine(&noise, &mut payload)?);
+            assert_eq!(payload, original);
+            let data = vec![b'x'; noise.len()];
+            assert!(refine(&data, &mut payload)?);
+            assert_eq!(zstd::bulk::decompress(&payload, data.len())?, data);
+            assert!(!refine(&data, &mut payload)?);
+        }
+        Ok(())
+    }
 
     fn noise(n: usize) -> Vec<u8> {
         let mut state = 131u32;

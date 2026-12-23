@@ -71,6 +71,9 @@ impl Cache {
         let hash = Sha256::digest(raw);
         use std::fmt::Write;
         let mut name = format!("v6-{level}-");
+        if matches!(level, 3..=5 | 12) {
+            name.push_str("search2-");
+        }
         // Older Small records did not compare the Balanced payload.
         if level == 12 {
             name.push_str("dual-");

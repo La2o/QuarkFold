@@ -181,7 +181,16 @@ impl Slot {
         self.standard()
     }
 
-    fn standard(mut self) -> io::Result<Self> {
+    fn standard(self) -> io::Result<Self> {
+        let tune = self.hybrid.is_some() && matches!(self.level, 3..=5);
+        let mut done = self.standard_inner()?;
+        if tune && done.kind == ZSTD {
+            super::hybrid::refine(&done.raw, &mut done.packed)?;
+        }
+        Ok(done)
+    }
+
+    fn standard_inner(mut self) -> io::Result<Self> {
         let raw = self.raw.as_slice();
         self.packed.clear();
         self.packed

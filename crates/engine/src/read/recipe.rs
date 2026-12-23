@@ -80,7 +80,7 @@ pub(super) fn restore(
     stage: Option<&Path>,
     to: &mut Target,
 ) -> Result<()> {
-    restore_with(input, stage, to, |index| {
+    restore_with(input, stage, to, copy_literal, |index| {
         let source = originals.get(&index)?;
         Some((source.size, source.clean.as_deref()))
     })
@@ -88,16 +88,17 @@ pub(super) fn restore(
 
 // Streaming formats keep a source map. Indexed readers can instead borrow
 // the original names and sizes from the validated prefix of the directory.
-pub(super) fn restore_with<'a>(
-    input: io::Take<impl Read>,
+pub(super) fn restore_with<'a, R: Read>(
+    input: io::Take<R>,
     stage: Option<&Path>,
     to: &mut Target,
+    literal: impl Fn(&mut R, u64, &mut Target) -> Result<()>,
     lookup: impl Fn(u64) -> Option<(u64, Option<&'a str>)>,
 ) -> Result<()> {
     // Adjacent copy operations often use the same file. Keep at most one open.
     let mut cached: Option<(u64, File, u64)> = None;
     let mut scratch = Vec::new();
-    process(input, to, |index, offset, len, to| {
+    process(input, to, literal, |index, offset, len, to| {
         let (size, clean) = lookup(index).context("Invalid QFold copy target")?;
         ensure!(
             offset.checked_add(len).is_some_and(|end| end <= size),
@@ -121,9 +122,16 @@ pub(super) fn restore_with<'a>(
     })
 }
 
-pub(super) fn process(
-    mut input: io::Take<impl Read>,
+pub(super) fn copy_literal(input: &mut impl Read, len: u64, to: &mut Target) -> Result<()> {
+    let copied = io::copy(&mut input.take(len), to)?;
+    ensure!(copied == len, "Truncated QFold literal");
+    Ok(())
+}
+
+pub(super) fn process<R: Read>(
+    mut input: io::Take<R>,
     to: &mut Target,
+    literal: impl Fn(&mut R, u64, &mut Target) -> Result<()>,
     mut copy: impl FnMut(u64, u64, u64, &mut Target) -> Result<()>,
 ) -> Result<()> {
     let mut operations = 0;
@@ -143,9 +151,15 @@ pub(super) fn process(
         );
         match tag[0] {
             0 => {
-                ensure!(len <= input.limit(), "Truncated QFold literal");
-                let copied = io::copy(&mut input.by_ref().take(len), to)?;
-                ensure!(copied == len, "Truncated QFold literal");
+                // The indexed decoder can write verified slices directly.
+                // Bound the transfer before borrowing the inner reader and
+                // charge exactly the bytes consumed to this recipe.
+                let left = input
+                    .limit()
+                    .checked_sub(len)
+                    .context("Truncated QFold literal")?;
+                literal(input.get_mut(), len, to)?;
+                input.set_limit(left);
             }
             1 => {
                 let index = read_u64(&mut input)?;

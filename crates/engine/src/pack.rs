@@ -5,7 +5,7 @@ use zip::{ZipArchive, ZipWriter, write::FileOptions};
 
 mod auto;
 mod preview;
-pub use preview::{Preview, preview};
+pub use preview::{Preview, preview, preview_presets};
 mod dedup;
 mod edit;
 pub use edit::{Edits, edit};
