@@ -11,10 +11,18 @@
 3. Require byte-exact restores and old-reader compatibility. For speed changes require unchanged archive bytes. For size changes report creation, extraction and memory costs. Repeat small or noisy timing leads on independent hardware before claiming them.
 4. Promote changes to the stable writer only after the broader checks pass. Keep v7 in the lab until it clears the existing gates.
 
-## Next update · Balanced creation and memory
+## Next update · Balanced v6
+
+- [x] [Compare the updated writer with the previous build and 7-Zip Normal](benchmarks/presets/history/README.md). Added a bounded search for shared source sections and frames, adaptive queue depth and binary match selection. The mixed backup saved 1,690,696 bytes on one worker and 1,690,695 on eight. Updated size gaps to Normal are **2.42%** and **1.88%**. All 34 size comparisons held or improved. A source-only Rust holdout and selective restores passed.
+- [x] Recheck extraction from existing archives. Three-rotation backup medians were 647.49 vs 671.18 ms with one worker and 447.38 vs 446.39 ms with eight. The eight-pair repeat measured 416.92 vs 417.80 ms. Restored the fast parser on blocks up to 2 MiB after a short binary regression.
+- [x] Run 164 Linux tests, Windows workspace Clippy and release CLI compatibility checks on both platforms. Stable archives remain v6.
+- [ ] Recover creation time while keeping the size gains. The backup took 6.4% longer with one worker and 8.9% longer with eight. Silesia took about 35–37% longer. Measure lower-cost binary searches and their effect on both decoding and size.
+- [ ] Reduce peak RSS and confirm on a second host. Eight-worker creation dropped from 189.41 to 185.96 MiB. Single-worker creation rose from 72.18 to 72.44 MiB. Eight-worker immediate extraction rose from 71.42 to 73.18 MiB. The primary target is still beating 7-Zip Normal on size as well as extraction.
+
+## Previous Balanced pass · creation and memory
 
 - [x] [Investigate where 7-Zip Normal wins](benchmarks/presets/diagnosis/README.md). Verified 58 archive restores and 24 Zstandard payloads. History mattered on source code. Match selection mattered more on binaries and Silesia. Two AVI files dominated the video result. These are standalone size tests.
-- [ ] Test bounded source matching using existing v6 references. The simulated 2 MiB frames had 8,015,872 raw bytes in repeated 4 KiB spans. Measure actual archive savings on two source trees and the full backup. Protect extraction speed and peak memory. Test match selection separately on binaries and Silesia.
+- [x] Tested bounded source matching using existing v6 references. The simulated 2 MiB frames had 8,015,872 raw bytes in repeated 4 KiB spans. See the updated results above for two source trees, the full backup, binaries and Silesia.
 
 - [x] [Recheck the 934-file mix, CSV, Notes and Silesia](benchmarks/presets/reuse/README.md) against `1d4f272`. Compare existing backup, Notes and Silesia archives with 7-Zip Normal. A compressed row stream can now win even if the intermediate rows are large. Cache the first decimal trial, speed up eight-byte shuffling and reuse the row output buffer. Keep the existing v6 format.
 - [x] Reduce eight-worker backup creation peak from 199.24 to 185.78 MiB. Notes dropped from 99.98 to 77.55 MiB and single-worker Notes creation from 485.84 to 431.36 ms. The backup saved 460,088 bytes at both limits. All 800 frames in the 28 standalone category tests held size or shrank. Silesia stayed byte-identical.

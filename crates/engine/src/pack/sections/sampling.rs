@@ -32,21 +32,34 @@ fn anchor(bytes: &[u8; WINDOW], size: u64) -> u64 {
     }
 }
 
-fn sample(source: &Source, job: &Job) -> Result<[u64; WINDOWS]> {
+fn source_syntax(bytes: &[u8]) -> bool {
+    !bytes.contains(&0)
+        && memchr::memchr_iter(b';', bytes).nth(15).is_some()
+        && memchr::memchr_iter(b'(', bytes).nth(7).is_some()
+        && memchr::memchr_iter(b'\n', bytes).nth(15).is_some()
+        // Regular numeric rows already have an efficient independent encoding.
+        && bytes.iter().filter(|b| b.is_ascii_digit()).count() < bytes.len() / 3
+}
+
+fn sample(source: &Source, job: &Job, fine: bool) -> Result<([u64; WINDOWS], bool)> {
     let mut input = File::open(&source.path)?;
     let tail = source.entry.size - WINDOW as u64;
     // Move inside the edges to avoid shared headers, licenses and trailers.
     let margin = (source.entry.size / 8).min(TARGET as u64);
     let mut data = [0; WINDOW];
     let mut keys = [0; WINDOWS];
+    let mut code = 0;
     for (i, offset) in [margin, tail / 2, tail - margin].into_iter().enumerate() {
         job.check()?;
         input.seek(SeekFrom::Start(offset))?;
         input.read_exact(&mut data)?;
         keys[i] = anchor(&data, source.entry.size);
+        if fine && source_syntax(&data) {
+            code += 1;
+        }
         job.done.fetch_add(WINDOW as u64, Relaxed);
     }
-    Ok(keys)
+    Ok((keys, code >= 2))
 }
 
 pub(super) fn shortlist(
@@ -54,10 +67,12 @@ pub(super) fn shortlist(
     job: &Job,
     pool: &rayon::ThreadPool,
     limit: usize,
-) -> Result<()> {
+    mut fine_bytes: u64,
+) -> Result<HashSet<usize>> {
+    let mut fine = HashSet::new();
     // Use the full scanner if the sketch table itself would be too large.
     if candidates.len() > limit / WINDOWS {
-        return Ok(());
+        return Ok(fine);
     }
     job.phase("Sampling shared content", candidates.len());
     job.done.store(0, Relaxed);
@@ -66,6 +81,7 @@ pub(super) fn shortlist(
 
     let mut first = HashMap::with_capacity(candidates.len() * WINDOWS);
     let mut keep = vec![false; candidates.len()];
+    let mut code = vec![false; candidates.len()];
     for (batch, group) in candidates.chunks(128).enumerate() {
         let start = batch * 128;
         let keys = pool.install(|| {
@@ -74,14 +90,15 @@ pub(super) fn shortlist(
                 .enumerate()
                 .map(|(k, (_, s))| {
                     job.parallel_item(start + k, &s.entry.name);
-                    let keys = sample(s, job);
+                    let keys = sample(s, job, s.entry.size <= fine_bytes);
                     job.finished_item(start + k);
                     keys
                 })
                 .collect::<Result<Vec<_>>>()
         })?;
-        for (k, sketch) in keys.into_iter().enumerate() {
+        for (k, (sketch, syntax)) in keys.into_iter().enumerate() {
             let here = start + k;
+            code[here] = syntax;
             for key in sketch {
                 let previous = *first.entry(key).or_insert(here);
                 if previous != here {
@@ -91,7 +108,28 @@ pub(super) fn shortlist(
             }
         }
     }
-    let mut flags = keep.into_iter();
-    candidates.retain(|_| flags.next().unwrap());
-    Ok(())
+    let mut flags = keep.into_iter().zip(code);
+    candidates.retain(|(id, s)| {
+        let (matched, syntax) = flags.next().unwrap();
+        if matched && syntax && s.entry.size <= fine_bytes {
+            fine_bytes -= s.entry.size;
+            fine.insert(*id);
+        }
+        matched
+    });
+    if fine.len() < 2 {
+        fine.clear();
+    }
+    Ok(fine)
+}
+
+#[test]
+fn source_sample_requires_statements_and_calls() {
+    let mut code = b"call(arg);\n".repeat(700);
+    assert!(source_syntax(&code));
+    assert!(!source_syntax(&b"call(12345, 789122);\n".repeat(300)));
+    code[0] = 0;
+    assert!(!source_syntax(&code));
+    assert!(!source_syntax(&b"value;name;date\n".repeat(500)));
+    assert!(!source_syntax(&b"Words (and notes).\n".repeat(400)));
 }

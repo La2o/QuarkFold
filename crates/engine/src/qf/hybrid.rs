@@ -15,9 +15,11 @@ pub(super) const BRANCH: u8 = 8;
 pub(super) const WINDOW: usize = 8;
 const MIN: usize = 4096;
 const MAX_MATCHES: usize = super::LARGE / MIN;
+const SOURCE_BUDGET: usize = 12 << 20;
 
 struct Piece {
     bytes: Arc<Vec<u8>>,
+    source: bool,
     anchors: OnceLock<Vec<(u64, usize)>>,
     markers: OnceLock<Markers>,
 }
@@ -78,7 +80,10 @@ impl Piece {
 }
 
 #[derive(Default)]
-pub(super) struct History(VecDeque<Option<Arc<Piece>>>);
+pub(super) struct History {
+    slots: VecDeque<Option<Arc<Piece>>>,
+    binary_peak: usize,
+}
 pub(super) struct Task {
     present: Option<Arc<Piece>>,
     prior: Vec<(u8, Arc<Piece>)>,
@@ -112,7 +117,32 @@ pub(crate) fn diverse(sample: &[u8]) -> bool {
     n >= 237
 }
 
+// Keep ordinary prose, logs and numeric tables out of the rolling window.
+// Require statement terminators and calls in several separated samples.
+fn source_frame(raw: &[u8]) -> bool {
+    if raw.len() < 512 << 10 || raw.len() > SOURCE_BUDGET {
+        return false;
+    }
+    (0..8)
+        .filter(|i| {
+            let pos = (raw.len() - 1024) * (2 * i + 1) / 16;
+            let s = &raw[pos..pos + 1024];
+            !s.contains(&0)
+                && memchr::memchr_iter(b';', s).nth(5).is_some()
+                && memchr::memchr_iter(b'(', s).nth(2).is_some()
+                && memchr::memchr_iter(b'\n', s).nth(3).is_some()
+        })
+        .nth(1)
+        .is_some()
+}
+
 impl History {
+    pub(super) fn searching_source(&self) -> bool {
+        self.slots
+            .back()
+            .is_some_and(|slot| slot.as_ref().is_some_and(|p| p.source))
+    }
+
     #[cfg(test)]
     fn prepare(&mut self, raw: &[u8], level: i32) -> Task {
         self.prepare_shared(&Arc::new(raw.to_vec()), level)
@@ -125,27 +155,61 @@ impl History {
                 let p = (raw.len() - 1024) * i / 8;
                 diverse(&raw[p..p + 1024])
             });
-        let present = candidate.then(|| {
+        // Borrow history space only after a binary run established a large
+        // working set. Source-only jobs keep their independent text path.
+        let source = !candidate
+            && self.binary_peak >= SOURCE_BUDGET + super::LARGE
+            && matches!(level, 3..=5 | 12)
+            && source_frame(raw);
+        let present = (candidate || source).then(|| {
             Arc::new(Piece {
                 bytes: Arc::clone(raw),
+                source,
                 anchors: OnceLock::new(),
                 markers: OnceLock::new(),
             })
         });
-        let prior = if candidate {
-            self.0
+        let prior = if present.is_some() {
+            self.slots
                 .iter()
                 .rev()
                 .enumerate()
-                .filter_map(|(i, b)| Some(((i + 1) as u8, b.clone()?)))
+                .filter_map(|(i, b)| {
+                    let piece = b.as_ref()?;
+                    (piece.source == source).then(|| ((i + 1) as u8, piece.clone()))
+                })
                 .collect()
         } else {
             Vec::new()
         };
-        if self.0.len() == WINDOW {
-            self.0.pop_front();
+        if self.slots.len() == WINDOW {
+            self.slots.pop_front();
         }
-        self.0.push_back(present.clone());
+        self.slots.push_back(present.clone());
+        let binary_bytes: usize = self
+            .slots
+            .iter()
+            .flatten()
+            .filter(|piece| !piece.source)
+            .map(|piece| piece.bytes.len())
+            .sum();
+        self.binary_peak = self.binary_peak.max(binary_bytes);
+        if self.binary_peak >= SOURCE_BUDGET + super::LARGE {
+            // Never displace binary references. Preserve distances when an
+            // incoming binary frame reclaims space from the text search.
+            let mut remaining = SOURCE_BUDGET.min(self.binary_peak - binary_bytes);
+            for slot in self.slots.iter_mut().rev() {
+                if let Some(piece) = slot
+                    && piece.source
+                {
+                    if piece.bytes.len() > remaining {
+                        *slot = None;
+                    } else {
+                        remaining -= piece.bytes.len();
+                    }
+                }
+            }
+        }
         Task {
             present,
             prior,
@@ -240,7 +304,7 @@ impl Task {
         let mut lower = 0;
         // Index our own frame before accessing earlier workers' indexes.
         // A failed match in one source need not mask a later exact match.
-        if self.level == 3 {
+        if self.level == 3 || here.source {
             let anchors = &here.markers().ordered;
             let sources: Vec<_> = self
                 .prior
@@ -364,6 +428,29 @@ impl Task {
         serial: bool,
     ) -> io::Result<Option<u8>> {
         if let Some(here) = &self.present {
+            if here.source {
+                if self.prior.is_empty() {
+                    return self.independent(raw, encoder, out);
+                }
+                // Even a long exact copy can be cheaper as independent text.
+                // Use the slot for the residual, then compare both full payloads.
+                let hits = self.matches(here);
+                if hits.iter().map(|m| m.len).sum::<usize>() < raw.len() / 4 {
+                    return self.independent(raw, encoder, out);
+                }
+                self.patch(raw, &hits, out)?;
+                let patch = out.clone();
+                out.clear();
+                let choice = self.independent(raw, encoder, out)?;
+                if choice.is_none() {
+                    *backup = Some(patch);
+                } else if patch.len() < out.len() {
+                    out.clear();
+                    out.extend_from_slice(&patch);
+                    return Ok(Some(PATCH));
+                }
+                return Ok(choice);
+            }
             let hits = self.matches(here);
             if hits.iter().map(|m| m.len).sum::<usize>() >= raw.len() / 16 {
                 self.patch(raw, &hits, out)?;
@@ -412,7 +499,7 @@ impl Task {
         encoder: &mut Compressor<'_>,
         out: &mut Vec<u8>,
     ) -> io::Result<Option<u8>> {
-        if self.present.is_some() {
+        if self.present.as_ref().is_some_and(|piece| !piece.source) {
             if self.level == 3 && video_packets(raw) {
                 // Use the existing Zstd wire format with a five-byte minimum
                 // and enough hash entries to catch distant packet fragments.
@@ -451,6 +538,9 @@ impl Task {
         if super::four::encode(raw, out)? {
             return Ok(Some(FOUR));
         }
+        if self.level == 3 {
+            super::branch::select_matches(raw, encoder)?;
+        }
         let mut try_text = false;
         // Use a small paired probe to avoid a redundant full plain pass on
         // 16-bit data and fixed-width records. Keep the ordinary path for uncertain samples.
@@ -461,7 +551,10 @@ impl Task {
             } else {
                 super::shuffle::detect(raw)
             };
-            try_text = self.level == 3 && self.present.is_none() && !delta && stride.is_none();
+            try_text = self.level == 3
+                && self.present.as_ref().is_none_or(|piece| piece.source)
+                && !delta
+                && stride.is_none();
             if delta || stride.is_some() {
                 // Keep record alignment identical across the four sample slices.
                 let align = stride.unwrap_or(2);
@@ -1058,6 +1151,67 @@ mod tests {
             patch[last] = 0;
             assert!(dependencies(&patch[..]).is_err());
         }
+    }
+
+    #[test]
+    fn repeated_source_compares_complete_patch_across_unrelated_frames() -> io::Result<()> {
+        let source = (0..25_000)
+            .map(|i| format!("  call({i}, {});\n", i * 97))
+            .collect::<String>()
+            .into_bytes();
+        assert!(source_frame(&source));
+        let prose = b"An ordinary paragraph of prose.\n".repeat(20_000);
+        assert!(!source_frame(&prose));
+        let table = b"123456;7890;123456;7890\n".repeat(25_000);
+        assert!(!source_frame(&table));
+        let mut history = History::default();
+        assert!(!history.prepare(&source, 3).retain());
+        history.binary_peak = SOURCE_BUDGET + super::super::LARGE;
+        assert!(history.prepare(&source, 3).retain());
+        assert!(!history.prepare(&prose, 3).retain());
+        assert!(!history.prepare(&table, 3).retain());
+        let mut shifted = b"// edited\n".to_vec();
+        shifted.extend_from_slice(&source);
+        let prior = VecDeque::from([source, prose, table]);
+        let task = history.prepare(&shifted, 3);
+        let mut coder = Compressor::new(3)?;
+        for serial in [true, false] {
+            let mut packed = Vec::new();
+            let mut backup = None;
+            let kind = task.encode(&shifted, &mut coder, &mut packed, &mut backup, serial)?;
+            let winner = if let Some(candidate) = backup {
+                assert!(kind.is_none());
+                candidate
+            } else {
+                assert_eq!(kind, Some(PATCH));
+                packed
+            };
+            assert_eq!(dependencies(&winner[..])?, 1 << 2);
+            assert!(winner.len() < coder.compress(&shifted)?.len());
+            let mut restored = Vec::new();
+            restore(&winner, shifted.len(), &prior, &mut restored)?;
+            assert!(restored == shifted);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn source_window_caps_bytes_without_changing_frame_distances() {
+        let source = Arc::new(b"   call(value);\n".repeat(1 << 18));
+        let mut history = History::default();
+        let binary = Arc::new(noise(super::super::LARGE));
+        for _ in 0..4 {
+            history.prepare_shared(&binary, 3);
+        }
+        for _ in 0..WINDOW {
+            history.prepare_shared(&source, 3);
+        }
+        assert_eq!(source.len(), super::super::LARGE);
+        let task = history.prepare_shared(&source, 3);
+        let count = SOURCE_BUDGET / source.len();
+        assert_eq!(task.prior.len(), count);
+        assert_eq!(task.prior.last().unwrap().0 as usize, count);
+        assert_eq!(history.slots.iter().flatten().count(), count);
     }
 
     #[test]
