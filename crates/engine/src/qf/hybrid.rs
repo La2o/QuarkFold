@@ -635,6 +635,65 @@ fn text_encoder(search: TextSearch) -> io::Result<Compressor<'static>> {
     Ok(text)
 }
 
+// Fixed-width decimal measurements often have the same leading digits
+// and punctuation, while the low digits change independently. Grouping
+// each byte position uses the ordinary v6 shuffle, even mid-record.
+pub(super) fn fixed_decimals(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<bool> {
+    let best = packed.len();
+    if raw.len() < 1 << 20 || best < raw.len() / 32 || best > raw.len() / 2 {
+        return Ok(false);
+    }
+    let mut votes = [0; 17];
+    for i in [1, 3, 5, 7] {
+        let start = (raw.len() - 1024) * i / 8;
+        let sample = &raw[start..start + 1024];
+        if sample.contains(&0) {
+            return Ok(false);
+        }
+        if sample.iter().filter(|b| b.is_ascii_digit()).count() < 614 {
+            continue;
+        }
+        let mut dots = memchr::memchr_iter(b'.', sample);
+        let Some((first, second)) = dots.next().zip(dots.next()) else {
+            continue;
+        };
+        let stride = second - first;
+        if (5..votes.len()).contains(&stride) {
+            let pairs = sample
+                .iter()
+                .zip(&sample[stride..])
+                .filter(|&(x, y)| *x == b'.' && *y == b'.')
+                .count();
+            if pairs * stride >= 896 {
+                votes[stride] += 1;
+            }
+        }
+    }
+    let Some(stride) = votes.iter().position(|&v| v >= 3) else {
+        return Ok(false);
+    };
+    // Keep the actual winner, including the deeper searches on short
+    // parallel jobs. Reuse the worker slot for the transposition. Scratch
+    // holds only the incumbent plus a bounded candidate, including its tag.
+    let limit = best.min(raw.len() / 5);
+    let mut scratch = Vec::with_capacity(best + limit);
+    scratch.extend_from_slice(packed);
+    scratch.resize(best + limit, 0);
+    let mut decimal = short_decimal_encoder()?;
+    super::shuffle::forward_into(raw, stride, packed);
+    let candidate = decimal.compress_to_buffer(packed, &mut scratch[best + 1..]);
+    packed.clear();
+    if let Ok(n) = candidate
+        && n + 1 < best
+    {
+        scratch[best] = stride as u8;
+        packed.extend_from_slice(&scratch[best..best + 1 + n]);
+        return Ok(true);
+    }
+    packed.extend_from_slice(&scratch[..best]);
+    Ok(false)
+}
+
 fn direct_text(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<bool> {
     let Some(search) = text_search(raw, true) else {
         return Ok(false);
@@ -687,11 +746,15 @@ fn refine_decimal(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<()> {
     }) {
         return Ok(());
     }
+    compare_text(raw, packed, short_decimal_encoder()?)
+}
+
+fn short_decimal_encoder() -> io::Result<Compressor<'static>> {
     use zstd::zstd_safe::CParameter::{HashLog, MinMatch};
     let mut text = text_encoder(TextSearch::Decimal)?;
     text.set_parameter(HashLog(11))?;
     text.set_parameter(MinMatch(6))?;
-    compare_text(raw, packed, text)
+    Ok(text)
 }
 
 fn compare_text(raw: &[u8], packed: &mut Vec<u8>, mut text: Compressor<'_>) -> io::Result<()> {
@@ -1325,6 +1388,51 @@ mod tests {
         assert!(text_search(&rows, true).is_none());
         assert!(!direct_text(&rows, &mut out)?);
         assert!(out.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn decimal_lanes_keep_partial_records_and_the_size_bound() -> io::Result<()> {
+        use std::io::Write;
+        let mut packed = Vec::with_capacity(3 << 20);
+        let capacity = packed.capacity();
+        for width in [8, 10] {
+            let mut data = b"offset".to_vec();
+            for pair in noise(1 << 18).as_chunks::<2>().0 {
+                let value = u16::from_le_bytes(*pair) % 1000;
+                write!(data, "{:0digits$}.{value:03} ", 42, digits = width - 5)?;
+            }
+            data.extend_from_slice(b"42.");
+            let plain = short_decimal_encoder()?.compress(&data)?;
+            packed.clear();
+            packed.extend_from_slice(&plain);
+            assert!(fixed_decimals(&data, &mut packed)?);
+            assert_eq!(usize::from(packed[0]), width);
+            assert!(packed.len() < plain.len());
+            assert_eq!(packed.capacity(), capacity);
+            let lanes = zstd::bulk::decompress(&packed[1..], data.len())?;
+            assert!(super::super::shuffle::inverse(&lanes, width) == data);
+
+            // A tie, including the stride byte, must keep the original.
+            packed.fill(77);
+            let incumbent = packed.clone();
+            assert!(!fixed_decimals(&data, &mut packed)?);
+            assert_eq!(packed, incumbent);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn decimal_lanes_preserve_the_original_when_probes_mislead() -> io::Result<()> {
+        let mut data = noise(2 << 20);
+        for i in [1, 3, 5, 7] {
+            let start = (data.len() - 1024) * i / 8;
+            data[start..start + 1024].copy_from_slice(&b"123.456 ".repeat(128));
+        }
+        let incumbent = noise(1 << 19);
+        let mut out = incumbent.clone();
+        assert!(!fixed_decimals(&data, &mut out)?);
+        assert_eq!(out, incumbent);
         Ok(())
     }
 

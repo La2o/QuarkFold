@@ -8,6 +8,10 @@
 
 ![Public Silesia corpus by preset](silesia.svg)
 
+### Balanced after 0.13.0
+
+[The decimal-data comparison](decimal/README.md) uses a fresh 934-file snapshot. The candidate saved another 3.16 MB on the backup at both worker limits. Normal still made smaller backups. The Notes subset shrank by up to 48.8% at a cost in creation time and memory.
+
 ### Small after the preset sweep
 
 [The updated Small test](small/README.md) compares the revised writer against the previous one, Balanced and 7-Zip Ultra. The charts above preserve the original sweep. The follow-up uses a fresh snapshot and measures the optional faster restore setting separately.

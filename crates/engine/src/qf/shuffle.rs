@@ -27,10 +27,15 @@ pub(super) fn detect(raw: &[u8]) -> Option<usize> {
 
 pub(super) fn forward(raw: &[u8], stride: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(raw.len());
+    forward_into(raw, stride, &mut out);
+    out
+}
+
+pub(super) fn forward_into(raw: &[u8], stride: usize, out: &mut Vec<u8>) {
+    out.clear();
     for i in 0..stride {
         out.extend(raw[i..].iter().step_by(stride).copied());
     }
-    out
 }
 
 pub(super) fn inverse(raw: &[u8], stride: usize) -> Vec<u8> {
