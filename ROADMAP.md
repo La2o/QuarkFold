@@ -13,6 +13,9 @@
 
 ## Next update · Balanced creation and memory
 
+- [x] [Investigate where 7-Zip Normal wins](benchmarks/presets/diagnosis/README.md). Verified 58 archive restores and 24 Zstandard payloads. History mattered on source code. Match selection mattered more on binaries and Silesia. Two AVI files dominated the video result. These are standalone size tests.
+- [ ] Test bounded source matching using existing v6 references. The simulated 2 MiB frames had 8,015,872 raw bytes in repeated 4 KiB spans. Measure actual archive savings on two source trees and the full backup. Protect extraction speed and peak memory. Test match selection separately on binaries and Silesia.
+
 - [x] [Recheck the 934-file mix, CSV, Notes and Silesia](benchmarks/presets/reuse/README.md) against `1d4f272`. Compare existing backup, Notes and Silesia archives with 7-Zip Normal. A compressed row stream can now win even if the intermediate rows are large. Cache the first decimal trial, speed up eight-byte shuffling and reuse the row output buffer. Keep the existing v6 format.
 - [x] Reduce eight-worker backup creation peak from 199.24 to 185.78 MiB. Notes dropped from 99.98 to 77.55 MiB and single-worker Notes creation from 485.84 to 431.36 ms. The backup saved 460,088 bytes at both limits. All 800 frames in the 28 standalone category tests held size or shrank. Silesia stayed byte-identical.
 - [x] Pass 302 Windows workspace tests, 167 focused Linux tests and 84 generated checks. Verify selected CSV and Notes restores across both readers. Eight corrupt row-length restores left no output. Installed 0.13.0 read generated tables and fixed decimals in Balanced and Small.

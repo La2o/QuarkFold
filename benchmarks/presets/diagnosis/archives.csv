@@ -1,0 +1,59 @@
+dataset,mode,input_bytes,archive_bytes,method,verified
+AVI,balanced,111149056,108428866,v6,yes
+AVI,dict4,111149056,98984364,LZMA2:22,yes
+AVI,normal,111149056,94783370,LZMA2:25,yes
+Archives,balanced,83881850,70978769,v6,yes
+Archives,normal,83881850,79841873,LZMA2:25,yes
+Binaries,balanced,67108834,28038723,v6,yes
+Binaries,chunks4,67108834,22262839,LZMA2:22 BCJ,yes
+Binaries,dict4,67108834,22088485,LZMA2:22 BCJ,yes
+Binaries,fastparse,67108834,23523803,LZMA2:25 BCJ,yes
+Binaries,hashchain,67108834,22298293,LZMA2:25 BCJ,yes
+Binaries,independent,67108834,22247517,LZMA2:25 BCJ,yes
+Binaries,no_filters,67108834,21930348,LZMA2:25,yes
+Binaries,normal,67108834,21991691,LZMA2:25 BCJ,yes
+CSV,balanced,134217712,53032893,v6,yes
+CSV,normal,134217712,49728951,LZMA2:25,yes
+Images,balanced,40522455,20302968,v6,yes
+Images,normal,40522455,19585431,LZMA2:25,yes
+MP4,balanced,6290973,6291409,v6,yes
+MP4,dict4,6290973,6282054,LZMA2:22,yes
+MP4,normal,6290973,6282055,LZMA2:6m,yes
+Manuals,balanced,10351581,1647271,v6,yes
+Manuals,normal,10351581,1188354,LZMA2:12m,yes
+Notes,balanced,50331647,8111172,v6,yes
+Notes,normal,50331647,7437823,LZMA2:25,yes
+NumPy,balanced,67108860,28265951,v6,yes
+NumPy,normal,67108860,28160208,LZMA2:25,yes
+Office,balanced,100635388,74075904,v6,yes
+Office,normal,100635388,72650730,LZMA2:25,yes
+PDF,balanced,100661836,81594428,v6,yes
+PDF,normal,100661836,78801595,LZMA2:25,yes
+Packages,balanced,66707786,47226577,v6,yes
+Packages,normal,66707786,46899472,LZMA2:25,yes
+Parquet,balanced,100021796,69446701,v6,yes
+Parquet,normal,100021796,78843000,LZMA2:25,yes
+Python,balanced,33671778,1955584,v6,yes
+Python,normal,33671778,1353351,LZMA2:25,yes
+Source,balanced,67108864,7903078,v6,yes
+Source,chunks4,67108864,6698300,LZMA2:22,yes
+Source,dict4,67108864,6497934,LZMA2:22,yes
+Source,fastparse,67108864,4337336,LZMA2:25,yes
+Source,hashchain,67108864,4516342,LZMA2:25,yes
+Source,independent,67108864,6539036,LZMA2:12m,yes
+Source,normal,67108864,4055025,LZMA2:25,yes
+Video,balanced,117440029,114726199,v6,yes
+Video,chunks4,117440029,108103409,LZMA2:22,yes
+Video,dict4,117440029,105266106,LZMA2:22,yes
+Video,fastparse,117440029,102204478,LZMA2:25,yes
+Video,hashchain,117440029,101346153,LZMA2:25,yes
+Video,independent,117440029,101142954,LZMA2:25,yes
+Video,normal,117440029,101065412,LZMA2:25,yes
+silesia,balanced,211938580,61598670,v6,yes
+silesia,chunks4,211938580,51224823,LZMA2:22 BCJ,yes
+silesia,dict4,211938580,50066472,LZMA2:22 BCJ,yes
+silesia,fastparse,211938580,53142571,LZMA2:25 BCJ,yes
+silesia,hashchain,211938580,52331946,LZMA2:25 BCJ,yes
+silesia,independent,211938580,49266906,LZMA2:25 BCJ,yes
+silesia,no_filters,211938580,49569563,LZMA2:25,yes
+silesia,normal,211938580,49235391,LZMA2:25 BCJ,yes
