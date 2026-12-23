@@ -25,15 +25,27 @@ function Invoke-SetupCheck([string]$File) {
 $windows = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
 $modern = $windows.InstallationType -eq 'Client' -and [int]$windows.CurrentBuildNumber -ge 22000
 $family = 'La2o.QuarkFold.ExplorerPreview_s5jzf6qwcf2dg'
-function Get-ModernMenu {
-    Get-AppxPackage -Name La2o.QuarkFold.ExplorerPreview | Where-Object PackageFamilyName -eq $family
+$packageName = 'La2o.QuarkFold.ExplorerPreview'
+$thumbprint = $null
+$setupSignature = Get-AuthenticodeSignature -LiteralPath $installer.FullName
+if ($setupSignature.Status -ne 'NotSigned') {
+    . "$PSScriptRoot/sign.ps1"
+    $thumbprint = $setupSignature.SignerCertificate.Thumbprint
+    Assert-QuarkFoldAuthenticode -Path $installer.FullName -Thumbprint $thumbprint
+    $identity = Get-QuarkFoldMenuIdentity -Publisher $setupSignature.SignerCertificate.Subject
+    $family = $identity.Family
+    $packageName = $identity.Name
 }
-if ($modern -and (Get-ModernMenu)) { throw 'Existing Explorer package' }
+function Get-ModernMenu {
+    Get-AppxPackage -Name $packageName | Where-Object PackageFamilyName -eq $family
+}
+if ($modern -and (Get-AppxPackage -Name 'La2o.QuarkFold.Explorer*')) { throw 'Existing Explorer package' }
 function Assert-ModernMenu {
     if ((Get-ItemPropertyValue -LiteralPath $arp -Name ModernMenu) -ne [int]$modern) { throw 'Wrong menu requirement' }
     if (!$modern) { return }
     $package = Get-ModernMenu
     if (!$package -or $package.Status -ne 'Ok' -or $package.Version -ne "$version.0") { throw 'Registration missing or stale' }
+    if ($thumbprint -and $package.SignatureKind -notin 'Developer','Enterprise','Store') { throw 'Unsigned Explorer package' }
     $desktop = Join-Path $package.InstallLocation 'quarkfold-desktop.exe'
     if ((Get-FileHash $desktop).Hash -ne (Get-FileHash "$dir\quarkfold-desktop.exe").Hash) { throw 'Explorer desktop differs' }
 }
@@ -99,6 +111,11 @@ if ($entry.GetValue('MultiSelectModel') -ne 'Player' -or $entry.GetValue('Explor
     throw 'Missing multi-selection Explorer handler'
 }
 $dll = (Get-Item -LiteralPath "$server\InprocServer32").GetValue('')
+if ($thumbprint) {
+    foreach ($file in $dll, "$dir\Uninstall.exe", "$dir\quarkfold.exe", "$dir\quarkfold-desktop.exe") {
+        Assert-QuarkFoldAuthenticode -Path $file -Thumbprint $thumbprint
+    }
+}
 if ((Split-Path $dll -Parent) -ne $dir -or (Get-FileHash $dll).Hash -ne (Get-FileHash 'artifacts\explorer\QuarkFoldExplorer.dll').Hash) {
     throw 'Wrong Explorer command library'
 }

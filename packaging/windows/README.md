@@ -4,7 +4,9 @@
 
 ## Setup from 0.11.1
 
-On Windows 11, the modern File Explorer menu is part of the required program component. Setup and in-app updates check its status and version. If it needs installing or updating, Windows requests administrator approval for the embedded unsigned MSIX. Approve for the same Windows account. Cancelling stops the upgrade before the app is replaced. The checkbox affects only the classic menu. Uninstall removes the matching managed package. Portable ZIPs remain registration-free.
+On Windows 11, the modern File Explorer menu is part of the required program component. Setup and in-app updates check its status and version. The checkbox affects only the classic menu. Uninstall removes the matching managed package. Portable ZIPs remain registration-free.
+
+Current unsigned builds request Windows administrator approval to install or update the embedded Explorer package. Approve for the same Windows account. Cancelling stops the upgrade before the app is replaced. A build signed with a trusted Windows certificate uses per-user package installation and checks the signed menu before removing the old preview.
 
 ## Older packages through 0.11.0
 
@@ -44,4 +46,21 @@ Remove the main installation in **Settings → Apps → Installed apps**. For ol
 
 [Build instructions](../../README.md#development) · [Installer source](setup.nsi) · [Open with registration](associations.nsh) · [Explorer extension](explorer/command.cpp) · [Signing and update tests](UPDATES.md)
 
-The [installer integration test](test-install.ps1) upgrades a pinned predecessor, checks the installed payload and registry entries, switches classic menus off and on, then uninstalls. On Windows 11 clients it also checks the registered package and bundled desktop through reinstall and removal. Windows Server runners exercise only the classic menu. Run in a disposable profile. Before wide distribution, migrate the preview identity to a [trusted signed MSIX](https://learn.microsoft.com/en-us/windows/msix/package/unsigned-package).
+The [installer integration test](test-install.ps1) upgrades a pinned predecessor, checks the installed payload and registry entries, switches classic menus off and on, then uninstalls. On Windows 11 clients it also checks the registered package and bundled desktop through reinstall and removal. Windows Server runners exercise only the classic menu. Run in a disposable GitHub Actions profile.
+
+### Windows publisher signing
+
+Use PowerShell 7, the Windows SDK signing tools, NSIS and a trusted code-signing certificate in the build account's personal certificate store. Keep the private key in its provider. Set `QF_WINDOWS_THUMBPRINT` to the chosen certificate's 40-digit hexadecimal thumbprint in the release job.
+
+```powershell
+./packaging/windows/test-signing.ps1
+./packaging/windows/build.ps1 -SigningThumbprint $env:QF_WINDOWS_THUMBPRINT
+```
+
+The first command builds disposable MSIX and Setup fixtures and checks that a signing failure stops NSIS. It never installs or signs a file. Use `-MakeNSIS` to point to a portable compiler when necessary.
+
+The build requires a trusted certificate with the Code Signing usage and private key. It signs and verifies both apps, the Explorer DLL, MSIX, embedded uninstaller and final Setup using SHA-256 and RFC 3161 timestamps. An explicitly empty or invalid thumbprint stops the build. Omitting the parameter selects the existing unsigned development path. Discard all outputs from a failed build. Apply the [separate updater signature](UPDATES.md) to the final installer after Authenticode signing.
+
+The [signed MSIX publisher](https://learn.microsoft.com/en-us/windows/msix/package/sign-app-package-using-signtool) comes from the certificate subject. Windows derives the [family name](https://learn.microsoft.com/en-us/windows/win32/api/appmodel/nf-appmodel-packagefamilynamefromid) for `La2o.QuarkFold.Explorer`. Preserve this subject on renewal. A changed publisher needs a separate migration plan. The [unsigned preview](https://learn.microsoft.com/en-us/windows/msix/package/unsigned-package) retains its original name and unsigned publisher marker.
+
+Before shipping the first signed build, test it on a clean Windows 11 account and an account with the unsigned preview. Check that the signed family registers without a request for elevation, the preview disappears, the menu opens the expected desktop version and the classic menu has no duplicate. Repeat with an active preview job and retry after closing it. Verify signed upgrades and uninstall. An untrusted package must stop the upgrade without replacing the app or removing the preview.
