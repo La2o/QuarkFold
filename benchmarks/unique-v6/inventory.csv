@@ -1,0 +1,11 @@
+dataset,files,bytes,folders,zip_signatures
+backup,350,279029863,647,0
+binaries,33,5882026,96,0
+calgary,17,2738277,1,0
+canterbury,11,2810784,1,0
+documents,30,16592779,67,0
+mixed,127,69690686,319,0
+photos,51,16728093,84,0
+silesia,12,211938580,1,1
+source,82,16777202,180,0
+tables,38,16773970,85,0
