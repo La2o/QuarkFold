@@ -74,6 +74,22 @@ Each cell below gives the 0.14.0 median followed by the candidate median, using 
 
 Both hosts saved exactly 341,533 bytes with either CPU limit. The four-CPU Linux run took about 8.7% longer to create the archive. Windows full extraction took 2.4% longer on one CPU and 0.9% longer on four. Linux full extraction differed by less than 0.5% at either limit. The hosts do not establish a universal speed or memory improvement.
 
+## Older archives on Intel Mac
+
+The [Intel Mac run](https://github.com/La2o/QuarkFold/actions/runs/51391571958) used an Intel Core i7-8700B with four logical CPUs, macOS 15.8.3 and three compression or extraction workers. The [test](../readers-010/intel.py) built a v5 writer from `6761f0f`, a v6 writer from `daa9634` and the candidate from `64c26b4`. The early v6 reader is a **0.10.0** control here. For comparisons against 0.14.0, use the Windows and Linux section above.
+
+Each row holds the input archive fixed. We rotated six cases for twelve timed rounds after one warmup. Both hosts verified every restored file in all 78 cases apiece. The old v6 reader could open the new, smaller v6 archive. These are three-worker full extractions of Silesia, with no 7-Zip measurements.
+
+| Archive writer | Archive bytes on Mac | Reference reader | Reference median ms | Current median ms | Current faster | Median paired time change |
+|---|---:|---|---:|---:|---:|---:|
+| 0.3.0 v5 | 63,591,097 | 0.3.0 | 231.91 | 209.23 | 9/12 | −7.5% |
+| 0.10.0 v6 | 62,961,384 | 0.10.0 | 214.70 | 228.42 | 7/12 | −3.7% |
+| Candidate v6 | 56,069,891 | 0.10.0 | 204.74 | 200.80 | 6/12 | −1.1% |
+
+The older v6 archive took 6.4% longer using the two independent medians. Calculating the percentage change within each round first gives a 3.7% lower median time. The disagreement makes a speed claim unreliable. On the new archive the two readers split the rounds evenly on both the Mac and the local Linux repeat.
+
+[Mac measurements](hosted/intel.csv) · [Local Linux repeat](local/compat.csv) · [Rotation and writer checks](../readers-010/README.md)
+
 ## Reproduction notes
 
 - The local runs used an AMD Ryzen 7 9800X3D, Ubuntu 24.04 under WSL2, CPU 10 or CPUs 0, 2, 4, 6, 8, 10, 12 and 14. All archives, comparison data and extracted files stayed on tmpfs. The host was shared with other work, especially during the eight-worker fixed-archive test. This is a cached filesystem comparison. Use the hosted results to see the differences between verification, RAM output and regular filesystems.
