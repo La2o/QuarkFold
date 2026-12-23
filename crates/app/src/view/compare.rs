@@ -135,7 +135,7 @@ impl Report {
             ("Removed", c.amber),
             ("Unverified", c.muted),
         ];
-        ui.horizontal_wrapped(|ui| {
+        rtl::wrapped(ui, |ui| {
             ui.spacing_mut().button_padding = vec2(7., 5.);
             for (i, (label, color)) in categories.into_iter().enumerate() {
                 let n = self.groups[i].len();
@@ -165,15 +165,17 @@ impl Report {
                 .show_rows(ui, 20., rows.len(), |ui, range| {
                     for i in range {
                         let row = &rows[i];
-                        ui.horizontal(|ui| {
+                        rtl::row(ui, |ui| {
                             let sizes = row.sizes(ui.ctx());
                             let available = ui.available_width();
                             ui.add_sized(
                                 [available - 225., 20.],
-                                Label::new(row.path.as_str()).truncate().halign(Align::LEFT),
+                                Label::new(row.path.as_str())
+                                    .truncate()
+                                    .halign(Flow::new(ui.ctx()).align().x()),
                             )
                             .on_hover_text(row.path.as_str());
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
                                 let response = ui.add(
                                     Label::new(RichText::new(sizes).color(c.muted)).truncate(),
                                 );
@@ -230,7 +232,7 @@ impl Compare {
     }
 
     fn choose(&mut self, ui: &mut Ui, folder: &Path) {
-        ui.columns(2, |cols| {
+        rtl::columns(ui, 2, |cols| {
             for (i, key) in ["Earlier archive", "Later archive"].into_iter().enumerate() {
                 let col = &mut cols[i];
                 let title = tr(col.ctx(), key);
@@ -283,7 +285,7 @@ impl Compare {
             if same {
                 ui.colored_label(c.amber, tr(ctx, "Choose two different archives."));
             } else if busy {
-                ui.horizontal(|ui| {
+                rtl::row(ui, |ui| {
                     ui.spinner();
                     ui.label(tr(ctx, "Comparing backups…"));
                 });

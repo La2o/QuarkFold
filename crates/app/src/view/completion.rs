@@ -86,7 +86,7 @@ impl Report {
             )
         };
         frame(c.paper, 12, c.line).show(ui, |ui| {
-            ui.columns(3, |cols| {
+            rtl::columns(ui, 3, |cols| {
                 for (col, (title, value, color)) in cols.iter_mut().zip([
                     ("Original size", size(bytes), c.ink),
                     (change, saved, color),
@@ -128,7 +128,7 @@ impl Report {
                 ui.end_row();
             });
         ui.add_space(8.);
-        ui.horizontal(|ui| {
+        rtl::row(ui, |ui| {
             ui.colored_label(c.muted, tr(ui.ctx(), "Verification"));
             if self.passed {
                 ui.colored_label(c.green, tr(ui.ctx(), "Test passed"));

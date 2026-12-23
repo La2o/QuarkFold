@@ -7,6 +7,8 @@ pub(crate) enum Column {
     Size,
 }
 
+pub(super) const TYPE_OFFSET: f32 = 250.;
+
 pub(super) fn kind(path: &Path) -> String {
     if hybrid_path(path) {
         "Q6LAB".into()
@@ -67,7 +69,8 @@ impl App {
 
     pub(super) fn header(&mut self, ui: &mut Ui, c: Palette) -> f32 {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.), Sense::hover());
-        let type_x = r.right() - 250.;
+        let flow = Flow::new(ui.ctx());
+        let type_x = r.right() - TYPE_OFFSET;
         ui.painter().rect_filled(r, 0., c.surface);
         for (key, title, start, end) in [
             (Column::Name, "Name", r.left() + 8., type_x - 12.),
@@ -75,6 +78,7 @@ impl App {
             (Column::Size, "Size", r.right() - 134., r.right() - 10.),
         ] {
             let bounds = Rect::from_x_y_ranges(start..=end, r.y_range()).shrink2(vec2(0., 3.));
+            let bounds = flow.rect(r, bounds);
             let response = ui.interact(bounds, ui.id().with(title), Sense::click());
             let title = tr(ui.ctx(), title);
             response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, title));
@@ -90,9 +94,16 @@ impl App {
             let arrow = active.filter(|s| s.0 == key);
             let color = if arrow.is_some() { c.blue } else { c.muted };
             let y = r.center().y;
-            let right = key == Column::Size;
+            let right = (key == Column::Size) != flow.rtl;
             let label = ui.painter().text(
-                pos2(if right { end - 14. } else { start + 12. }, y),
+                pos2(
+                    if right {
+                        bounds.right() - 14.
+                    } else {
+                        bounds.left() + 12.
+                    },
+                    y,
+                ),
                 if right {
                     Align2::RIGHT_CENTER
                 } else {

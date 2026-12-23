@@ -112,10 +112,10 @@ fn body(ui: &mut Ui, r: &mut Running, c: Palette) {
 
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), 26.),
-        Layout::right_to_left(Align::Center),
+        rtl::trailing(ui.ctx()),
         |ui| {
             ui.strong(percent);
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.with_layout(Flow::new(ui.ctx()).layout(), |ui| {
                 let phase = tr(ui.ctx(), state);
                 ui.add(Label::new(RichText::new(phase).color(color)).truncate())
                     .on_hover_text(phase);
@@ -131,18 +131,22 @@ fn body(ui: &mut Ui, r: &mut Running, c: Palette) {
         ui.label(tr(ui.ctx(), "Selected files"));
     }
     ui.add_space(5.);
-    ui.horizontal(|ui| {
+    rtl::row(ui, |ui| {
         let width = (ui.available_width() - 120.) / 2.;
         for (key, value) in [("Speed", speed), ("Time left in phase", left)] {
-            ui.allocate_ui_with_layout(vec2(width, 40.), Layout::top_down(Align::Min), |ui| {
-                let label = tr(ui.ctx(), key);
-                ui.add(Label::new(RichText::new(label).size(12.).color(c.muted)).truncate())
-                    .on_hover_text(label);
-                ui.add(Label::new(RichText::new(&value).strong()).truncate())
-                    .on_hover_text(value);
-            });
+            ui.allocate_ui_with_layout(
+                vec2(width, 40.),
+                Layout::top_down(Flow::new(ui.ctx()).align().x()),
+                |ui| {
+                    let label = tr(ui.ctx(), key);
+                    ui.add(Label::new(RichText::new(label).size(12.).color(c.muted)).truncate())
+                        .on_hover_text(label);
+                    ui.add(Label::new(RichText::new(&value).strong()).truncate())
+                        .on_hover_text(value);
+                },
+            );
         }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
             queue::pause_button(ui, r);
         });
     });

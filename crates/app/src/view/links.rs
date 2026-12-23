@@ -13,7 +13,7 @@ impl App {
             self.links = LinkPolicy::Reject;
         }
         ui.add_space(5.);
-        ui.horizontal(|ui| {
+        rtl::row(ui, |ui| {
             ui.strong(tr(ui.ctx(), "Links"));
             ui.selectable_value(
                 &mut self.links,
@@ -33,7 +33,10 @@ impl App {
                 );
             })
             .response
-            .on_disabled_hover_text("Choose a TAR format to preserve supported links.");
+            .on_disabled_hover_text(tr(
+                ui.ctx(),
+                "Choose a TAR format to preserve supported links.",
+            ));
         });
         let help = match self.links {
             LinkPolicy::Preserve if extracting => {
@@ -63,9 +66,10 @@ impl App {
         let response = dialog(ctx, "skipped-links", c).show(ctx, |ui| {
             ui.set_width(465.);
             dialog_title(ui, Icon::Box, "Skipped links", c);
-            ui.label(format!(
-                "{} linked items were omitted from this job.",
-                self.skipped.len()
+            ui.label(locale::render(
+                ctx,
+                "{0} linked items were omitted from this job.",
+                &[&self.skipped.len().to_string()],
             ));
             ui.add_space(6.);
             ScrollArea::vertical().max_height(210.).show_rows(

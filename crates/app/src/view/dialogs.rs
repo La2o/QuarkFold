@@ -12,7 +12,7 @@ pub(super) fn dialog(ctx: &Context, id: &'static str, c: Palette) -> Modal {
 }
 
 pub(super) fn dialog_title(ui: &mut Ui, icon: Icon, title: &str, c: Palette) {
-    ui.horizontal(|ui| {
+    rtl::row(ui, |ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.), Sense::hover());
         ui.painter().rect_filled(rect, 9., c.pale);
         draw(ui.painter(), rect.center(), icon, 20., c.blue);
@@ -26,19 +26,22 @@ pub(super) fn action_row(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
     ui.add_space(8.);
     ui.separator();
     ui.add_space(6.);
-    ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), f);
+    rtl::row(ui, |ui| {
+        ui.with_layout(rtl::trailing(ui.ctx()), f);
     });
 }
 
 pub(super) fn selection(ui: &mut Ui, paths: &[PathBuf], c: Palette) {
     let mut text = filename(&paths[0]);
     if paths.len() > 1 {
-        text = format!(
-            "{} items   ·   {} and {} more",
-            paths.len(),
-            text,
-            paths.len() - 1
+        text = locale::render(
+            ui.ctx(),
+            "{0} items   ·   {1} and {2} more",
+            &[
+                &paths.len().to_string(),
+                &text,
+                &(paths.len() - 1).to_string(),
+            ],
         );
     }
     ui.add(Label::new(RichText::new(text).color(c.muted)).truncate())
@@ -47,7 +50,11 @@ pub(super) fn selection(ui: &mut Ui, paths: &[PathBuf], c: Palette) {
                 ui.label(p.display().to_string());
             }
             if paths.len() > 10 {
-                ui.label(format!("{} more items", paths.len() - 10));
+                ui.label(locale::render(
+                    ui.ctx(),
+                    "{0} more items",
+                    &[&(paths.len() - 10).to_string()],
+                ));
             }
         });
     ui.add_space(8.);
@@ -77,7 +84,7 @@ pub(super) fn preset_selector(
 ) -> bool {
     let mut clicked = false;
     let width = (ui.available_width() - ui.spacing().item_spacing.x * 2.) / 3.;
-    ui.horizontal(|ui| {
+    rtl::row(ui, |ui| {
         for (preset, label, help) in [
             (Preset::Fast, "Fast", "Spend less time compressing"),
             (
@@ -123,10 +130,10 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
         .stream
         .unwrap_or_else(|| (logical, r.job.total.load(Relaxed)));
     let cancelling = r.job.cancelled.load(Relaxed);
-    ui.horizontal(|ui| {
+    rtl::row(ui, |ui| {
         ui.add(Spinner::new().size(20.).color(c.blue));
         ui.label(RichText::new(tr(ui.ctx(), r.label)).size(19.).strong());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
             super::compact::toggle(ui, r);
             if let Some(f) = p.format {
                 ui.label(
@@ -145,7 +152,7 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
         });
     });
     ui.add_space(6.);
-    ui.horizontal(|ui| {
+    rtl::row(ui, |ui| {
         let phase = if cancelling {
             "Cancelling…"
         } else if paused {
@@ -156,14 +163,24 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
             p.phase
         };
         ui.colored_label(c.blue, tr(ui.ctx(), phase));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
             if let Some((i, _)) = p.active.first() {
-                let mut counter = format!("Item {i}");
-                if p.items > 0 {
-                    counter.push_str(&format!(" of {}", p.items));
-                }
+                let mut counter = if p.items > 0 {
+                    locale::render(
+                        ui.ctx(),
+                        "Item {0} of {1}",
+                        &[&i.to_string(), &p.items.to_string()],
+                    )
+                } else {
+                    locale::render(ui.ctx(), "Item {0}", &[&i.to_string()])
+                };
                 if p.active.len() > 1 {
-                    counter.push_str(&format!("   ·   {} in parallel", p.active.len()));
+                    counter.push_str("   ·   ");
+                    counter.push_str(&locale::render(
+                        ui.ctx(),
+                        "{0} in parallel",
+                        &[&p.active.len().to_string()],
+                    ));
                 }
                 ui.label(RichText::new(counter).size(13.).color(c.muted));
             }
@@ -178,7 +195,7 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
     let title = path
         .as_deref()
         .map(filename)
-        .unwrap_or_else(|| "Selected files".to_owned());
+        .unwrap_or_else(|| tr(ui.ctx(), "Selected files").to_owned());
     let folder = path
         .as_deref()
         .and_then(Path::parent)
@@ -204,16 +221,19 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
                         .fill(c.green),
                 );
                 ui.label(
-                    RichText::new(format!(
-                        "Current file   ·   {} of {}   ·   {:.1}%",
-                        size(bytes),
-                        size(length),
-                        part * 100.
+                    RichText::new(locale::render(
+                        ui.ctx(),
+                        "Current file   ·   {0} of {1}   ·   {2}",
+                        &[&size(bytes), &size(length), &format!("{:.1}%", part * 100.)],
                     ))
                     .size(13.)
                     .color(c.muted),
                 )
-                .on_hover_text(format!("{bytes} of {length} bytes"));
+                .on_hover_text(locale::render(
+                    ui.ctx(),
+                    "{0} of {1} bytes",
+                    &[&bytes.to_string(), &length.to_string()],
+                ));
             }
         })
         .response
@@ -235,7 +255,7 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
     let quiet = r.activity.quiet_seconds(&p, logical, elapsed);
     let estimate = r.estimate.observe(p.phase, p.format, total, done, elapsed);
     ui.add(ProgressBar::new(fraction).desired_height(8.).fill(ACCENT));
-    ui.horizontal(|ui| {
+    rtl::row(ui, |ui| {
         if total > 0 {
             let percent = if done >= total {
                 100
@@ -243,17 +263,21 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
                 (fraction * 100.).min(99.) as u32
             };
             ui.strong(format!("{percent}%"));
-            let unit = if p.stream.is_some() {
-                "read from archive"
+            let template = if p.stream.is_some() {
+                "{0} of {1} read from archive"
             } else {
-                "processed"
+                "{0} of {1} processed"
             };
-            ui.label(format!("{} of {} {unit}", size(done), size(total)));
+            ui.label(locale::render(
+                ui.ctx(),
+                template,
+                &[&size(done), &size(total)],
+            ));
         } else {
-            ui.label(format!("{} processed", size(done)));
+            ui.label(locale::render(ui.ctx(), "{0} processed", &[&size(done)]));
         }
         if !paused && let Some((rate, _)) = estimate {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
                 ui.colored_label(c.muted, format!("{}/s", size(rate)));
             });
         }
@@ -269,30 +293,45 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
         tr(ui.ctx(), "Estimating…").to_owned()
     };
     let metric = |ui: &mut Ui, title: &str, text: String, color: Color32| {
-        ui.horizontal(|ui| {
+        rtl::row(ui, |ui| {
             ui.colored_label(c.muted, tr(ui.ctx(), title));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
                 ui.label(RichText::new(text).strong().color(color));
             });
         })
         .response
     };
-    ui.columns(2, |cols| {
+    rtl::columns(ui, 2, |cols| {
         let secs = elapsed.as_secs();
-        metric(&mut cols[0], "Elapsed", format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60), c.ink);
-        metric(&mut cols[1], "Time left in phase", left, c.blue)
-            .on_hover_text("Estimated from recent throughput. Later steps can take additional time.");
+        metric(
+            &mut cols[0],
+            "Elapsed",
+            format!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60),
+            c.ink,
+        );
+        metric(&mut cols[1], "Time left in phase", left, c.blue).on_hover_text(tr(
+            cols[1].ctx(),
+            "Estimated from recent throughput. Later steps can take additional time.",
+        ));
         if let Some(packed) = p.archive_bytes {
             let available = packed > 0 && done > 0;
-            let value = if available { ratio(packed, done) } else { "—".into() };
+            let value = if available {
+                ratio(packed, done)
+            } else {
+                "—".into()
+            };
             metric(&mut cols[0], "Archive written", size(packed), c.ink);
             metric(&mut cols[1], "Compression ratio", value, if available && packed < done { c.green } else { c.ink })
-                .on_hover_text("Archive bytes written divided by input processed so far. Buffered data can change this estimate. Lower is smaller.");
+                .on_hover_text(tr(cols[1].ctx(), "Archive bytes written divided by input processed so far. Buffered data can change this estimate. Lower is smaller."));
         }
     });
     let reused = r.job.reused_bytes();
     if reused > 0 {
-        ui.small(format!("Reused {} from verified checkpoints", size(reused)));
+        ui.small(locale::render(
+            ui.ctx(),
+            "Reused {0} from verified checkpoints",
+            &[&size(reused)],
+        ));
     }
     action_row(ui, |ui| {
         if ui
@@ -305,24 +344,24 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
         if r.creating {
             hide = ui.button(tr(ui.ctx(), return_label)).clicked();
         }
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        ui.with_layout(Flow::new(ui.ctx()).layout(), |ui| {
             let (status, color) = if cancelling {
-                ("Stopping work and cleaning up…".to_owned(), c.muted)
+                (tr(ui.ctx(), "Stopping work and cleaning up…").to_owned(), c.muted)
             } else if paused {
-                ("Paused".to_owned(), c.amber)
+                (tr(ui.ctx(), "Paused").to_owned(), c.amber)
             } else if quiet >= 5 {
-                (format!("Last progress change {} ago", crate::estimate::remaining(quiet)), c.amber)
+                (locale::render(ui.ctx(), "Last progress change {0} ago", &[&crate::estimate::remaining(quiet)]), c.amber)
             } else if total > done {
-                let unit = if p.stream.is_some() { "left to read" } else { "left in this phase" };
-                (format!("{} {unit}", size(total - done)), c.muted)
+                let template = if p.stream.is_some() { "{0} left to read" } else { "{0} left in this phase" };
+                (locale::render(ui.ctx(), template, &[&size(total-done)]), c.muted)
             } else if total > 0 {
-                ("All bytes processed in this phase".to_owned(), c.green)
+                (tr(ui.ctx(), "All bytes processed in this phase").to_owned(), c.green)
             } else {
-                ("Waiting for a total…".to_owned(), c.muted)
+                (tr(ui.ctx(), "Waiting for a total…").to_owned(), c.muted)
             };
             let response = ui.add(Label::new(RichText::new(status).size(13.).color(color)).truncate());
             if quiet >= 5 && !cancelling && !paused {
-                response.on_hover_text("The file, phase and byte counters have not changed. Compression and disk writes can take time between updates.");
+                response.on_hover_text(tr(ui.ctx(), "The file, phase and byte counters have not changed. Compression and disk writes can take time between updates."));
             }
         });
     });
@@ -334,18 +373,23 @@ pub(super) fn preview_card(ui: &mut Ui, p: quarkfold_engine::Preview, c: Palette
     let savings = |n: u64| (1. - n as f64 / p.bytes as f64) * 100.;
     let (min, max) = p.packed;
     let change = if min == p.bytes && max == p.bytes {
-        "Same size".into()
+        tr(ui.ctx(), "Same size").into()
     } else if min >= p.bytes {
-        format!("Up to {:.1}% larger", -savings(max))
+        locale::render(
+            ui.ctx(),
+            "Up to {0} larger",
+            &[&format!("{:.1}%", -savings(max))],
+        )
     } else if max > p.bytes {
-        "May grow".to_owned()
+        tr(ui.ctx(), "May grow").to_owned()
     } else {
-        format!(
-            "{} saved",
-            range(
+        locale::render(
+            ui.ctx(),
+            "{0} saved",
+            &[&range(
                 format!("{:.1}%", savings(max).min(99.9)),
-                format!("{:.1}%", savings(min).min(99.9))
-            )
+                format!("{:.1}%", savings(min).min(99.9)),
+            )],
         )
     };
     let duration = range(
@@ -356,7 +400,7 @@ pub(super) fn preview_card(ui: &mut Ui, p: quarkfold_engine::Preview, c: Palette
     ui.add_space(5.);
     Frame::new().fill(c.paper).inner_margin(8).corner_radius(7.).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.columns(3, |cols| {
+        rtl::columns(ui, 3, |cols| {
             for (col, (label, value, color)) in cols.iter_mut().zip([
                 ("Estimated size", packed, c.blue),
                 ("Space change", change, if max < p.bytes { c.green } else { c.amber }),
@@ -366,8 +410,8 @@ pub(super) fn preview_card(ui: &mut Ui, p: quarkfold_engine::Preview, c: Palette
                 col.add(Label::new(RichText::new(&value).size(13.).strong().color(color)).truncate()).on_hover_text(value);
             }
         });
-        ui.add(Label::new(RichText::new(format!("Sampled {} of {}   ·   Excludes encryption and output I/O", size(p.sampled), size(p.bytes))).color(c.muted).size(12.)).truncate())
-            .on_hover_text("Rough projections from sample reads and compression. File mix, metadata, duplicates, parallel work and drive speed can move the result outside this range. Queue wait excluded.");
+        ui.add(Label::new(RichText::new(locale::render(ui.ctx(), "Sampled {0} of {1}   ·   Excludes encryption and output I/O", &[&size(p.sampled), &size(p.bytes)])).color(c.muted).size(12.)).truncate())
+            .on_hover_text(tr(ui.ctx(), "Rough projections from sample reads and compression. File mix, metadata, duplicates, parallel work and drive speed can move the result outside this range. Queue wait excluded."));
     });
 }
 
@@ -499,18 +543,18 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
                 for m in results {
                     let packed = m.summary.packed;
                     if m.format == Format::Qf {
-                        ui.strong("QFold v6").on_hover_text(".qfold · Indexed archive");
+                        ui.strong("QFold v6").on_hover_text(tr(ui.ctx(), ".qfold · Indexed archive"));
                     } else {
                         ui.strong(format!(".{}", m.format.ext()))
                             .on_hover_text(m.format.method());
                     }
                     for (rate, best, elapsed, action) in [
-                        (m.create_mib_per_sec(), fastest, m.packing, "Created"),
-                        (m.test_mib_per_sec(), quickest_test, m.testing, "Verified"),
+                        (m.create_mib_per_sec(), fastest, m.packing, "Created in {0} · Original size divided by elapsed time"),
+                        (m.test_mib_per_sec(), quickest_test, m.testing, "Verified in {0} · Original size divided by elapsed time"),
                     ] {
                         value(ui, rate.map_or_else(|| "—".into(), |r| format!("{r:.2}")),
                               rate.is_some() && rate == best && original != 0)
-                            .on_hover_text(format!("{action} in {} · Original size divided by elapsed time", time_label(elapsed)));
+                            .on_hover_text(locale::render(ui.ctx(), action, &[&time_label(elapsed)]));
                         ui.colored_label(c.muted, format!("{:.2}", elapsed.as_secs_f64() * 1000.));
                     }
                     let (rect, _) = ui.allocate_exact_size(vec2(90., 8.), Sense::hover());
@@ -526,7 +570,7 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
                         if packed == smallest { c.green } else { c.blue },
                     );
                     value(ui, size(packed), packed == smallest)
-                        .on_hover_text(format!("{packed} bytes"));
+                        .on_hover_text(locale::render(ui.ctx(), "{0} bytes", &[&packed.to_string()]));
                     if original == 0 {
                         ui.label("—");
                     } else {
@@ -537,7 +581,7 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
                     }
                     let rate = m.saved_mib_per_sec();
                     value(ui, rate.map_or_else(|| "—".into(), |r| format!("{r:.2}")), rate.is_some() && rate == best_rate)
-                        .on_hover_text("Original size minus archive size, divided by creation time. Negative values mean the archive grew.");
+                        .on_hover_text(tr(ui.ctx(), "Original size minus archive size, divided by creation time. Negative values mean the archive grew."));
                     ui.end_row();
                 }
             });
@@ -554,12 +598,21 @@ impl App {
             None => "Applies to ZIP, QFold and Zstandard.",
         };
         let threads = self.available_threads;
-        ui.horizontal(|ui| {
+        rtl::row(ui, |ui| {
             ui.checkbox(&mut self.max_cpu, tr(ui.ctx(),"Max CPU"))
-                .on_hover_text(format!("Request up to {threads} CPU threads instead of {}. Uses more power and memory. Choose Fast for less compression work.", threads.min(8)));
-            ui.label(RichText::new(tr(ui.ctx(),if threads <= 8 {
-                "Already using the available thread limit."
-            } else { hint })).color(c.muted).size(12.));
+                .on_hover_text(locale::render(ui.ctx(), "Request up to {0} CPU threads instead of {1}. Uses more power and memory. Choose Fast for less compression work.", &[&threads.to_string(), &threads.min(8).to_string()]));
+            ui.label(
+                RichText::new(tr(
+                    ui.ctx(),
+                    if threads <= 8 {
+                        "Already using the available thread limit."
+                    } else {
+                        hint
+                    },
+                ))
+                .color(c.muted)
+                .size(12.),
+            );
         });
     }
 
@@ -569,7 +622,7 @@ impl App {
             return;
         }
         ui.add_space(6.);
-        ui.horizontal(|ui| {
+        rtl::row(ui, |ui| {
             let label = if self.checkpoint.is_some() {
                 "Change folder…"
             } else {
@@ -577,9 +630,10 @@ impl App {
             };
             if ui.button(tr(ui.ctx(), label)).clicked()
                 && let Some(folder) = FileDialog::new()
-                    .set_title(
+                    .set_title(tr(
+                        ui.ctx(),
                         "Choose a private folder outside the inputs for unencrypted checkpoints",
-                    )
+                    ))
                     .pick_folder()
             {
                 self.checkpoint = Some(folder.join("QuarkFold-checkpoints"));
@@ -599,23 +653,27 @@ impl App {
         if let Some(path) = &self.checkpoint {
             ui.add(Label::new(RichText::new(path.display().to_string()).size(12.)).truncate())
                 .on_hover_text(path.display().to_string());
-            ui.small("To retry, choose the same inputs, settings and parent folder. Remove the QuarkFold-checkpoints folder when finished.");
+            ui.small(tr(ui.ctx(), "To retry, choose the same inputs, settings and parent folder. Remove the QuarkFold-checkpoints folder when finished."));
         }
     }
 
     pub(super) fn creation_options(&mut self, ui: &mut Ui, c: Palette) {
-        ui.horizontal(|ui| {
+        rtl::row(ui, |ui| {
             ui.strong(tr(ui.ctx(), "Archive format"));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
                 let enabled = self.protect || self.format.is_some_and(Format::supports_password);
                 ui.add_enabled(
                     enabled,
                     Checkbox::new(&mut self.protect, tr(ui.ctx(), "Protect with password")),
                 )
-                .on_hover_text("Set a password after you choose where to save the archive.")
-                .on_disabled_hover_text(
+                .on_hover_text(tr(
+                    ui.ctx(),
+                    "Set a password after you choose where to save the archive.",
+                ))
+                .on_disabled_hover_text(tr(
+                    ui.ctx(),
                     "Select ZIP, 7Z or QuarkFold to enable password protection.",
-                );
+                ));
             });
         });
         let previous = (self.format, self.preset);
@@ -675,6 +733,7 @@ impl App {
                     .custom_level
                     .unwrap_or_else(|| format.compression_level(self.preset).unwrap());
                 ui.add_space(4.);
+                // Keep the endpoints on the same sides as egui's numeric slider.
                 ui.horizontal(|ui| {
                     ui.strong(tr(ui.ctx(), "Level"));
                     ui.add_sized(
@@ -753,17 +812,21 @@ impl App {
             ui.add_space(8.);
             if let Some(choice) = self.recommendation {
                 ui.label(
-                    RichText::new(format!(
-                        "Recommended   .{}   ·   {}",
-                        choice.format.ext(),
-                        choice.method()
+                    RichText::new(locale::render(
+                        ui.ctx(),
+                        "Recommended   {0}   ·   {1}",
+                        &[&format!(".{}", choice.format.ext()), choice.method()],
                     ))
                     .color(c.blue)
                     .strong(),
                 );
                 ui.label(choice.reason);
                 if choice.sampled > 0 {
-                    ui.small(format!("Sampled {}", size(choice.sampled as u64)));
+                    ui.small(locale::render(
+                        ui.ctx(),
+                        "Sampled {0}",
+                        &[&size(choice.sampled as u64)],
+                    ));
                 }
             } else {
                 ui.label(tr(
@@ -774,12 +837,18 @@ impl App {
         }
         if self.format == Some(Format::Qf) {
             ui.add_space(8.);
-            ui.horizontal(|ui| {
+            rtl::row(ui, |ui| {
                 ui.strong(tr(ui.ctx(), "Find repeats"));
                 ui.selectable_value(&mut self.thorough, false, tr(ui.ctx(), "Quick check"))
-                    .on_hover_text("Sample eligible files to avoid unnecessary scans.");
+                    .on_hover_text(tr(
+                        ui.ctx(),
+                        "Sample eligible files to avoid unnecessary scans.",
+                    ));
                 ui.selectable_value(&mut self.thorough, true, tr(ui.ctx(), "Thorough"))
-                    .on_hover_text("Check every eligible file for matching sections.");
+                    .on_hover_text(tr(
+                        ui.ctx(),
+                        "Check every eligible file for matching sections.",
+                    ));
             });
             let hint = if self.thorough {
                 "Checks more of each file. Useful for backups with small edits."
@@ -787,11 +856,17 @@ impl App {
                 "Checks a sample. May miss repeated parts of edited files."
             };
             ui.label(RichText::new(tr(ui.ctx(), hint)).size(13.).color(c.muted));
-            ui.horizontal(|ui| {
-                ui.strong(tr(ui.ctx(),"Memory target"));
-                for (budget, label) in [(0, "Auto"), (64,"64 MiB"), (128,"128 MiB"), (256,"256 MiB"), (512,"512 MiB")] {
+            rtl::row(ui, |ui| {
+                ui.strong(tr(ui.ctx(), "Memory target"));
+                for (budget, label) in [
+                    (0, "Auto"),
+                    (64, "64 MiB"),
+                    (128, "128 MiB"),
+                    (256, "256 MiB"),
+                    (512, "512 MiB"),
+                ] {
                     ui.selectable_value(&mut self.memory_mib, budget, tr(ui.ctx(),label))
-                        .on_hover_text("Applies to QFold creation and extraction this session. Lower targets use fewer concurrent models. Auto targets 256 MiB for Small creation and 128 MiB for v6 extraction. Total memory can be higher.");
+                        .on_hover_text(tr(ui.ctx(), "Applies to QFold creation and extraction this session. Lower targets use fewer concurrent models. Auto targets 256 MiB for Small creation and 128 MiB for v6 extraction. Total memory can be higher."));
                 }
             });
             ui.colored_label(

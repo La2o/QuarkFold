@@ -50,7 +50,7 @@ fn selected_members(rows: &[Entry], names: &[String]) -> Vec<usize> {
 }
 
 fn member_row(ui: &mut Ui, c: Palette, e: &Entry) {
-    ui.horizontal(|ui| {
+    rtl::row(ui, |ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.), Sense::hover());
         let (icon, color) = if e.dir {
             (Icon::Folder, c.amber)
@@ -61,11 +61,13 @@ fn member_row(ui: &mut Ui, c: Palette, e: &Entry) {
         let width = (ui.available_width() - 104.).max(1.);
         ui.add_sized(
             [width, 20.],
-            Label::new(e.name.as_str()).truncate().halign(Align::Min),
+            Label::new(e.name.as_str())
+                .truncate()
+                .halign(Flow::new(ui.ctx()).align().x()),
         )
         .on_hover_text(e.name.as_str());
         if !e.dir {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
                 ui.colored_label(c.muted, size(e.size));
             });
         }
@@ -83,7 +85,7 @@ impl Contents {
             } => {
                 let rows = listing.as_deref().unwrap_or(browser);
                 let count = subset.as_ref().map_or(rows.len(), Vec::len);
-                ui.horizontal_wrapped(|ui| {
+                rtl::wrapped(ui, |ui| {
                     ui.label(format!("{}  {count}", tr(ctx, "Items")));
                     ui.separator();
                     ui.label(tr(ctx, "Space needed"));
@@ -111,7 +113,7 @@ impl Contents {
                 Some(*bytes)
             }
             Contents::Reading(_) => {
-                ui.horizontal(|ui| {
+                rtl::row(ui, |ui| {
                     ui.spinner();
                     ui.label(tr(ctx, "Reading archive"));
                 });
@@ -343,7 +345,7 @@ impl App {
             ui.set_width(580.);
             dialog_title(ui, Icon::Extract, "Restore preview", c);
             selection(ui, std::slice::from_ref(&restore.archive), c);
-            ui.horizontal(|ui| {
+            rtl::row(ui, |ui| {
                 ui.strong(tr(ctx, "Destination"));
                 if ui.button(tr(ctx, "Change folder…")).clicked()
                     && let Some(path) = FileDialog::new()

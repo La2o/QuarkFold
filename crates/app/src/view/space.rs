@@ -315,7 +315,7 @@ fn top_items(ui: &mut Ui, title: &str, items: &[Item], total: u64, c: Palette) {
     ui.add_space(8.);
     ui.strong(tr(ui.ctx(), title));
     for (bytes, path) in items {
-        ui.horizontal(|ui| {
+        rtl::row(ui, |ui| {
             let width = (ui.available_width() - 238.).max(85.);
             ui.add_sized([width, 18.], Label::new(filename(path)).truncate())
                 .on_hover_text(path.display().to_string());
@@ -341,7 +341,7 @@ impl Report {
         .into_iter()
         .zip(self.groups)
         {
-            ui.horizontal(|ui| {
+            rtl::row(ui, |ui| {
                 let width = (ui.available_width() - 238.).max(85.);
                 ui.add_sized([width, 18.], Label::new(tr(ui.ctx(), label)).truncate())
                     .on_hover_text(tr(ui.ctx(), label));
@@ -356,7 +356,7 @@ impl Report {
         }
         ui.add_space(5.);
         ui.separator();
-        ui.horizontal_wrapped(|ui| {
+        rtl::wrapped(ui, |ui| {
             ui.strong(tr(ui.ctx(), "Identical copies"));
             ui.colored_label(
                 c.violet,
@@ -433,7 +433,7 @@ impl App {
             dialog_title(ui, Icon::Bench, "Space breakdown", c);
             let files = space.progress.files.load(Relaxed);
             if let Some(report) = &space.report {
-                ui.horizontal_wrapped(|ui| {
+                rtl::wrapped(ui, |ui| {
                     ui.strong(format!(
                         "{}  ·  {} {}",
                         size(report.total),
@@ -454,7 +454,7 @@ impl App {
                     .max_height((ctx.content_rect().height() - 234.).clamp(90., 455.))
                     .show(ui, |ui| report.show(ui, c));
             } else if pending {
-                ui.horizontal(|ui| {
+                rtl::row(ui, |ui| {
                     ui.spinner();
                     let checking = space.progress.checking.load(Relaxed);
                     if checking == 0 {
