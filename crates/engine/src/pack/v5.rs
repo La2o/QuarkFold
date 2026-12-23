@@ -48,10 +48,11 @@ pub(super) fn write(
     sources: &[Source],
     job: &Job,
     v6: bool,
+    pair: Option<[usize; 2]>,
 ) -> Result<Vec<(u64, u8)>> {
     let total = job.total.load(Relaxed);
     let dense = v6 && job.options.preset == Preset::Small;
-    let (copies, recipes) = sections::indexed_plan(sources, job, v6)?;
+    let (copies, recipes) = sections::indexed_plan(sources, job, v6, pair)?;
     let mut dir = Builder::new(sources.len())?;
     job.done.store(0, Relaxed);
     job.total.store(total, Relaxed);

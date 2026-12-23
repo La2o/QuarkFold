@@ -136,8 +136,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("source", "work", "archives", "before", "after", "seven", "csv"):
         parser.add_argument("--" + arg, required=True, type=Path)
-    parser.add_argument("--seven-preset", choices=("fast", "normal", "ultra"), default="ultra",
-                        help="Label the prebuilt 7z archive with the setting used to create it")
+    parser.add_argument("--seven-preset", choices=("fast", "normal", "normal-type", "ultra"), default="ultra",
+                        help="Label the prebuilt 7z archive (normal-type means -mx=5 -mqs=on)")
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--compare-balanced", action="store_true",

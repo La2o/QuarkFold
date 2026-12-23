@@ -16,6 +16,7 @@ struct Block {
     kind: u8,
     len: usize,
     packed: usize,
+    literal_tail: Option<usize>,
     crc: u32,
     payload: Vec<u8>,
     bytes: Vec<u8>,
@@ -29,6 +30,7 @@ impl Block {
             kind: RAW,
             len: 0,
             packed: 0,
+            literal_tail: None,
             crc: 0,
             payload: vec![],
             bytes: vec![],
@@ -71,6 +73,7 @@ impl Block {
         }
         // A raw block is already its own output. Refill the larger vector
         // directly instead of keeping a second full-size allocation per slot.
+        self.literal_tail = None;
         if kind == RAW {
             if packed != self.len {
                 return Err(invalid());
@@ -79,6 +82,53 @@ impl Block {
                 std::mem::swap(&mut self.bytes, &mut self.payload);
             }
             self.bytes = Vec::new();
+        } else if kind == super::hybrid::PATCH && self.len == LARGE && packed <= LARGE / 4 {
+            // A retained frame can leave only its input allocation behind.
+            // Put a full-size allocation to work as output instead of using
+            // it for a small patch and allocating a second 4 MiB buffer.
+            if self.payload.capacity() >= LARGE && self.bytes.capacity() < LARGE {
+                std::mem::swap(&mut self.payload, &mut self.bytes);
+            }
+            if self.payload.capacity() >= LARGE * 3 / 4 {
+                self.payload = Vec::new();
+            }
+        }
+        // For large queued patches read the command table first. Raw
+        // literals can go straight to the same tail used by Zstd output.
+        // A serial reader already recycles one slot and its history.
+        if plan.is_some_and(|(_, stride)| stride > 1)
+            && kind == super::hybrid::PATCH
+            && packed >= LARGE * 3 / 4
+        {
+            let count = take::<2>(input)?;
+            let header = super::hybrid::patch_header_size(count)?;
+            if header > packed {
+                return Err(invalid());
+            }
+            if self.payload.capacity() > self.bytes.capacity() {
+                std::mem::swap(&mut self.payload, &mut self.bytes);
+            }
+            if self.payload.capacity() >= LARGE * 3 / 4 {
+                self.payload = Vec::new();
+            }
+            self.payload.resize(header, 0);
+            self.payload[..2].copy_from_slice(&count);
+            input.read_exact(&mut self.payload[2..])?;
+            self.packed = packed;
+            if self.payload[header - 1] == 0 {
+                let literals = packed - header;
+                if self.bytes.capacity() < self.len {
+                    self.bytes = Vec::with_capacity(self.len);
+                }
+                self.bytes.resize(self.len, 0);
+                input.read_exact(&mut self.bytes[self.len - literals..])?;
+                self.literal_tail = Some(literals);
+            } else {
+                self.payload.reserve_exact(packed - header);
+                self.payload.resize(packed, 0);
+                input.read_exact(&mut self.payload[header..])?;
+            }
+            return Ok(());
         }
         let sliced = matches!(
             kind,
@@ -129,10 +179,11 @@ impl Block {
     }
 
     fn restore_patch<'a>(&mut self, source: impl Fn(usize) -> Option<&'a [u8]>) -> io::Result<()> {
-        super::hybrid::restore_with(
-            &self.payload[..self.packed],
+        super::hybrid::restore_with_tail(
+            &self.payload[..self.packed - self.literal_tail.unwrap_or(0)],
             self.len,
             &mut self.bytes,
+            self.literal_tail,
             |back| {
                 if !(1..=super::hybrid::WINDOW as u8).contains(&back) {
                     return Err(invalid());
@@ -150,7 +201,9 @@ impl Block {
 
     fn references(&self) -> io::Result<u8> {
         if self.kind == super::hybrid::PATCH {
-            super::hybrid::dependencies(&self.payload[..self.packed])
+            super::hybrid::dependencies(
+                &self.payload[..self.packed - self.literal_tail.unwrap_or(0)],
+            )
         } else {
             Ok(0)
         }
@@ -781,6 +834,32 @@ impl<R: Read> Decoder<R> {
             })
     }
 
+    // The patch being loaded is the last frame that can reach its oldest
+    // possible source. Earlier queued patches can still need that source at
+    // shorter distances. A running worker already owns its own Arc.
+    fn expired_patch_source(&mut self, references: u8) -> Option<Vec<u8>> {
+        use super::hybrid::WINDOW;
+        let bit = (WINDOW - 1).checked_sub(self.pending.len())?;
+        let index = self.history.len().checked_sub(bit + 1)?;
+        if references & (1 << (WINDOW - 1)) != 0
+            || self
+                .pending
+                .iter()
+                .enumerate()
+                .any(|(offset, slot)| slot.references & (1 << (bit + offset)) != 0)
+        {
+            return None;
+        }
+        // Keep an empty slot to preserve distances to any older sources.
+        // A running worker may still own these bytes. Keep them in the
+        // history budget until they are actually available for reuse.
+        let slot = &mut self.history[index];
+        if Arc::strong_count(slot.as_ref()?) != 1 {
+            return None;
+        }
+        slot.take().and_then(Arc::into_inner)
+    }
+
     fn next(&mut self) -> io::Result<()> {
         let mut reuse = self.current.take();
         if self.version == 6
@@ -860,6 +939,19 @@ impl<R: Read> Decoder<R> {
             }
             if self.version == 6 {
                 let tag = kind & !super::hybrid::RETAIN;
+                // Two near-raw inputs already cover a read/write overlap.
+                // Keep the full queue for smaller, compute-heavy payloads.
+                if self.pending.len() >= 2
+                    && tag < super::dense::LZMA
+                    && self
+                        .expected
+                        .as_ref()
+                        .and_then(|frames| frames.as_slice().first())
+                        .is_some_and(|frame| frame.packed as usize >= LARGE * 3 / 4)
+                {
+                    self.deferred_tag = Some(kind);
+                    break;
+                }
                 // Keep patch read-ahead to half the history window. Long
                 // runs otherwise queue payloads which still depend on earlier
                 // queued frames, pinning extra buffers without useful work.
@@ -917,6 +1009,15 @@ impl<R: Read> Decoder<R> {
             {
                 return Err(invalid());
             }
+            let references = block.references()?;
+            if block.kind == super::hybrid::PATCH
+                && block.literal_tail.is_none()
+                && (self.pool.is_none() || block.len == LARGE)
+                && let Some(old) = self.expired_patch_source(references)
+                && old.capacity() > block.bytes.capacity()
+            {
+                block.bytes = old;
+            }
             if let Some(pool) = &self.pool {
                 // The reader also releases expired history. Reserve new large
                 // outputs on that same thread so allocator arenas can reuse
@@ -932,7 +1033,6 @@ impl<R: Read> Decoder<R> {
                     block.bytes = Vec::with_capacity(block.len);
                 }
                 let tx = self.finished.0.clone();
-                let references = block.references()?;
                 let id = self.next_id;
                 self.next_id += 1;
                 let kind = block.kind;
@@ -951,17 +1051,6 @@ impl<R: Read> Decoder<R> {
                     ready,
                 });
             } else {
-                // Only the imminent patch can still use the oldest source.
-                // Reclaim it before expanding the literals when neither the
-                // copy commands nor the optional dictionary reference it.
-                if block.kind == super::hybrid::PATCH
-                    && self.history.len() == super::hybrid::WINDOW
-                    && block.references()? & (1 << (super::hybrid::WINDOW - 1)) == 0
-                    && let Some(old) = self.history.pop_front().flatten().and_then(Arc::into_inner)
-                    && old.capacity() > block.bytes.capacity()
-                {
-                    block.bytes = old;
-                }
                 // Do not start caching for a single remaining frame or a
                 // two-frame tail. A short final frame pays little setup cost.
                 let remaining = self.expected.as_ref().map_or(0, ExactSizeIterator::len);
@@ -1188,6 +1277,121 @@ fn recycled_patch_buffers_reject_stale_command_and_literal_bytes() -> io::Result
             assert!(result.is_err());
         }
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn indexed_large_patch_prefills_only_validated_literals() -> io::Result<()> {
+    let source = vec![0x43; 4096];
+    let mut expected = vec![0x51; LARGE];
+    let mut data = vec![2, 0];
+    for start in [8192, LARGE - 16384] {
+        data.push(1);
+        data.extend((start as u32).to_le_bytes());
+        data.extend(0u32.to_le_bytes());
+        data.extend(4096u32.to_le_bytes());
+        expected[start..start + 4096].copy_from_slice(&source);
+    }
+    data.push(0);
+    let header = data.len();
+    data.resize(header + LARGE - 8192, 0x51);
+    let mut block = Block::new()?;
+    block.payload = vec![0; LARGE];
+    let previous = block.payload.as_ptr();
+    let mut wire = Vec::new();
+    for n in [LARGE as u32, data.len() as u32, crc32fast::hash(&expected)] {
+        wire.extend(n.to_le_bytes());
+    }
+    wire.extend(data);
+    let load = |b: &mut Block, mut input: &[u8]| {
+        b.load_for_slot(
+            &mut input,
+            super::hybrid::PATCH,
+            false,
+            true,
+            Some((&[], 4)),
+        )
+    };
+    load(&mut block, &wire)?;
+    assert_eq!(block.payload.len(), header);
+    assert_eq!(block.bytes.as_ptr(), previous);
+    assert_eq!(block.references()?, 1);
+    block.restore_patch(|_| Some(&source))?;
+    assert!(block.bytes == expected);
+    assert!(load(&mut block, &wire[..wire.len() - 1]).is_err());
+    // A complete but inconsistent payload cannot borrow stale tail data.
+    let short = (wire.len() - 13) as u32;
+    wire[4..8].copy_from_slice(&short.to_le_bytes());
+    load(&mut block, &wire[..wire.len() - 1])?;
+    assert!(block.restore_patch(|_| Some(&source)).is_err());
+    // A compressed payload takes the standard decoder path and must
+    // reject this invalid stream instead of reusing the previous output.
+    wire[12 + header - 1] = 1;
+    load(&mut block, &wire[..wire.len() - 1])?;
+    assert!(block.literal_tail.is_none());
+    assert!(block.restore_patch(|_| Some(&source)).is_err());
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn large_patch_moves_recycled_input_to_output() -> io::Result<()> {
+    let source = vec![0x47; LARGE];
+    let mut patch = vec![1, 0, 1];
+    patch.extend([0; 8]);
+    patch.extend((LARGE as u32).to_le_bytes());
+    patch.push(0);
+    let mut wire = Vec::new();
+    for n in [LARGE as u32, patch.len() as u32, crc32fast::hash(&source)] {
+        wire.extend(n.to_le_bytes());
+    }
+    wire.extend(patch);
+    let mut block = Block::new()?;
+    block.payload = vec![0xee; LARGE];
+    let allocation = block.payload.as_ptr();
+    block.load(&mut wire.as_slice(), super::hybrid::PATCH, false, true)?;
+    assert!(block.payload.capacity() < LARGE / 4);
+    block.restore_patch(|i| (i == 0).then_some(source.as_slice()))?;
+    assert_eq!(block.bytes.as_ptr(), allocation);
+    assert_eq!(block.bytes, source);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn queued_patch_reuses_only_an_expired_unshared_source() -> io::Result<()> {
+    use super::hybrid::{PATCH, WINDOW};
+    let mut reader = Decoder::open(&crate::indexed::V6[..], 1, Some(vec![]), 64)?;
+    for i in 0..WINDOW {
+        reader.history.push_back(Some(Arc::new(vec![i as u8])));
+    }
+    for _ in 0..2 {
+        reader.pending.push_back(Pending {
+            kind: PATCH,
+            references: 0,
+            ready: None,
+        });
+    }
+    // Source 2 is at distance 6, 7 and 8 for the three patches respectively.
+    assert!(reader.expired_patch_source(1 << 7).is_none());
+    for offset in 0..2 {
+        reader.pending[offset].references = 1 << (5 + offset);
+        assert!(reader.expired_patch_source(1).is_none());
+        reader.pending[offset].references = 0;
+    }
+    reader.pending[0].references = 1 << 7;
+    assert_eq!(reader.expired_patch_source(1), Some(vec![2]));
+    assert_eq!(reader.history.len(), WINDOW);
+    assert!(reader.history[2].is_none());
+    assert_eq!(reader.history[0].as_ref().unwrap().as_slice(), &[0]);
+    let worker = reader.history[1].clone().unwrap();
+    reader.pending.pop_back();
+    assert!(reader.expired_patch_source(1).is_none());
+    assert!(reader.history[1].is_some());
+    assert_eq!(worker.as_slice(), &[1]);
+    drop(worker);
+    assert_eq!(reader.expired_patch_source(1), Some(vec![1]));
     Ok(())
 }
 
