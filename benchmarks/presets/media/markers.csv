@@ -1,0 +1,5 @@
+dataset,files,input_bytes,frame_mib,admitted_frames,matches,copied_bytes
+avi_stream,2,111149056,2,53,0,0
+avi_stream,2,111149056,4,27,0,0
+binary_stream,36,67108834,2,5,1,15066
+binary_stream,36,67108834,4,5,1,15066

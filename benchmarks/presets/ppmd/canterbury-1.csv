@@ -1,0 +1,13 @@
+version,dataset,create_threads,test_threads,round,position,group,frames,raw_bytes,payload_bytes,archive_bytes,test_ms,cpu_ms,peak_kib,verified
+quarkfold 0.14.0,canterbury,1,1,0,1,original,8,2810784,416348,416848,138.0095,126.386,16852,yes
+quarkfold 0.14.0,canterbury,1,1,0,2,ppmd,5,1225357,314335,314588,111.801,102.607,16916,yes
+quarkfold 0.14.0,canterbury,1,1,0,3,lzma-family,3,1585427,102013,102216,10.855,9.405,7908,yes
+quarkfold 0.14.0,canterbury,1,1,1,1,ppmd,5,1225357,314335,314588,109.9066,100.675,16772,yes
+quarkfold 0.14.0,canterbury,1,1,1,2,lzma-family,3,1585427,102013,102216,10.3399,9.002,7876,yes
+quarkfold 0.14.0,canterbury,1,1,1,3,original,8,2810784,416348,416848,122.7398,112.293,17220,yes
+quarkfold 0.14.0,canterbury,1,1,2,1,lzma-family,3,1585427,102013,102216,10.9552,9.51,7768,yes
+quarkfold 0.14.0,canterbury,1,1,2,2,original,8,2810784,416348,416848,127.7871,116.843,16740,yes
+quarkfold 0.14.0,canterbury,1,1,2,3,ppmd,5,1225357,314335,314588,129.7364,118.396,16852,yes
+quarkfold 0.14.0,canterbury,1,1,3,1,original,8,2810784,416348,416848,125.3099,114.366,16924,yes
+quarkfold 0.14.0,canterbury,1,1,3,2,ppmd,5,1225357,314335,314588,113.5526,104.137,16984,yes
+quarkfold 0.14.0,canterbury,1,1,3,3,lzma-family,3,1585427,102013,102216,12.716,11.035,7940,yes
