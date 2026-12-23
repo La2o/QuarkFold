@@ -12,6 +12,18 @@ The normal workspace test run includes 256 cases per target and fixed regression
 
 To replay a panic, set `QFOLD_FUZZ_SEED` to the decimal seed printed with the failure and `QFOLD_FUZZ_CASES` to `1`, then rerun the command above. Each case is independent. To add a regression, preserve the minimal synthetic example as an ordinary test in this file's [test module](parsers.rs).
 
+## Archive readers and cleanup
+
+The [reader tests](../crates/engine/tests/reader_fuzz.rs) use two synthetic files totaling 1,036 bytes in a temporary directory. They flip one bit in a stored ZIP, CAB or RAR 4 payload. For TAR, gzip and Zstandard, they truncate the second member, change its header or damage the final marker before encoding the stream. These checks exercise the public verification and extraction paths. They leave codec parameters intact and cap each mutated input at 8 KiB.
+
+Every failure must leave the destination absent and its parent empty. Across all writable formats plus CAB and RAR, the tests also enforce a byte limit one byte below the required size for listing, verifying and extracting. A clean retry at the exact limit must restore both files byte for byte.
+
+```sh
+cargo test --locked -p quarkfold-engine --test reader_fuzz -- --nocapture --test-threads=1
+```
+
+The default is eight mutations per reader. Daily CI runs 128 per reader with a separate three-minute timeout and 2 GiB virtual memory limit. To replay a failed mutation, set `QFOLD_FUZZ_SEED` to its reported seed and `QFOLD_READER_CASES` to `1` (accepted range 1–256). These are deterministic regression checks. They do not cover arbitrary compressed bitstreams or every archive variant.
+
 ## Coverage-guided checks
 
 The [Linux workflow](../.github/workflows/coverage-fuzz.yml) runs two libFuzzer targets under AddressSanitizer. Pull requests touching the codecs, this harness or its workflow and manual runs get 20 seconds per target. Scheduled runs get five minutes per target. Each execution has a five-second timeout per input and a 1 GiB RSS limit.

@@ -82,23 +82,28 @@ impl Block {
                 std::mem::swap(&mut self.bytes, &mut self.payload);
             }
             self.bytes = Vec::new();
-        } else if kind == super::hybrid::PATCH && self.len == LARGE && packed <= LARGE / 4 {
+        } else if matches!(kind, ZSTD | super::hybrid::BRANCH | super::hybrid::PATCH)
+            && self.len == LARGE
+            && packed <= LARGE / 4
+        {
             // A retained frame can leave only its input allocation behind.
             // Put a full-size allocation to work as output instead of using
-            // it for a small patch and allocating a second 4 MiB buffer.
+            // it for a small payload and allocating a second 4 MiB buffer.
+            // Shuffle and delta still need the input allocation for scratch.
             if self.payload.capacity() >= LARGE && self.bytes.capacity() < LARGE {
                 std::mem::swap(&mut self.payload, &mut self.bytes);
             }
-            if self.payload.capacity() >= LARGE * 3 / 4 {
+            if kind == super::hybrid::PATCH && self.payload.capacity() >= LARGE * 3 / 4 {
                 self.payload = Vec::new();
             }
         }
-        // For large queued patches read the command table first. Raw
-        // literals can go straight to the same tail used by Zstd output.
-        // A serial reader already recycles one slot and its history.
-        if plan.is_some_and(|(_, stride)| stride > 1)
-            && kind == super::hybrid::PATCH
+        // Read raw literals straight into the output tail for queued and
+        // selected patches. A serial slot without its own full buffer can
+        // still borrow expired history after parsing the references.
+        if kind == super::hybrid::PATCH
             && packed >= LARGE * 3 / 4
+            && (plan.is_none_or(|(_, stride)| stride > 1)
+                || self.payload.capacity().max(self.bytes.capacity()) >= self.len)
         {
             let count = take::<2>(input)?;
             let header = super::hybrid::patch_header_size(count)?;
@@ -118,9 +123,10 @@ impl Block {
             if self.payload[header - 1] == 0 {
                 let literals = packed - header;
                 if self.bytes.capacity() < self.len {
-                    self.bytes = Vec::with_capacity(self.len);
+                    self.bytes = vec![0; self.len];
+                } else {
+                    self.bytes.resize(self.len, 0);
                 }
-                self.bytes.resize(self.len, 0);
                 input.read_exact(&mut self.bytes[self.len - literals..])?;
                 self.literal_tail = Some(literals);
             } else {
@@ -1204,6 +1210,29 @@ fn indexed_slot_lookahead_is_bounded_and_never_reads_future_bytes() -> io::Resul
 
 #[cfg(test)]
 #[test]
+fn short_zstd_payload_recycles_full_input_as_output() -> io::Result<()> {
+    let raw = vec![42; LARGE];
+    let packed = zstd::bulk::compress(&raw, 1)?;
+    let mut wire = Vec::new();
+    for n in [LARGE as u32, packed.len() as u32, crc32fast::hash(&raw)] {
+        wire.extend(n.to_le_bytes());
+    }
+    wire.extend(packed);
+    for kind in [ZSTD, super::hybrid::BRANCH] {
+        let mut block = Block::new()?;
+        block.payload = vec![0xaa; LARGE];
+        let previous = block.payload.as_ptr();
+        block.load(&mut wire.as_slice(), kind, false, true)?;
+        let block = block.decode()?;
+        assert_eq!(block.bytes.as_ptr(), previous);
+        assert!(block.payload.capacity() < LARGE);
+        assert!(block.bytes == raw);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
 fn zstd_input_reuses_initialized_space_but_only_decodes_current_bytes() -> io::Result<()> {
     let raw = vec![42; 8192];
     let packed = zstd::bulk::compress(&raw, 1)?;
@@ -1317,6 +1346,18 @@ fn indexed_large_patch_prefills_only_validated_literals() -> io::Result<()> {
     assert_eq!(block.payload.len(), header);
     assert_eq!(block.bytes.as_ptr(), previous);
     assert_eq!(block.references()?, 1);
+    block.restore_patch(|_| Some(&source))?;
+    assert!(block.bytes == expected);
+    // A single-worker restore can prefill its own recycled buffer too.
+    block.load_for_slot(
+        &mut wire.as_slice(),
+        super::hybrid::PATCH,
+        false,
+        true,
+        Some((&[], 1)),
+    )?;
+    assert_eq!(block.literal_tail, Some(LARGE - 8192));
+    assert_eq!(block.bytes.as_ptr(), previous);
     block.restore_patch(|_| Some(&source))?;
     assert!(block.bytes == expected);
     assert!(load(&mut block, &wire[..wire.len() - 1]).is_err());

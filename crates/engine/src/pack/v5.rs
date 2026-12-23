@@ -48,7 +48,7 @@ pub(super) fn write(
     sources: &[Source],
     job: &Job,
     v6: bool,
-    pair: Option<[usize; 2]>,
+    pair: Option<zip_neighbors::Scans>,
 ) -> Result<Vec<(u64, u8)>> {
     let total = job.total.load(Relaxed);
     let dense = v6 && job.options.preset == Preset::Small;

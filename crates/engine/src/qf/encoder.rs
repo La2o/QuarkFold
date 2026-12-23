@@ -22,6 +22,36 @@ fn compressor(level: i32, serial: bool) -> io::Result<Compressor> {
     Ok(encoder)
 }
 
+// Delta and shuffle preserve input length. When plain Zstd expanded the
+// frame, RAW is already backed by the original input, so its rejected
+// output can hold the next trial instead of allocating a fourth buffer.
+fn try_transform(
+    encoder: &mut Compressor,
+    transformed: &[u8],
+    stride: Option<u8>,
+    packed: &mut Vec<u8>,
+) -> io::Result<bool> {
+    let best = packed.len().min(transformed.len());
+    let stored = best == transformed.len();
+    let mut candidate = if stored {
+        let mut buffer = std::mem::take(packed);
+        buffer.clear();
+        buffer.reserve_exact(zstd::zstd_safe::compress_bound(transformed.len()));
+        encoder.compress_to_buffer(transformed, &mut buffer)?;
+        buffer
+    } else {
+        encoder.compress(transformed)?
+    };
+    let wins = candidate.len() + usize::from(stride.is_some()) < best;
+    if wins && let Some(stride) = stride {
+        candidate.insert(0, stride);
+    }
+    if wins || stored {
+        *packed = candidate;
+    }
+    Ok(wins)
+}
+
 /// A slot travels with a block until it is written. Its buffers remain in
 /// order even when the worker has already started compressing another block.
 struct Slot {
@@ -152,14 +182,18 @@ impl Slot {
             // history or passing the level-12 workspace to a level-3 search.
             let dense_kind = self.kind;
             let dense = std::mem::take(&mut self.packed);
-            let original = Arc::clone(&self.raw);
+            // A compressed dense winner uses only its saved payload and CRC.
+            // Let the branch trial transform unshared input in place, keeping
+            // a separate reference only if dense could still emit raw bytes.
+            let original = (dense_kind == RAW).then(|| Arc::clone(&self.raw));
             self.level = 3;
             self.hybrid = Some(task.into_balanced());
             self.encoder = None;
             let mut slot = self.standard()?;
             slot.level = 12;
-            // The branch filter can transform the trial input in place.
-            slot.raw = original;
+            if let Some(original) = original {
+                slot.raw = original;
+            }
             let trial_len = if slot.kind == RAW {
                 slot.raw.len()
             } else {
@@ -270,20 +304,13 @@ impl Slot {
             }
             if delta::promising(raw) {
                 let transformed = delta::forward(raw);
-                let candidate = encoder.compress(&transformed)?;
-                if candidate.len() < best {
+                if try_transform(encoder, &transformed, None, &mut self.packed)? {
                     self.kind = DELTA16;
-                    self.packed.clear();
-                    self.packed.extend_from_slice(&candidate);
                 }
             } else if let Some(stride) = shuffle::detect(raw) {
                 let transformed = shuffle::forward(raw, stride);
-                let candidate = encoder.compress(&transformed)?;
-                if candidate.len() + 1 < best {
+                if try_transform(encoder, &transformed, Some(stride as u8), &mut self.packed)? {
                     self.kind = SHUFFLE;
-                    self.packed.clear();
-                    self.packed.push(stride as u8);
-                    self.packed.extend_from_slice(&candidate);
                 }
             }
         }
@@ -295,8 +322,10 @@ impl Slot {
                 self.kind = SHUFFLE;
             }
         }
+        // A wrapped candidate already beat raw bytes. A rejected transform
+        // can leave scratch bytes in packed when the original still wins.
         if let Some(rows) = wrapped_rows
-            && rows.len() < self.packed.len()
+            && (self.kind == RAW || rows.len() < self.packed.len())
         {
             self.kind = super::hybrid::PACKED_ROWS;
             self.packed = rows;
@@ -802,6 +831,76 @@ impl Write for Encoder<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transform_trials_reuse_rejected_storage_and_keep_ties() -> io::Result<()> {
+        let mut encoder = compressor(3, true)?;
+        let mut seed = 71u32;
+        let noise: Vec<u8> = (0..256 << 10)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as u8
+            })
+            .collect();
+        let repeated = vec![17; noise.len()];
+        for stride in [None, Some(8)] {
+            let mut packed = encoder.compress(&noise)?;
+            assert!(packed.len() >= noise.len());
+            let storage = packed.as_ptr();
+            assert!(!try_transform(&mut encoder, &noise, stride, &mut packed)?);
+            assert_eq!(packed.as_ptr(), storage);
+            let mut expected = encoder.compress(&repeated)?;
+            if let Some(n) = stride {
+                expected.insert(0, n);
+            }
+            assert!(try_transform(&mut encoder, &repeated, stride, &mut packed)?);
+            assert_eq!(packed.as_ptr(), storage);
+            assert_eq!(packed, expected);
+
+            // An existing Zstd payload must survive a tie or a larger trial.
+            packed.fill(0xaa);
+            let plain = packed.clone();
+            assert!(!try_transform(
+                &mut encoder,
+                &repeated,
+                stride,
+                &mut packed
+            )?);
+            assert!(!try_transform(&mut encoder, &noise, stride, &mut packed)?);
+            assert_eq!(packed, plain);
+            packed.push(0);
+            assert!(try_transform(&mut encoder, &repeated, stride, &mut packed)?);
+            assert_eq!(packed, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn small_branch_trial_reuses_unshared_input_without_changing_output() -> io::Result<()> {
+        let data = [0xe8, 0x11, 0, 0, 0, 0x90, 0x90, 0x90].repeat(32768);
+        let plan = Plan::new(12, 1, data.len() as u64);
+        let encode = |shared: bool| -> io::Result<Vec<u8>> {
+            let mut slot = Slot::new(&plan, 0, data.clone())?;
+            let mut history = super::super::hybrid::History::default();
+            slot.hybrid = Some(history.prepare_shared(&slot.raw, slot.level));
+            let pinned = shared.then(|| Arc::clone(&slot.raw));
+            let mut done = slot.compress()?;
+            if let Some(original) = pinned {
+                assert!(*original == data);
+                assert!(*done.raw == data);
+            } else {
+                assert!(*done.raw != data);
+            }
+            assert_eq!(done.crc.clone().finalize(), crc32fast::hash(&data));
+            let mut frame = Vec::new();
+            done.emit(&mut frame, &mut crc32fast::Hasher::new())?;
+            Ok(frame)
+        };
+        assert!(encode(false)? == encode(true)?);
+        Ok(())
+    }
 
     #[test]
     fn small_compares_both_searches_and_restores_mixed_frames() -> anyhow::Result<()> {

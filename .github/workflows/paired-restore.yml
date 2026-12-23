@@ -1,0 +1,59 @@
+name: Paired v6 restores
+on:
+  workflow_dispatch:
+  push:
+    branches: [bench/paired-restore]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: paired-restore-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: Balanced / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            archive: QuarkFold-Linux-x64.tar.gz
+            executable: quarkfold
+          - os: windows-latest
+            archive: QuarkFold-Windows-x64.zip
+            executable: quarkfold.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: MiloszKrajewski/SilesiaCorpus
+          ref: 3f3fa2cdbbb3795c903b74e774acb309e1360337
+          path: corpus
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - name: Fetch the published CLI package and build the candidate
+        shell: bash
+        env:
+          PACKAGE: ${{ matrix.archive }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' \
+            "https://github.com/La2o/QuarkFold/releases/download/v0.14.0/$PACKAGE" -o "$PACKAGE"
+          rustc --version
+          cargo build --release --locked -p quarkfold
+      - name: Verify package and corpus, then measure Balanced
+        run: python -B benchmarks/paired-015/paired.py --package "${{ matrix.archive }}" --candidate "target/release/${{ matrix.executable }}" --corpus corpus --out results
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: paired-restore-${{ matrix.os }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 14

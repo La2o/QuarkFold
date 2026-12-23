@@ -253,13 +253,36 @@ pub(super) fn decode(
     ppm: &mut Option<SevenZDecoder>,
     lzma: &mut Option<LzmaDecoder>,
 ) -> io::Result<()> {
-    if !(1..=super::LARGE).contains(&n) {
+    if !(1..=super::LARGE).contains(&n) || !(LZMA..=SHUFFLED).contains(&kind) {
+        return Err(invalid());
+    }
+    let mut stride = 0;
+    if kind == SHUFFLED {
+        let (&s, rest) = data.split_first().ok_or_else(invalid)?;
+        stride = s as usize;
+        if !(2..=64).contains(&stride) || stride > n {
+            return Err(invalid());
+        }
+        data = rest;
+    }
+    // Both raw LZMA and 7z PPMd start with a zero and four range coder
+    // bytes. Reject broken prefixes before allocating the output or model.
+    if data.len() < 5 || data[0] != 0 {
         return Err(invalid());
     }
     if out.capacity() < n {
-        *out = Vec::with_capacity(n.next_multiple_of(64 << 10));
+        // Request zeroed pages directly on first use. Keep the existing
+        // growth bound for a recycled slot that needs a little more room.
+        let cap = if out.capacity() == 0 {
+            n
+        } else {
+            n.next_multiple_of(64 << 10)
+        };
+        *out = vec![0; cap];
+        out.truncate(n);
+    } else {
+        out.resize(n, 0);
     }
-    out.resize(n, 0);
     if kind == PPMD {
         let params = Params::new(ORDER, MODEL).map_err(|_| invalid())?;
         // Reset all coding state between frames. Only the allocation survives.
@@ -282,18 +305,11 @@ pub(super) fn decode(
         }
         return Ok(());
     }
-    let mut stride = 0;
-    if kind == SHUFFLED {
-        let (&s, rest) = data.split_first().ok_or_else(invalid)?;
-        stride = s as usize;
-        if !(2..=64).contains(&stride) || stride > n {
-            return Err(invalid());
-        }
-        data = rest;
-    }
-    // Raw LZMA property 93 is lc=3, lp=0, pb=2. Reset the entire coding
-    // state before reusing the allocation for an equal-size dictionary.
-    let props = LzmaProps::new(3, 0, 2, dictionary(n)).map_err(|_| invalid())?;
+    // lzma-turbo already allocates whole 4 KiB pages for these windows.
+    // Share the decoder across lengths in the same page. Reset starts with
+    // empty history, and the output slice still stops at exactly n bytes.
+    let props =
+        LzmaProps::new(3, 0, 2, dictionary(n.next_multiple_of(4096))).map_err(|_| invalid())?;
     let reader = match &mut *lzma {
         Some(reader) if reader.props() == props => {
             reader.reset();
@@ -349,17 +365,57 @@ mod tests {
     fn lzma_reuse_resets_state_and_checks_boundaries() -> io::Result<()> {
         let mut cache = None;
         let mut out = Vec::new();
-        for (size, fill) in [(65536, 3), (65536, 9), (6000, 4), (65536, 3)] {
+        for (size, fill) in [
+            (65536, 3),
+            (65536, 9),
+            (6000, 4),
+            (8192, 5),
+            (4097, 6),
+            (65536, 3),
+        ] {
             let raw = vec![fill; size];
             let mut data = lz(&raw)?;
             super::decode(LZMA, &data, size, &mut out, &mut None, &mut cache)?;
             assert_eq!(out, raw);
+            let props = cache.as_ref().unwrap().props();
+            let exact = LzmaProps::new(3, 0, 2, dictionary(size)).unwrap();
+            assert_eq!(props.dict_size() as usize, exact.window_len());
+            assert_eq!(props.window_len(), exact.window_len());
+            assert!(super::decode(LZMA, &data, size - 1, &mut out, &mut None, &mut cache).is_err());
             data.push(0);
             assert!(super::decode(LZMA, &data, size, &mut out, &mut None, &mut cache).is_err());
             data.truncate(data.len() - 2);
             assert!(super::decode(LZMA, &data, size, &mut out, &mut None, &mut cache).is_err());
         }
         Ok(())
+    }
+
+    #[test]
+    fn invalid_dense_headers_do_not_allocate_output_or_models() {
+        let mut out = Vec::new();
+        let mut ppm = None;
+        let mut lzma = None;
+        for (kind, prefix) in [
+            (LZMA, &[0; 4][..]),
+            (PPMD, &[1; 5]),
+            (ADDRESS, &[1; 6]),
+            (DELTA, &[0; 4]),
+            (SHUFFLED, &[1, 0, 0, 0, 0, 0]),
+            (SHUFFLED, &[2, 0, 0, 0, 0]),
+            (SHUFFLED + 1, &[0; 5]),
+        ] {
+            let result = super::decode(
+                kind,
+                prefix,
+                super::super::LARGE,
+                &mut out,
+                &mut ppm,
+                &mut lzma,
+            );
+            assert!(result.is_err());
+            assert_eq!(out.capacity(), 0);
+            assert!(ppm.is_none() && lzma.is_none());
+        }
     }
 
     fn ppm(data: &[u8]) -> io::Result<Vec<u8>> {
