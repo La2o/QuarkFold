@@ -58,9 +58,9 @@ jobs:
           cargo clean --manifest-path baseline/Cargo.toml --release -p quarkfold -p quarkfold-engine --target-dir "$PWD/target"
           cargo build --release --locked -p quarkfold
           shasum -a 256 legacy/target/release/quarkfold before target/release/quarkfold >> results/host.txt
-      - name: Rotate four fixed-archive verification and extraction cases
+      - name: Cross-read both v6 outputs and rotate six fixed-archive cases
         run: |
-          python -B benchmarks/readers-010/intel.py --silesia silesia --csv results/intel.csv --legacy legacy/target/release/quarkfold --before ./before --current target/release/quarkfold
+          python -B benchmarks/readers-010/intel.py --compare-writers --rounds 12 --silesia silesia --csv results/intel.csv --legacy legacy/target/release/quarkfold --before ./before --current target/release/quarkfold
       - uses: actions/upload-artifact@v7
         with:
           name: intel-readers
