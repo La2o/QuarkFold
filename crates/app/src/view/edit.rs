@@ -104,22 +104,25 @@ impl Editor {
 
     fn options(&mut self, ui: &mut Ui, c: Palette) {
         selection(ui, std::slice::from_ref(&self.archive), c);
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.mode, Change::Add, "Add files");
-            ui.selectable_value(&mut self.mode, Change::Rename, "Rename");
-            ui.selectable_value(&mut self.mode, Change::Remove, "Remove");
+        rtl::row(ui, |ui| {
+            ui.selectable_value(&mut self.mode, Change::Add, tr(ui.ctx(), "Add files"));
+            ui.selectable_value(&mut self.mode, Change::Rename, tr(ui.ctx(), "Rename"));
+            ui.selectable_value(&mut self.mode, Change::Remove, tr(ui.ctx(), "Remove"));
         });
         ui.add_space(6.);
         match self.mode {
             Change::Add => {
-                ui.label("Add files or a folder at the top level of the new archive.");
-                ui.horizontal(|ui| {
-                    if ui.button("Choose files…").clicked()
+                ui.label(tr(
+                    ui.ctx(),
+                    "Add files or a folder at the top level of the new archive.",
+                ));
+                rtl::row(ui, |ui| {
+                    if ui.button(tr(ui.ctx(), "Choose files…")).clicked()
                         && let Some(files) = FileDialog::new().pick_files()
                     {
                         self.additions = files;
                     }
-                    if ui.button("Choose folder…").clicked()
+                    if ui.button(tr(ui.ctx(), "Choose folder…")).clicked()
                         && let Some(folder) = FileDialog::new().pick_folder()
                     {
                         self.additions = vec![folder];
@@ -132,21 +135,34 @@ impl Editor {
             Change::Rename if self.selected.len() == 1 => {
                 ui.add(Label::new(&self.selected[0]).truncate())
                     .on_hover_text(&self.selected[0]);
-                ui.label("New path inside the archive");
+                ui.label(tr(ui.ctx(), "New path inside the archive"));
                 ui.add(TextEdit::singleline(&mut self.rename).desired_width(f32::INFINITY));
-                ui.small("Use / between folders. Renaming a folder moves its contents.");
+                ui.small(tr(
+                    ui.ctx(),
+                    "Use / between folders. Renaming a folder moves its contents.",
+                ));
             }
             Change::Rename => {
-                ui.label("Close this dialog and select one file or folder to rename.");
+                ui.label(tr(
+                    ui.ctx(),
+                    "Close this dialog and select one file or folder to rename.",
+                ));
             }
             Change::Remove if self.selected.is_empty() => {
-                ui.label("Close this dialog and select the entries to remove.");
+                ui.label(tr(
+                    ui.ctx(),
+                    "Close this dialog and select the entries to remove.",
+                ));
             }
             Change::Remove => {
-                ui.colored_label(c.amber, "Selected folders include all their contents.");
-                ui.label(format!(
-                    "Exclude {} selected entries from the new archive",
-                    self.selected.len()
+                ui.colored_label(
+                    c.amber,
+                    tr(ui.ctx(), "Selected folders include all their contents."),
+                );
+                ui.label(locale::render(
+                    ui.ctx(),
+                    "Exclude {0} selected entries from the new archive",
+                    &[&self.selected.len().to_string()],
                 ));
                 ScrollArea::vertical().max_height(76.).show_rows(
                     ui,
@@ -162,9 +178,12 @@ impl Editor {
         }
         ui.add_space(6.);
         ui.separator();
-        ui.label("The original stays unchanged. QuarkFold needs temporary space to unpack the entire archive and rebuild it.");
+        ui.label(tr(ui.ctx(), "The original stays unchanged. QuarkFold needs temporary space to unpack the entire archive and rebuild it."));
         if self.format == Format::Qf {
-            ui.small("The new copy uses QFold v6 Balanced and requires QuarkFold 0.5.0 or later.");
+            ui.small(tr(
+                ui.ctx(),
+                "The new copy uses QFold v6 Balanced and requires QuarkFold 0.5.0 or later.",
+            ));
         }
     }
 }
@@ -194,10 +213,10 @@ impl App {
                         .unwrap_or_default()
                         .to_string_lossy();
                     target = FileDialog::new()
-                        .set_title("Save edited archive as a new file")
+                        .set_title(tr(ui.ctx(), "Save edited archive as a new file"))
                         .set_directory(editor.archive.parent().unwrap_or(&self.folder))
                         .set_file_name(format!("{stem} - edited.{ext}"))
-                        .add_filter("Archive", &[ext])
+                        .add_filter(tr(ui.ctx(), "Archive"), &[ext])
                         .save_file();
                 }
                 cancel = ui.button(tr(ui.ctx(), "Cancel")).clicked();

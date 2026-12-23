@@ -96,7 +96,7 @@ impl Picker {
             // Reserve both the header and contents before painting either.
             // Changing the selection must not move the centered dialog.
             ui.set_height(height - 18.);
-            ui.horizontal(|ui| {
+            rtl::row(ui, |ui| {
                 ui.label(
                     RichText::new(format!(
                         "{} · {}",
@@ -106,7 +106,7 @@ impl Picker {
                     .strong()
                     .color(c.blue),
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
                     if ui
                         .add_enabled(
                             !self.selected.is_empty(),
@@ -135,7 +135,7 @@ impl Picker {
                 .show_rows(ui, 44., self.selected.len(), |ui, range| {
                     for i in range {
                         let path = &self.selected[i];
-                        ui.horizontal(|ui| {
+                        rtl::row(ui, |ui| {
                             let width = ui.available_width() - 40.;
                             ui.allocate_ui_with_layout(
                                 vec2(width, 44.),
@@ -192,7 +192,7 @@ impl Picker {
             ui.ctx(),
             "Check items in any folder. Double-click a folder to look inside.",
         ));
-        ui.horizontal(|ui| {
+        rtl::row(ui, |ui| {
             let up = ui.add_enabled(
                 self.dir.parent().is_some(),
                 Button::new(tr(ui.ctx(), "Go up")),
@@ -233,7 +233,7 @@ impl Picker {
         let spacing = ui.spacing().item_spacing.y;
         let h = ((h + spacing) / (row_height + spacing)).floor() * (row_height + spacing) - spacing;
         let covered = self.selected.iter().any(|path| self.dir.starts_with(path));
-        ui.columns(2, |columns| {
+        rtl::columns(ui, 2, |columns| {
             let ui = &mut columns[0];
             ScrollArea::vertical()
                 .id_salt(&self.dir)
@@ -244,35 +244,34 @@ impl Picker {
                         let (path, dir) = &self.rows[i];
                         let name = filename(path);
                         let mut selected = covered || self.selected.contains(path);
-                        let (toggle, res) = ui
-                            .horizontal(|ui| {
-                                let toggle = ui
-                                    .add_enabled(!covered, Checkbox::without_text(&mut selected))
-                                    .on_disabled_hover_text(tr(
-                                        ui.ctx(),
-                                        "Included in a selected folder",
-                                    ))
-                                    .changed();
-                                let (rect, icon) =
-                                    ui.allocate_exact_size(Vec2::splat(18.), Sense::click());
-                                draw(
-                                    ui.painter(),
-                                    rect.center(),
-                                    if *dir { Icon::Folder } else { Icon::File },
-                                    16.,
-                                    if *dir { c.amber } else { c.muted },
-                                );
-                                let res = ui
-                                    .add_sized(
-                                        [ui.available_width(), row_height],
-                                        Button::selectable(selected, &name)
-                                            .right_text("")
-                                            .truncate(),
-                                    )
-                                    .on_hover_text(&name);
-                                (toggle, res.union(icon))
-                            })
-                            .inner;
+                        let (toggle, res) = rtl::row(ui, |ui| {
+                            let toggle = ui
+                                .add_enabled(!covered, Checkbox::without_text(&mut selected))
+                                .on_disabled_hover_text(tr(
+                                    ui.ctx(),
+                                    "Included in a selected folder",
+                                ))
+                                .changed();
+                            let (rect, icon) =
+                                ui.allocate_exact_size(Vec2::splat(18.), Sense::click());
+                            draw(
+                                ui.painter(),
+                                rect.center(),
+                                if *dir { Icon::Folder } else { Icon::File },
+                                16.,
+                                if *dir { c.amber } else { c.muted },
+                            );
+                            let res = ui
+                                .add_sized(
+                                    [ui.available_width(), row_height],
+                                    Button::selectable(selected, &name)
+                                        .right_text("")
+                                        .truncate(),
+                                )
+                                .on_hover_text(&name);
+                            (toggle, res.union(icon))
+                        })
+                        .inner;
                         if res.double_clicked()
                             && *dir
                             && self.anchor == Some(i)
@@ -325,7 +324,7 @@ impl Picker {
 
 impl App {
     pub(super) fn input_selection(&mut self, ui: &mut Ui, c: Palette) {
-        ui.horizontal(|ui| {
+        rtl::row(ui, |ui| {
             if ui.small_button(tr(ui.ctx(), "Edit selection…")).clicked() {
                 let dir = self
                     .pending

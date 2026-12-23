@@ -45,6 +45,22 @@ pub fn english(ctx: &Context) -> bool {
     current(ctx) == Language::English
 }
 
+pub fn rtl(ctx: &Context) -> bool {
+    current(ctx) == Language::Arabic
+}
+
+#[cfg(test)]
+pub fn set_arabic(ctx: &Context, enabled: bool) {
+    select(
+        ctx,
+        if enabled {
+            Language::Arabic
+        } else {
+            Language::English
+        },
+    );
+}
+
 fn setting() -> Option<PathBuf> {
     Some(theme::preference()?.with_file_name("language.txt"))
 }
@@ -89,6 +105,32 @@ pub fn tr<'a>(ctx: &Context, key: &'a str) -> &'a str {
         .get(key)
         .map(String::as_str)
         .unwrap_or(key)
+}
+
+/// Substitute numbered fields after translation and Arabic shaping. Never parse
+/// inserted values again, even when a filename looks like a placeholder.
+pub fn render(ctx: &Context, key: &str, args: &[&str]) -> String {
+    let template = tr(ctx, key);
+    let mut text = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some((prefix, field)) = rest.split_once('{') {
+        text.push_str(prefix);
+        let Some((index, tail)) = field.split_once('}') else {
+            text.push('{');
+            rest = field;
+            break;
+        };
+        if let Some(value) = index.parse::<usize>().ok().and_then(|n| args.get(n)) {
+            text.push_str(value);
+        } else {
+            text.push('{');
+            text.push_str(index);
+            text.push('}');
+        }
+        rest = tail;
+    }
+    text.push_str(rest);
+    text
 }
 
 pub fn menu(ui: &mut Ui, c: Palette) -> std::io::Result<()> {
@@ -152,6 +194,41 @@ mod tests {
             assert!(catalog.keys().eq(arabic.keys()));
             assert!(catalog.values().all(|s| !s.trim().is_empty()));
         }
+    }
+
+    #[test]
+    fn translated_templates_preserve_fields_and_user_text() {
+        fn fields(template: &str) -> Vec<usize> {
+            let mut indices = template
+                .split('{')
+                .skip(1)
+                .map(|part| part.split_once('}').unwrap().0.parse::<usize>().unwrap())
+                .collect::<Vec<_>>();
+            indices.sort_unstable();
+            indices
+        }
+        let arabic: Catalog = serde_json::from_str(include_str!("../locales/ar.json")).unwrap();
+        for catalog in LABELS.iter().chain([&arabic]) {
+            for (key, text) in catalog {
+                assert_eq!(fields(key), fields(text), "{key} -> {text}");
+            }
+        }
+        let ctx = Context::default();
+        let file = "Add-{2}-ملف.zip";
+        for (lang, _, _) in LANGUAGES {
+            select(&ctx, lang);
+            let result = render(&ctx, "{0} items   ·   {1} and {2} more", &["3", file, "2"]);
+            assert!(result.contains(file));
+            assert_eq!(rtl(&ctx), lang == Language::Arabic);
+        }
+        set_arabic(&ctx, true);
+        let text = render(&ctx, "Item {0} of {1}", &["12", "45"]);
+        assert!(text.find("45").unwrap() < text.find("12").unwrap());
+        set_arabic(&ctx, false);
+        assert_eq!(
+            render(&ctx, "Item {0} of {1}", &["12", "45"]),
+            "Item 12 of 45"
+        );
     }
 
     #[test]

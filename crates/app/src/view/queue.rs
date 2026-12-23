@@ -259,12 +259,12 @@ impl Queue {
             .exact_height(46.)
             .frame(frame(c.surface, 7, c.line))
             .show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
+                rtl::centered(ui, |ui| {
                     let waiting = self.waiting.len();
                     let title = if waiting == 0 {
-                        "Jobs".to_owned()
+                        tr(ctx, "Jobs").to_owned()
                     } else {
-                        format!("Jobs   ·   {waiting} waiting")
+                        locale::render(ctx, "Jobs   ·   {0} waiting", &[&waiting.to_string()])
                     };
                     if ui.button(title).clicked() {
                         self.page = Page::Jobs;
@@ -292,7 +292,7 @@ impl Queue {
                         } else {
                             "Creating"
                         };
-                        ui.colored_label(color, phase);
+                        ui.colored_label(color, tr(ctx, phase));
                         let name = r.archive.as_deref().map(filename).unwrap_or_default();
                         let width = (ui.available_width() - 475.).max(64.);
                         ui.allocate_ui(vec2(width, 24.), |ui| {
@@ -314,7 +314,7 @@ impl Queue {
                         } else {
                             format!("{}%", (fraction * 100.) as u32)
                         });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
                             if ui.button(tr(ui.ctx(), "Details")).clicked() {
                                 self.page = Page::Details;
                             }
@@ -375,7 +375,7 @@ fn dashboard(ui: &mut Ui, r: &mut Running, c: Palette) -> bool {
         .corner_radius(9.)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
+            rtl::row(ui, |ui| {
                 let state = if cancelling {
                     "Cancelling…"
                 } else if paused {
@@ -385,7 +385,7 @@ fn dashboard(ui: &mut Ui, r: &mut Running, c: Palette) -> bool {
                 } else {
                     p.phase
                 };
-                ui.colored_label(color, state);
+                ui.colored_label(color, tr(ui.ctx(), state));
                 if let Some(path) = &r.archive {
                     ui.add(Label::new(RichText::new(filename(path)).strong()).truncate())
                         .on_hover_text(path.display().to_string());
@@ -396,7 +396,7 @@ fn dashboard(ui: &mut Ui, r: &mut Running, c: Palette) -> bool {
                     .desired_height(7.)
                     .fill(color),
             );
-            ui.columns(4, |cols| {
+            rtl::columns(ui, 4, |cols| {
                 let percent = if total == 0 {
                     "—".to_string()
                 } else {
@@ -412,7 +412,7 @@ fn dashboard(ui: &mut Ui, r: &mut Running, c: Palette) -> bool {
                         c.ink,
                     ),
                 ]) {
-                    col.label(RichText::new(title).size(12.).color(c.muted));
+                    col.label(RichText::new(tr(col.ctx(), title)).size(12.).color(c.muted));
                     col.add(
                         Label::new(RichText::new(&value).size(15.).strong().color(ink)).truncate(),
                     )
@@ -420,7 +420,7 @@ fn dashboard(ui: &mut Ui, r: &mut Running, c: Palette) -> bool {
                 }
             });
             ui.add_space(4.);
-            ui.horizontal(|ui| {
+            rtl::row(ui, |ui| {
                 pause_button(ui, r);
                 if ui
                     .add_enabled(!cancelling, Button::new(tr(ui.ctx(), "Cancel")))
@@ -433,7 +433,7 @@ fn dashboard(ui: &mut Ui, r: &mut Running, c: Palette) -> bool {
                 let info = if total == 0 {
                     size(done)
                 } else {
-                    format!("{} of {}", size(done), size(total))
+                    locale::render(ui.ctx(), "{0} of {1}", &[&size(done), &size(total)])
                 };
                 let info = if let Some((_, name)) = p.active.first() {
                     format!("{info}   ·   {name}")
@@ -454,7 +454,10 @@ pub(super) fn pause_button(ui: &mut Ui, r: &mut Running) {
             !r.job.cancelled.load(Relaxed),
             Button::new(tr(ui.ctx(), title)),
         )
-        .on_hover_text("Pause at the next processing boundary. Keep the app open to resume.")
+        .on_hover_text(tr(
+            ui.ctx(),
+            "Pause at the next processing boundary. Keep the app open to resume.",
+        ))
         .clicked()
     {
         r.toggle_pause();
@@ -492,7 +495,7 @@ impl App {
                 }
                 let c = Palette::new(self.dark);
                 dialog(ctx, "closing", c).show(ctx, |ui| {
-                    ui.horizontal(|ui| {
+                    rtl::row(ui, |ui| {
                         ui.spinner();
                         ui.label(tr(ui.ctx(), "Stopping work and cleaning up…"));
                     });
@@ -606,18 +609,18 @@ impl App {
         let mut retry = None;
         let response = dialog(ctx, "background-jobs", c).show(ctx, |ui| {
             ui.set_width(572.);
-            ui.horizontal(|ui| {
+            rtl::row(ui, |ui| {
                 dialog_title(ui, Icon::Box, "Archive queue", c);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
                     if !q.waiting.is_empty() {
                         let label = if q.hold { "Resume queue" } else { "Hold next jobs" };
-                        if ui.button(tr(ui.ctx(),label)).on_hover_text("Let the current archive finish and hold subsequent jobs.").clicked() {
+                        if ui.button(tr(ui.ctx(),label)).on_hover_text(tr(ui.ctx(), "Let the current archive finish and hold subsequent jobs.")).clicked() {
                             q.hold = !q.hold;
                             ctx.request_repaint();
                         }
                     }
                     ui.colored_label(if q.hold { c.amber } else { c.muted },
-                        format!("{} {}", q.waiting.len(), if q.hold { "on hold" } else { "waiting" }));
+                        locale::render(ctx, if q.hold { "{0} on hold" } else { "{0} waiting" }, &[&q.waiting.len().to_string()]));
                 });
             });
             if let Some(r) = &mut q.active {
@@ -639,7 +642,7 @@ impl App {
                         section(ui, "WAITING");
                     }
                     for (i, item) in q.waiting.iter().enumerate() {
-                        ui.horizontal(|ui| {
+                        rtl::row(ui, |ui| {
                             ui.colored_label(c.muted, format!("{}.", i + 1));
                             if ui.small_button(tr(ui.ctx(),"Remove")).clicked() {
                                 remove = Some(i);
@@ -655,7 +658,7 @@ impl App {
                         section(ui, "RECENT JOBS");
                     }
                     for (i, record) in q.history.iter().enumerate() {
-                        ui.horizontal(|ui| {
+                        rtl::row(ui, |ui| {
                             let (label, color) = record.outcome.label(c);
                             ui.colored_label(color,tr(ui.ctx(),label));
                             if matches!(record.outcome, Outcome::Created)
@@ -669,7 +672,7 @@ impl App {
                                 summary = Some((record.path.clone(), report));
                             }
                             if record.retry.is_some() && ui.small_button(tr(ui.ctx(),"Retry"))
-                                .on_hover_text("Queue a new attempt with the same settings and current source files. Protected jobs ask for a password again.")
+                                .on_hover_text(tr(ui.ctx(), "Queue a new attempt with the same settings and current source files. Protected jobs ask for a password again."))
                                 .clicked() {
                                 retry = Some(i);
                             }
@@ -693,7 +696,7 @@ impl App {
                 if !q.history.is_empty()
                     && ui
                         .button(tr(ui.ctx(),"Clear history"))
-                        .on_hover_text("Leave completed files on disk")
+                        .on_hover_text(tr(ui.ctx(), "Leave completed files on disk"))
                         .clicked()
                 {
                     q.history.clear();

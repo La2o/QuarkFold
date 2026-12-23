@@ -10,11 +10,11 @@ Choose the globe beside the theme button to switch languages immediately. Englis
 | Français | [French](fr.json) |
 | Deutsch | [German](de.json) |
 
-The badge counts selectable desktop languages. Coverage is partial. The browser, main archive actions and common dialog controls are translated. Some explanations, queue messages, errors and benchmark details still use English. The layout remains left to right. The CLI and Android preview have separate interfaces.
+The badge counts selectable desktop languages. Coverage is partial. The browser, archive editor, progress estimates, queue controls, comparison tools and file tools include translations. Some engine messages, error details and job history still use English. Arabic mirrors the toolbar, navigation, file picker, dialog headers and action rows. Paths, filenames and measurements keep their original text. The CLI and Android preview have separate interfaces.
 
 ## Improve a translation
 
-1. Edit the value on the right in the appropriate JSON file. Keep the English key on the left. Preserve format names, units, safety warnings and the La2o credit.
+1. Edit the value on the right in the appropriate JSON file. Keep the English key on the left. Preserve format names, units, safety warnings and the La2o credit. Keep numbered fields such as `{0}` and `{1}` exactly once each. You can reorder them to fit the sentence.
 2. Keep labels short. Check the affected dialog in both themes at 830 × 480. Include the language and a description of the change in your pull request. Follow the [contribution guide](../../../CONTRIBUTING.md).
 3. For Arabic, edit [ar.json](ar.json) in ordinary reading order and regenerate [ar.display.json](ar.display.json) with the commands below. Commit both files. The generated strings adapt static labels to the desktop renderer. The generator never reads user files, passwords or archive names.
 
@@ -25,7 +25,7 @@ python crates/app/locales/prepare_arabic.py
 
 ## Add a language
 
-Copy an existing source catalog, translate its values and register its language code, native name and embedded JSON in [locale.rs](../src/locale.rs). Update this table and the language count in the main README. Use `tr` for application text only. Missing labels fall back to English. Verify the font covers the new writing system.
+Copy an existing source catalog, translate its values and register its language code, native name and embedded JSON in [locale.rs](../src/locale.rs). Update this table and the language count in the main README. Use `tr` for static application text. For messages with variable values, use `locale::render` with a catalog template so only the template is translated and shaped. For example, `locale::render(ctx, "Item {0} of {1}", &["4", "10"])` keeps the numbers intact. Missing labels fall back to English. Verify the font covers the new writing system.
 
 ```sh
 cargo test --locked -p quarkfold-desktop locale::tests

@@ -63,7 +63,7 @@ impl App {
             ui.add_space(10.);
             ui.label(tr(ui.ctx(),"ZIP, Zstandard, LZ4, Gzip, Brotli, Snappy and QFold v6"));
             ui.checkbox(&mut self.thorough, tr(ui.ctx(),"Thorough QFold matching"))
-                .on_hover_text("Scan all eligible files for shared sections.");
+                .on_hover_text(tr(ui.ctx(), "Scan all eligible files for shared sections."));
             self.cpu_option(ui, None, c);
             let mut skip = self.links == LinkPolicy::Skip;
             if ui.checkbox(&mut skip, tr(ui.ctx(),"Skip links and report omissions")).changed() {
@@ -71,8 +71,12 @@ impl App {
             }
             ui.checkbox(&mut self.extended, tr(ui.ctx(),"Include 7Z, XZ and Bzip2"));
             if self.extended {
-                let mode = if self.benchmark_preset == Preset::Small { "solid 7Z" } else { "non-solid 7Z" };
-                ui.colored_label(c.amber, format!("With {mode}. These extra trials can take much longer."));
+                let mode = if self.benchmark_preset == Preset::Small {
+                    "With solid 7Z. These extra trials can take much longer."
+                } else {
+                    "With non-solid 7Z. These extra trials can take much longer."
+                };
+                ui.colored_label(c.amber, tr(ctx, mode));
             }
             ui.add_space(8.);
             ui.label(RichText::new(tr(ui.ctx(),"Tests each archive and keeps the smallest and ZIP ready to save. Allow space for two unencrypted temporary archives.")).color(c.muted));
@@ -100,7 +104,7 @@ impl App {
         let response = dialog(ctx, "split-join", c).show(ctx, |ui| {
             ui.set_width(496.);
             dialog_title(ui, Icon::Parts, "File tools", c);
-            ui.horizontal(|ui| {
+            rtl::row(ui, |ui| {
                 ui.selectable_value(&mut self.recovery_tab, false, tr(ui.ctx(),"Split / Join"));
                 ui.selectable_value(&mut self.recovery_tab, true, tr(ui.ctx(),"Recovery"));
             });
@@ -113,7 +117,7 @@ impl App {
                 self.recovery_tools(ctx, ui, selected.as_deref());
                 return;
             }
-            ui.horizontal(|ui| {
+            rtl::row(ui, |ui| {
                 ui.strong(tr(ui.ctx(),"Part size"));
                 ui.add(DragValue::new(&mut self.part_mib).range(1..=262144).suffix(" MiB"));
                 for n in [10, 100, 1024, 4095] {
@@ -126,18 +130,23 @@ impl App {
             let allowed = count.is_none_or(|n| n <= volumes::MAX_PARTS as u64);
             if let Some(n) = count {
                 if allowed {
-                    ui.colored_label(c.blue, format!("{n} numbered {} and SHA256SUMS", if n == 1 { "part" } else { "parts" }));
+                    let summary = if n == 1 {
+                        tr(ctx,"1 numbered part and SHA256SUMS").to_owned()
+                    } else {
+                        locale::render(ctx,"{0} numbered parts and SHA256SUMS", &[&n.to_string()])
+                    };
+                    ui.colored_label(c.blue, summary);
                 } else {
-                    ui.colored_label(c.amber, "Choose a larger size to stay under 10,000 parts.");
+                    ui.colored_label(c.amber, tr(ctx, "Increase the size to stay under 10,000 parts."));
                 }
             }
-            ui.label("Keep the checksum file with the parts. Splitting preserves the original bytes, including any encryption.");
+            ui.label(tr(ui.ctx(), "Keep the checksum file with the parts. Splitting preserves the original bytes, including any encryption."));
             let split = if selected.is_some() { "Split selected file…" } else { "Choose a file to split…" };
             if ui.add_enabled_ui(allowed, |ui| primary(ui, split)).inner
                 && let Some(path) = selected.or_else(|| FileDialog::new().set_directory(&self.folder).pick_file())
                 && let Some(out) = FileDialog::new()
                     .set_directory(path.parent().unwrap_or(&self.folder))
-                    .set_title("Save parts in a new folder")
+                    .set_title(tr(ui.ctx(), "Save parts in a new folder"))
                     .set_file_name(format!("{} - parts",filename(&path))).save_file() {
                 self.parts_dialog = false;
                 self.start(ctx, Task::Split(path, out, bytes));
@@ -146,7 +155,7 @@ impl App {
             ui.separator();
             ui.add_space(6.);
             ui.strong(tr(ui.ctx(),"Verify and join"));
-            ui.label("Select a folder created by QuarkFold. Each part and the complete file must match the saved SHA-256 checksums.");
+            ui.label(tr(ui.ctx(), "Select a folder created by QuarkFold. Each part and the complete file must match the saved SHA-256 checksums."));
             action_row(ui, |ui| {
                 if ui.button(tr(ui.ctx(),"Choose parts folder…")).clicked()
                     && let Some(folder) = FileDialog::new().set_directory(&self.folder).pick_folder() {
@@ -154,7 +163,7 @@ impl App {
                         Ok(name) => {
                             if let Some(out) = FileDialog::new()
                                 .set_directory(folder.parent().unwrap_or(&self.folder))
-                                .set_title("Save reassembled file under a new name")
+                                .set_title(tr(ui.ctx(), "Save reassembled file under a new name"))
                                 .set_file_name(name).save_file() {
                                 self.parts_dialog = false;
                                 self.start(ctx, Task::Join(folder, out));
@@ -178,17 +187,17 @@ impl App {
         let file = selected.filter(|p| !is_record(p));
         if records.is_none() {
             ui.strong(tr(ui.ctx(), "Prepare for damage"));
-            ui.label("Create a .qfr file while the original is healthy. Keep it private and separate. Recovery records can reveal file contents.");
+            ui.label(tr(ui.ctx(), "Create a .qfr file while the original is healthy. Keep it private and separate. Recovery records can reveal file contents."));
             if primary(ui, "Create recovery records…")
                 && let Some(source) = file.map(Path::to_owned).or_else(|| {
                     FileDialog::new()
                         .set_directory(&self.folder)
-                        .set_title("Choose a healthy file")
+                        .set_title(tr(ui.ctx(), "Choose a healthy file"))
                         .pick_file()
                 })
                 && let Some(mut out) = FileDialog::new()
                     .set_directory(source.parent().unwrap_or(&self.folder))
-                    .set_title("Save recovery records")
+                    .set_title(tr(ui.ctx(), "Save recovery records"))
                     .set_file_name(format!("{}.qfr", filename(&source)))
                     .save_file()
             {
@@ -203,18 +212,18 @@ impl App {
             ui.add_space(6.);
         }
         ui.strong(tr(ui.ctx(), "Repair a damaged file"));
-        ui.label("Each 64 MiB region can recover one unknown 1 MiB chunk plus any chunks verified as all zeros.");
+        ui.label(tr(ui.ctx(), "Each 64 MiB region can recover one unknown 1 MiB chunk plus any chunks verified as all zeros."));
         ui.label(if records.is_some() {
-            "Choose the damaged file that matches these recovery records. QuarkFold saves a new copy."
+            tr(ui.ctx(), "Choose the damaged file that matches these recovery records. QuarkFold saves a new copy.")
         } else {
-            "Use the damaged file and its matching .qfr records to save a new copy. The original stays unchanged."
+            tr(ui.ctx(), "Use the damaged file and its matching .qfr records to save a new copy. The original stays unchanged.")
         });
         action_row(ui, |ui| {
             if primary(ui, "Repair a copy…")
                 && let Some(source) = file.map(Path::to_owned).or_else(|| {
                     let mut dialog = FileDialog::new()
                         .set_directory(&self.folder)
-                        .set_title("Choose the damaged file");
+                        .set_title(tr(ui.ctx(), "Choose the damaged file"));
                     if let Some(records) = records {
                         dialog = dialog.set_file_name(filename(&records.with_extension("")));
                     }
@@ -223,14 +232,14 @@ impl App {
                 && let Some(records) = records.map(Path::to_owned).or_else(|| {
                     FileDialog::new()
                         .set_directory(source.parent().unwrap_or(&self.folder))
-                        .add_filter("Recovery records", &["qfr"])
-                        .set_title("Choose matching recovery records")
+                        .add_filter(tr(ui.ctx(), "Recovery records"), &["qfr"])
+                        .set_title(tr(ui.ctx(), "Choose matching recovery records"))
                         .set_file_name(format!("{}.qfr", filename(&source)))
                         .pick_file()
                 })
                 && let Some(out) = FileDialog::new()
                     .set_directory(source.parent().unwrap_or(&self.folder))
-                    .set_title("Save the repaired file under a new name")
+                    .set_title(tr(ui.ctx(), "Save the repaired file under a new name"))
                     .set_file_name(format!("Repaired - {}", filename(&source)))
                     .save_file()
             {

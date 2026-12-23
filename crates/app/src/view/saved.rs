@@ -283,7 +283,7 @@ impl App {
             ui.colored_label(c.muted, tr(ctx, "Stores paths and options on this device. Choose where to save and enter any password each time."));
             ui.add_space(6.);
             if saving {
-                ui.horizontal(|ui| {
+                rtl::row(ui, |ui| {
                     ui.strong(tr(ctx, "Job name"));
                     ui.add(TextEdit::singleline(&mut saved.name).char_limit(30).desired_width(f32::INFINITY));
                 });
@@ -292,7 +292,7 @@ impl App {
                     for i in range {
                         let path = &self.pending[i];
                         let label = format!("{}  ·  {}", filename(path), path.display());
-                        ui.horizontal(|ui| {
+                        rtl::row(ui, |ui| {
                             ui.add(Checkbox::without_text(&mut saved.include[i]));
                             if ui.add(Label::new(label).truncate().sense(Sense::click()))
                                 .on_hover_text(path.display().to_string()).clicked() {
@@ -306,7 +306,7 @@ impl App {
             } else {
                 ScrollArea::vertical().max_height(200.).show_rows(ui, 27., saved.names.len(), |ui, range| {
                     for i in range {
-                        ui.horizontal(|ui| {
+                        rtl::row(ui, |ui| {
                             ui.add_sized([215., 24.], Label::new(&saved.names[i]).truncate());
                             if ui.button(tr(ctx, "Review")).clicked() {
                                 let job = load(&definition(&saved.dir, &saved.names[i]));

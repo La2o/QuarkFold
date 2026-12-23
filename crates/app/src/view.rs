@@ -13,6 +13,7 @@ mod picker;
 pub(super) mod presets;
 mod queue;
 mod restore;
+mod rtl;
 mod saved;
 mod space;
 mod tools;
@@ -28,6 +29,7 @@ pub(super) use picker::Picker;
 pub(super) use presets::PresetPreview;
 pub(super) use queue::Queue;
 pub(super) use restore::Restore;
+use rtl::Flow;
 pub(super) use saved::Saved;
 pub(super) use space::Space;
 pub(crate) use tree::Tree;
@@ -70,6 +72,7 @@ fn toolbar(ui: &mut Ui, icon: Icon, label: &str, color: Color32, enabled: bool) 
     let c = Palette::new(ui.visuals().dark_mode);
     let narrow = ui.ctx().content_rect().width() < 990.
         || (ui.ctx().content_rect().width() < 1080. && !locale::english(ui.ctx()));
+    let flow = Flow::new(ui.ctx());
     let title = tr(ui.ctx(), label);
     let prominent = matches!(icon, Icon::Add);
     let text = ui
@@ -118,7 +121,7 @@ fn toolbar(ui: &mut Ui, icon: Icon, label: &str, color: Color32, enabled: bool) 
     let center = if narrow {
         r.center() - vec2(0., 10.)
     } else {
-        r.left_center() + vec2(20., 0.)
+        flow.leading(r, 20.)
     };
     draw(
         &p,
@@ -142,20 +145,20 @@ fn toolbar(ui: &mut Ui, icon: Icon, label: &str, color: Color32, enabled: bool) 
         if narrow {
             r.center() + vec2(0., 13.)
         } else {
-            r.left_center() + vec2(36., 0.)
+            flow.leading(r, 36.)
         },
         if narrow {
             Align2::CENTER_CENTER
         } else {
-            Align2::LEFT_CENTER
+            flow.align()
         },
         title,
         FontId::proportional(font),
         ink,
     );
     let response = match icon {
-        Icon::Parts => response.on_hover_text("Split or join files, create recovery records or repair a copy."),
-        Icon::Extract if label == "Extract selected" => response.on_hover_text("Includes the contents of selected folders. Press Esc to clear the selection and extract everything."),
+        Icon::Parts => response.on_hover_text(tr(ui.ctx(), "Split or join files, create recovery records or repair a copy.")),
+        Icon::Extract if label == "Extract selected" => response.on_hover_text(tr(ui.ctx(), "Includes the contents of selected folders. Press Esc to clear the selection and extract everything.")),
         _ => response,
     };
     response
@@ -168,6 +171,7 @@ fn toolbar(ui: &mut Ui, icon: Icon, label: &str, color: Color32, enabled: bool) 
 }
 fn link(ui: &mut Ui, icon: Icon, text: &str, active: bool) -> bool {
     let c = Palette::new(ui.visuals().dark_mode);
+    let flow = Flow::new(ui.ctx());
     let text = if matches!(icon, Icon::Box | Icon::Drive) {
         text
     } else {
@@ -187,21 +191,21 @@ fn link(ui: &mut Ui, icon: Icon, text: &str, active: bool) -> bool {
     }
     if active {
         p.rect_filled(
-            Rect::from_center_size(r.left_center() + vec2(2., 0.), vec2(3., 18.)),
+            Rect::from_center_size(flow.leading(r, 2.), vec2(3., 18.)),
             2.,
             c.blue,
         );
     }
     draw(
         &p,
-        r.left_center() + vec2(18., 0.),
+        flow.leading(r, 18.),
         icon,
         17.,
         if active { c.blue } else { c.muted },
     );
     p.text(
-        r.left_center() + vec2(36., 0.),
-        Align2::LEFT_CENTER,
+        flow.leading(r, 36.),
+        flow.align(),
         text,
         FontId::proportional(14.),
         if active { c.blue } else { c.ink },
@@ -231,7 +235,7 @@ fn frame(fill: Color32, pad: i8, line: Color32) -> Frame {
 fn section(ui: &mut Ui, text: &str) {
     let c = Palette::new(ui.visuals().dark_mode);
     ui.add_space(7.);
-    ui.horizontal(|ui| {
+    rtl::row(ui, |ui| {
         ui.add_space(6.);
         ui.label(
             RichText::new(tr(ui.ctx(), text))
@@ -245,6 +249,7 @@ fn section(ui: &mut Ui, text: &str) {
 
 impl App {
     pub fn panels(&mut self, ctx: &Context) {
+        let flow = Flow::new(ctx);
         if !self.selected.is_empty()
             && self.browser_ready()
             && !self.queue.showing()
@@ -260,7 +265,7 @@ impl App {
             .exact_height(68.)
             .frame(frame(c.surface, 6, c.line))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                rtl::row(ui, |ui| {
                     ui.set_height(54.);
                     ui.spacing_mut().item_spacing.x = 3.;
                     ui.add_space(5.);
@@ -313,7 +318,7 @@ impl App {
                         self.recovery_tab = self.tool_input().is_some_and(|p| tools::is_record(&p));
                         self.parts_dialog = true;
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
                         if ui.available_width() >= 72. {
                             let wide = ui.available_width() >= 236.;
                             let (rect, response) = ui.allocate_exact_size(
@@ -377,15 +382,15 @@ impl App {
                         );
                         draw(
                             ui.painter(),
-                            rect.left_center() + vec2(18., 0.),
+                            flow.leading(rect, 18.),
                             if self.dark { Icon::Sun } else { Icon::Moon },
                             19.,
                             if self.dark { c.amber } else { c.blue },
                         );
                         if wide {
                             ui.painter().text(
-                                rect.left_center() + vec2(34., 0.),
-                                Align2::LEFT_CENTER,
+                                flow.leading(rect, 34.),
+                                flow.align(),
                                 label,
                                 FontId::proportional(13.5),
                                 c.ink,
@@ -409,16 +414,13 @@ impl App {
                                 }
                             }
                         });
-                        let note = if current == ThemePreference::System {
-                            "Following system. "
+                        let hint = if current == ThemePreference::System {
+                            "Following system. Switch to {0}. Right-click for theme options."
                         } else {
-                            ""
+                            "Switch to {0}. Right-click for theme options."
                         };
                         if response
-                            .on_hover_text(format!(
-                                "{note}Switch to {}. Right-click for theme options.",
-                                label.to_lowercase()
-                            ))
+                            .on_hover_text(locale::render(ctx, hint, &[label]))
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .clicked()
                         {
@@ -444,7 +446,7 @@ impl App {
             .exact_height(54.0)
             .frame(frame(c.paper, 8, c.line))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                rtl::row(ui, |ui| {
                     for icon in [Icon::Up, Icon::Refresh] {
                         let (r, response) =
                             ui.allocate_exact_size(Vec2::splat(30.), Sense::click());
@@ -475,8 +477,8 @@ impl App {
                     if let Some(path) = &self.archive
                         && let Some(format) = edit::editable(path)
                         && ui.add_enabled(!self.archive_protected, Button::new(tr(ctx,"Edit archive…")))
-                            .on_hover_text("Add files, rename an entry or remove selected entries in a new copy")
-                            .on_disabled_hover_text("Use quarkfold edit --password for protected archives.")
+                            .on_hover_text(tr(ui.ctx(), "Add files, rename an entry or remove selected entries in a new copy"))
+                            .on_disabled_hover_text(tr(ui.ctx(), "Use quarkfold edit --password for protected archives."))
                             .clicked()
                     {
                         self.editor = Some(Editor::new(path, format, &self.selected, &self.rows));
@@ -494,13 +496,13 @@ impl App {
                     );
                     draw(
                         ui.painter(),
-                        r.left_center() + vec2(16., 0.),
+                        flow.leading(r, 16.),
                         Icon::Search,
                         16.,
                         c.muted,
                     );
                     if !self.search.is_empty() {
-                        let clear=Rect::from_center_size(r.right_center()-vec2(17.,0.), Vec2::splat(25.));
+                        let clear=Rect::from_center_size(flow.opposite().leading(r, 17.), Vec2::splat(25.));
                         let res=ui.interact(clear,ui.id().with("clear-filter"), Sense::click());
                         let label=tr(ctx,"Clear filter");
                         res.widget_info(||WidgetInfo::labeled(WidgetType::Button,true,label));
@@ -514,6 +516,7 @@ impl App {
                             Rect::from_min_max(r.min + vec2(30., 6.), r.max - vec2(30., 5.)),
                             TextEdit::singleline(&mut self.search)
                                 .hint_text(tr(ctx,"Filter by name"))
+                                .horizontal_align(flow.align().x())
                                 .frame(false),
                         )
                         .changed()
@@ -528,7 +531,7 @@ impl App {
             .exact_height(49.0)
             .frame(frame(c.paper, 9, c.line))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                rtl::row(ui, |ui| {
                     ui.add_space(4.);
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(10.), Sense::hover());
                     ui.painter().circle_filled(
@@ -556,7 +559,7 @@ impl App {
                     {
                         self.browse(p.clone());
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
                         let idle = self.can_update();
                         self.updates.button(ui, idle);
                         ui.separator();
@@ -568,22 +571,26 @@ impl App {
                         {
                             self.clear_selection();
                         }
-                        ui.label(
-                            RichText::new(format!(
-                                "{}  {}    ·    {}  {}",
-                                tr(ctx, "Items"),
-                                self.rows.len(),
-                                tr(ctx, "Selected"),
-                                self.selected.len()
-                            ))
-                            .size(13.)
-                            .color(c.muted),
-                        );
+                        let items = tr(ctx, "Items");
+                        let selected = tr(ctx, "Selected");
+                        let total = self.rows.len();
+                        let count = self.selected.len();
+                        let counts = if flow.rtl {
+                            format!("{count}  {selected}    ·    {total}  {items}")
+                        } else {
+                            format!("{items}  {total}    ·    {selected}  {count}")
+                        };
+                        ui.label(RichText::new(counts).size(13.).color(c.muted));
                     });
                 });
             });
         self.queue.panel(ctx, c);
-        SidePanel::left("places")
+        let places = if flow.rtl {
+            SidePanel::right("places")
+        } else {
+            SidePanel::left("places")
+        };
+        places
             .show_separator_line(false)
             .resizable(false)
             .exact_width(186.)
@@ -617,7 +624,7 @@ impl App {
                         .filter(|d| current.starts_with(d))
                         .max_by_key(|d| d.components().count());
                     for group in self.drives.chunks(columns) {
-                        ui.columns(columns, |ui| {
+                        rtl::columns(ui, columns, |ui| {
                             for (ui, root) in ui.iter_mut().zip(group) {
                                 let label = if root.parent().is_none() && !cfg!(windows) {
                                     tr(ctx, "File system").into()
@@ -647,7 +654,7 @@ impl App {
                     ui.separator();
                     section(ui, "Recent archives");
                     if self.recent.is_empty() {
-                        ui.horizontal(|ui| {
+                        rtl::row(ui, |ui| {
                             ui.add_space(7.);
                             ui.label(
                                 RichText::new(tr(ctx, "No archives opened"))
@@ -675,6 +682,7 @@ impl App {
 
     fn table(&mut self, ctx: &Context, ui: &mut Ui) {
         let c = Palette::new(self.dark);
+        let flow = Flow::new(ctx);
         let type_x = self.header(ui, c);
         self.refresh_rows();
         let hierarchy = self.search.is_empty() && !self.tree.flat;
@@ -729,6 +737,12 @@ impl App {
                     };
                     let (r, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
+                    // The scrollbar can narrow the row on the right.
+                    let type_x = if flow.rtl {
+                        r.right() - browser::TYPE_OFFSET
+                    } else {
+                        type_x
+                    };
                     let step = 18.;
                     let levels = depth
                         .min(((type_x - r.left() - 150.) / step) as usize)
@@ -739,7 +753,11 @@ impl App {
                     if branch {
                         hit.min.x = x + 12.;
                     }
-                    let res = ui.interact(hit, ui.id().with(("member", idx)), Sense::click());
+                    let res = ui.interact(
+                        flow.rect(r, hit),
+                        ui.id().with(("member", idx)),
+                        Sense::click(),
+                    );
                     res.widget_info(|| {
                         WidgetInfo::labeled(WidgetType::SelectableLabel, true, name)
                     });
@@ -747,7 +765,7 @@ impl App {
                     if self.selected.contains(&idx) {
                         p.rect_filled(r.shrink2(vec2(6., 1.)), 7., c.pale);
                         p.rect_filled(
-                            Rect::from_center_size(r.left_center() + vec2(8., 0.), vec2(3., 20.)),
+                            Rect::from_center_size(flow.leading(r, 8.), vec2(3., 20.)),
                             2.,
                             c.blue,
                         );
@@ -758,6 +776,7 @@ impl App {
                         let mut arrow = r;
                         arrow.min.x = x - 12.;
                         arrow.max.x = x + 12.;
+                        let arrow = flow.rect(r, arrow);
                         let button =
                             ui.interact(arrow, ui.id().with(("folder", idx)), Sense::click());
                         let label = tr(
@@ -784,7 +803,8 @@ impl App {
                         let points = if self.tree.open(idx) {
                             vec![a + vec2(-4., -2.), a + vec2(0., 2.), a + vec2(4., -2.)]
                         } else {
-                            vec![a + vec2(-2., -4.), a + vec2(2., 0.), a + vec2(-2., 4.)]
+                            let dx = if flow.rtl { -2. } else { 2. };
+                            vec![a + vec2(-dx, -4.), a + vec2(dx, 0.), a + vec2(-dx, 4.)]
                         };
                         ui.painter().line(points, stroke);
                     }
@@ -816,26 +836,32 @@ impl App {
                         let more = lines & (1 << level) != 0;
                         let current = level + 1 == levels;
                         if more || current {
-                            p.vline(guide, r.top()..=if more { r.bottom() } else { y }, line);
+                            p.vline(
+                                flow.x(r, guide),
+                                r.top()..=if more { r.bottom() } else { y },
+                                line,
+                            );
                         }
                         if current {
-                            p.hline(guide..=if branch { x - 9. } else { x + 6. }, y, line);
+                            let start = flow.x(r, guide);
+                            let end = flow.x(r, if branch { x - 9. } else { x + 6. });
+                            p.hline(start.min(end)..=start.max(end), y, line);
                         }
                     }
                     if branch && self.tree.open(idx) {
-                        p.vline(x, y + 9.0..=r.bottom(), line);
+                        p.vline(flow.x(r, x), y + 9.0..=r.bottom(), line);
                     }
                     let icon_x = if hierarchy { x + 22. } else { r.left() + 25. };
-                    draw(p, pos2(icon_x, y), icon, 19., color);
+                    draw(p, pos2(flow.x(r, icon_x), y), icon, 19., color);
                     let text = |a, b, value: &str, color| {
-                        p.with_clip_rect(r.intersect(Rect::from_x_y_ranges(a..=b, r.y_range())))
-                            .text(
-                                pos2(a, y),
-                                Align2::LEFT_CENTER,
-                                value,
-                                FontId::proportional(14.),
-                                color,
-                            );
+                        let bounds = Rect::from_x_y_ranges(a..=b, r.y_range());
+                        p.with_clip_rect(r.intersect(flow.rect(r, bounds))).text(
+                            pos2(flow.x(r, a), y),
+                            flow.align(),
+                            value,
+                            FontId::proportional(14.),
+                            color,
+                        );
                     };
                     text(icon_x + 17., type_x - 18., name, c.ink);
                     if !e.dir && archive.is_some() {
@@ -843,6 +869,7 @@ impl App {
                             pos2(type_x - 6., y - 10.),
                             vec2((kind.len() as f32 * 8.5 + 14.).min(108.), 20.),
                         );
+                        let rect = flow.rect(r, rect);
                         p.rect_filled(rect, 6., c.violet.gamma_multiply(0.14));
                         p.text(
                             rect.center(),
@@ -865,8 +892,8 @@ impl App {
                     }
                     if !e.dir {
                         p.text(
-                            pos2(r.right() - 24., y),
-                            Align2::RIGHT_CENTER,
+                            flow.opposite().leading(r, 24.),
+                            flow.opposite().align(),
                             size(e.size),
                             FontId::proportional(13.5),
                             c.muted,
@@ -956,7 +983,7 @@ impl App {
         } else if let Some((path, summary, elapsed)) = &self.passed {
             let response = dialog(ctx, "test-passed", c).show(ctx, |ui| {
                 ui.set_width(388.);
-                ui.horizontal(|ui| {
+                rtl::row(ui, |ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.), Sense::hover());
                     draw(ui.painter(), rect.center(), Icon::Test, 28., c.green);
                     ui.label(
@@ -968,19 +995,20 @@ impl App {
                 ui.add_space(8.);
                 ui.add(Label::new(RichText::new(filename(path)).strong()).truncate())
                     .on_hover_text(path.display().to_string());
-                let noun = if summary.count == 1 {
-                    "entry"
+                let result = if summary.count == 1 {
+                    locale::render(
+                        ctx,
+                        "1 entry   ·   {0} checked in {1}",
+                        &[&size(summary.bytes), elapsed],
+                    )
                 } else {
-                    "entries"
+                    locale::render(
+                        ctx,
+                        "{0} entries   ·   {1} checked in {2}",
+                        &[&summary.count.to_string(), &size(summary.bytes), elapsed],
+                    )
                 };
-                ui.colored_label(
-                    c.muted,
-                    format!(
-                        "{} {noun}   ·   {} checked in {elapsed}",
-                        summary.count,
-                        size(summary.bytes)
-                    ),
-                );
+                ui.colored_label(c.muted, result);
                 let mut close = false;
                 action_row(ui, |ui| close = primary(ui, "OK"));
                 close
@@ -996,11 +1024,14 @@ impl App {
         } else if self.about {
             let response = dialog(ctx, "about", c).show(ctx, |ui| {
                 ui.set_width(350.);
-                ui.horizontal(|ui| {
+                rtl::row(ui, |ui| {
                     ui.add(Image::new(&self.logo).fit_to_exact_size(Vec2::splat(52.)));
                     ui.vertical(|ui| {
                         ui.heading("QuarkFold");
-                        ui.colored_label(c.muted, concat!("Version ", env!("CARGO_PKG_VERSION")));
+                        ui.colored_label(
+                            c.muted,
+                            locale::render(ctx, "Version {0}", &[env!("CARGO_PKG_VERSION")]),
+                        );
                     });
                 });
                 ui.add_space(10.);
@@ -1078,7 +1109,7 @@ impl App {
                 ui.set_width(580.);
                 dialog_title(ui, Icon::Add, "Create archive", c);
                 self.input_selection(ui, c);
-                ui.horizontal_wrapped(|ui| {
+                rtl::wrapped(ui, |ui| {
                     if let Some(format) = self.format.filter(|f| f.tunable())
                         && ui.button(tr(ctx, "Compare presets")).clicked()
                     {
@@ -1181,24 +1212,24 @@ impl App {
                 dialog_title(ui, Icon::Bench, "Compare formats", c);
                 let original = self.results[0].summary.bytes;
                 let format = winner.smallest();
-                ui.horizontal(|ui| {
+                rtl::row(ui, |ui| {
                     ui.label(RichText::new(format!("{}   ·   {}",size(original), tr(ctx,match self.benchmark_preset {Preset::Fast=>"Fast", Preset::Balanced=>"Balanced", Preset::Small=>"Small size"}))).color(c.muted));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
                         ui.colored_label(c.green, tr(ui.ctx(),"All archives verified"));
                         let (icon,_) = ui.allocate_exact_size(vec2(17.,17.),Sense::hover());
                         draw(ui.painter(),icon.center(),Icon::Test,16.,c.green);
                     });
                 });
                 ui.add_space(5.);
-                ui.horizontal(|ui| {
+                rtl::row(ui, |ui| {
                     ui.label(RichText::new(tr(ui.ctx(),"Sort by")).color(c.muted));
                     for (i, title) in ["Smallest", "Fastest create", "Fastest test", "Most saved/s"].iter().enumerate() {
                         let label = RichText::new(tr(ctx,title));
                         let label = if self.result_sort == i { label.color(Color32::WHITE) } else { label };
                         ui.selectable_value(&mut self.result_sort, i, label);
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.button(tr(ui.ctx(),"Copy results")).on_hover_text("Copy numeric results for a spreadsheet, without filenames.").clicked() {
+                    ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
+                        if ui.button(tr(ui.ctx(),"Copy results")).on_hover_text(tr(ui.ctx(), "Copy numeric results for a spreadsheet, without filenames.")).clicked() {
                             ctx.copy_text(dialogs::comparison_tsv(&self.results, self.benchmark_preset, self.thorough, self.memory_mib, if self.max_cpu { self.available_threads } else { self.available_threads.min(8) }));
                         }
                     });
@@ -1219,24 +1250,29 @@ impl App {
                 ui.add_space(6.);
                 ui.label(RichText::new(tr(ui.ctx(),"Test verifies the archive without restoring files. Lower times and higher speeds are better.")).size(13.).color(c.muted));
                 ui.add_space(5.);
-                ui.horizontal(|ui| {
+                rtl::row(ui, |ui| {
                     ui.label(tr(ui.ctx(),"Part size"));
                     ui.add(DragValue::new(&mut self.part_mib).range(1..=262144).suffix(" MiB"))
-                        .on_hover_text("Use this limit in File tools → Split / Join after saving. The checksum file is separate.");
+                        .on_hover_text(tr(ui.ctx(), "Use this limit in File tools → Split / Join after saving. The checksum file is separate."));
                     let best = self.results.iter().find(|m| m.format == format).unwrap().summary.packed;
                     let parts = |n: u64| n.div_ceil(self.part_mib << 20).max(1);
                     let count = parts(best);
                     let zip = parts(best + winner.zip_extra_bytes());
                     if count > quarkfold_engine::volumes::MAX_PARTS as u64 {
-                        ui.colored_label(c.amber, "Increase the size to stay under 10,000 parts.");
+                        ui.colored_label(c.amber, tr(ui.ctx(), "Increase the size to stay under 10,000 parts."));
                     } else {
-                        let label = if count == 1 { "part" } else { "parts" };
-                        ui.colored_label(c.blue, format!(".{} fits in {count} {label}", format.ext()));
+                        let ext = format!(".{}", format.ext());
+                        let summary = if count == 1 {
+                            locale::render(ctx, "{0} fits in 1 part", &[&ext])
+                        } else {
+                            locale::render(ctx, "{0} fits in {1} parts", &[&ext, &count.to_string()])
+                        };
+                        ui.colored_label(c.blue, summary);
                         if format != Format::Zip {
                             if zip > quarkfold_engine::volumes::MAX_PARTS as u64 {
-                                ui.colored_label(c.amber, "ZIP exceeds 9,999 parts");
+                                ui.colored_label(c.amber, tr(ui.ctx(), "ZIP exceeds 9,999 parts"));
                             } else {
-                                ui.label(format!("·   ZIP needs {zip}"));
+                                ui.label(locale::render(ctx, "·   ZIP needs {0}", &[&zip.to_string()]));
                             }
                         }
                     }
@@ -1247,7 +1283,7 @@ impl App {
                     ui.label(tr(ctx,"Save the smallest copy or choose ZIP for sharing. No recompression needed."));
                 }
                 if format == Format::Qf {
-                    ui.colored_label(c.amber, "QFold v6 requires QuarkFold 0.5.0 or later.");
+                    ui.colored_label(c.amber, tr(ui.ctx(), "QFold v6 requires QuarkFold 0.5.0 or later."));
                 }
                 action_row(ui, |ui| {
                     let choice = if primary(ui, &format!("{} .{}…", tr(ctx,"Save"), format.ext())) {
@@ -1255,10 +1291,7 @@ impl App {
                     } else if format != Format::Zip
                         && ui
                             .button(format!("{} ZIP (+{})…", tr(ctx,"Save"), size(winner.zip_extra_bytes())))
-                            .on_hover_text(format!(
-                                "{} extra bytes for wider compatibility",
-                                winner.zip_extra_bytes()
-                            ))
+                            .on_hover_text(locale::render(ctx, "{0} extra bytes for wider compatibility", &[&winner.zip_extra_bytes().to_string()]))
                             .clicked()
                     {
                         Some(Format::Zip)

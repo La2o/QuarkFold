@@ -85,7 +85,7 @@ impl App {
                 .color(c.muted),
             );
             ui.add_space(10.);
-            ui.columns(3, |columns| {
+            rtl::columns(ui, 3, |columns| {
                 for (i, (preset, name)) in PRESETS.into_iter().enumerate() {
                     let active = self.custom_level.is_none() && self.preset == preset;
                     let row = result.rows[i];
