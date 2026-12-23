@@ -9,7 +9,7 @@
 
 The jobs use read-only repository permissions and publish only measurements and a report as Actions artifacts. Pinned runs build both CLIs with the same toolchain and locked dependencies in separate target directories. Both builds may report version 0.14.0. Use the commit identifiers and executable hashes in the report to identify the builds.
 
-[Earlier comparison against published 0.14.0](RESULTS.md)
+[Comparison with the preceding development build](../balanced-16/README.md) · [Earlier comparison against published 0.14.0](RESULTS.md)
 
 ## Reading the results
 

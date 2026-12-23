@@ -13,14 +13,16 @@
 
 ## Next measurements
 
-- [ ] Close the remaining gap to 7-Zip Normal with type sorting. The [fresh mixed comparison](benchmarks/paired-015/RESULTS.md) puts QFold Balanced **2.75% behind on size with one worker and 2.70% behind with eight**. Focus on short binary matches within a frame. Repeating the same wider scan is unlikely to help these inputs.
-- [ ] Recover creation speed. The current writer keeps more of the savings from the same expensive search. Try predicting when to stop that search early. Require equal or smaller archives across the backup and both public corpora before changing the default.
+- [ ] Repeat the [mixed-backup size comparison](benchmarks/balanced-16/README.md) with an independent backup that has fewer repeated ZIP members. The margin over type-sorted 7-Zip Normal was only 0.11% on this tree. Keep all settings and worker limits matched.
+- [ ] Reduce the extra memory used during creation and single-worker restore. Measure the lazy binary search separately from reordered ZIPs. Keep the size gains on Silesia and the backup, and keep Canterbury from growing.
 - [ ] Reduce Small extraction time without trading size. PPMd accounted for about 91% of combined isolated verification CPU time on two public corpora. Test improvements inside the decoder on fixed streams. Keep the exact end-of-stream checks and the memory measurements.
 - [ ] Confirm memory and throughput on a quiet eight-core host. Existing-archive and immediately-after-creation results differ. Track one-worker and eight-worker cases separately. Continue to keep v7 in the lab.
 - [ ] Validate Windows signing and migration with a trusted certificate and an actual declined prompt. Finish translating engine errors and job history. Review Arabic mixed-script layout with native speakers. Physical Android testing is outside this pass.
 
 ## Development after 0.14.0
 
+- [x] [Close the measured size gap on the 934-file backup](benchmarks/balanced-16/README.md) at one and eight workers. Reuse ZIP overlap in the v6 window, compare a second short-match search and narrow the decimal search. Save 15.53–15.59 MB against the preceding development writer. Silesia shrank by 176,316 bytes and Canterbury stayed the same size at both worker limits.
+- [x] Recheck creation, immediate extraction and fixed-archive restores separately. On identical archive bytes, the eight-worker reader used less memory and took about 3–4% less time on this machine. Keep the one-worker tradeoffs visible. Run Windows and Linux engine tests, both reader generations, fixtures, malformed-input checks and the v7 research tests.
 - [x] [Rerun Balanced at one and eight workers](benchmarks/paired-015/RESULTS.md) on a reconstructed 934-file backup in RAM. Save 2.56 MB at each worker limit using the existing v6 streams. Neither public corpus grew. Cross-restore both generations, including selective and checkpointed archives. Measure type-sorted 7-Zip 26.06 and [RAR 7.23](benchmarks/presets/rar/README.md) separately.
 - [x] Scan additional ZIP member pairs without expanding the 128 MiB budget. Check real bytes before making a reference. The [two-pair stress case](benchmarks/paired-015/bundles.py) dropped from 47.28 MB to 31.62 MB. Only one pair qualified on the separate mixed development sample.
 - [x] Reuse buffers for transform trials and unshared Small input where possible. Read literals directly for large queued and selected patches. Roll back the serial version after it increased peak memory by about 6 MiB. Keep the earlier history recycling behavior there.
