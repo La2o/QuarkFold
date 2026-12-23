@@ -192,6 +192,10 @@ impl Slot {
                 task.encode(raw, encoder, &mut self.packed, &mut patch, self.serial)?
             {
                 self.kind = kind;
+                if balanced && kind == ZSTD && super::hybrid::fixed_decimals(raw, &mut self.packed)?
+                {
+                    self.kind = SHUFFLE;
+                }
                 return Ok(self);
             }
             if matches!(self.level, 3..=5)
@@ -255,8 +259,13 @@ impl Slot {
                 }
             }
         }
-        if balanced && self.level == 3 && self.kind == ZSTD {
-            super::hybrid::refine_text(raw, &mut self.packed)?;
+        if balanced && self.kind == ZSTD {
+            if self.level == 3 {
+                super::hybrid::refine_text(raw, &mut self.packed)?;
+            }
+            if super::hybrid::fixed_decimals(raw, &mut self.packed)? {
+                self.kind = SHUFFLE;
+            }
         }
         Ok(self.with_patch(patch))
     }

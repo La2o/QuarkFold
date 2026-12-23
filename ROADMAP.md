@@ -11,13 +11,20 @@
 3. Require byte-exact restores and old-reader compatibility. For speed changes require unchanged archive bytes. For size changes report creation, extraction and memory costs. Repeat small or noisy timing leads on independent hardware before claiming them.
 4. Promote changes to the stable writer only after the broader checks pass. Keep v7 in the lab until it clears the existing gates.
 
+## Next update · Balanced on decimal data
+
+- [x] [Compare the existing v6 byte shuffle against the complete Balanced result](benchmarks/presets/decimal/README.md). Keep the original payload on ties and failed trials. Recheck 934 mixed files against 0.13.0 and 7-Zip Normal. Nine of 227 backup frames shrank at both worker limits. Savings were 3,164,971 bytes on one worker and 3,164,972 on eight. Silesia stayed byte-identical.
+- [x] Confirm 296 Windows workspace tests, 161 focused Linux tests, previous readers, selected extraction, four failed restores with no partial output and [84 repeat-distance tests](benchmarks/presets/decimal/stress.csv). The early shortcut lost on repeated data and was discarded.
+- [ ] Cut the extra memory and creation time before release. At eight workers, the Notes subset shrank 48.8% but took 72.34 vs 63.20 ms to create and peaked at 99.21 vs 73.11 MiB. Profile the transposition buffer, redundant decimal searches and the number of live output slots. Keep the full frame size comparison. Target the previous 201.17 MiB or less on the current mixed backup, down from 204.03 MiB.
+- [ ] Close the remaining gap to Normal on this snapshot. At one worker it fell from 3.40% to 2.86% (16,935,646 bytes). At eight it fell from 2.82% to 2.29% (13,642,721 bytes). Recheck timing on another host. The 915-file snapshot below has different contents.
+
 ## 0.13.0 · Balanced, Small and folder trees
 
 - [x] [Match presets across QFold, 7-Zip, TAR + Zstd and ZIP](benchmarks/presets/README.md) on the 915-file mixed backup and Silesia. Update comparison graphics, the desktop guide and the interactive download page. Track the gap to 7-Zip Normal separately from Ultra.
 - [x] Try short decimal matches with a smaller table, keeping the previous output unless the candidate wins. Balanced saved another 2,470,035 bytes at one worker and 2,470,033 at eight. Silesia stayed the same size.
 - [x] Bound the ordinary large-frame restore queue and reuse allocator pages on the reader thread. Eight-worker peak restore memory fell from 91.02 to 70.83 MiB. Six alternating pairs gave 466.83 vs 445.52 ms for existing archives. Immediate restore improved less than 1% on eight workers. Treat small timing differences as inconclusive.
 - [x] Add expandable folders to the desktop browser, preserve member identity through sorting and filtering, and check both themes at minimum size. Verify 71 desktop and 125 engine tests on Windows, 117 Linux engine tests, six mutation checks on each platform, old readers and 16 focused selected restores. Two corrupted backups left no output.
-- [ ] Close the remaining 37,036,170 bytes to **Normal** (6.58%). Improve the Notes creation cost (+30.6%) and lower eight-worker creation memory from 189 MiB. Keep the size guard for each frame.
+- Earlier targets carried forward above. On the 915-file snapshot the gap to **Normal** was 37,036,170 bytes (6.58%), Notes creation took 30.6% longer and eight-worker creation peaked at 189 MiB.
 - [x] [Fix the mixed-backup size reversal](benchmarks/presets/small/README.md). Small now compares both frame searches and keeps a longer history on larger jobs. On the 915-file sample it beat Balanced by 33,902,768 bytes. Silesia stayed byte-identical and 3.69% smaller than Ultra.
 - [x] Check the optional 8% restore allowance separately. The backup extracted 2.61× as fast as Ultra and was 5.64% larger. Run 240 Windows tests, 161 Linux tests, six mutation checks, prior readers and selected restores in all 14 categories. Two corrupted copies left no partial output.
 - [ ] Close the 23,618,424-byte gap to Ultra on the mixed backup. Reduce Small creation time and the 124.91 MiB serial creation peak. Speed up single-thread extraction while keeping the zero-overhead size policy. Recheck on independent hardware, including RAR and PPMd.
