@@ -13,6 +13,9 @@ members = ["."]
 
 [dependencies]
 libfuzzer-sys = "0.4.12"
+# The production rows module scans line endings and tries Zstandard.
+memchr = "2"
+zstd = { version = "0.14", default-features = false, features = ["vendored"] }
 
 [profile.release]
 debug = 1

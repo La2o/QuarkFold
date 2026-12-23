@@ -30,17 +30,21 @@ pub fn check_rows(data: &[u8]) {
     }
     // Exercise both arbitrary payloads and successful records produced
     // from arbitrary text. The first two bytes select a bounded output size.
+    let mut decoded = Vec::new();
+    let mut roundtrip = Vec::new();
     if let Some((size, body)) = data.split_first_chunk::<2>() {
         let n = usize::from(u16::from_le_bytes(*size)) % (LIMIT + 1);
-        if let Ok(decoded) = rows::decode(body, n) {
+        if rows::decode_into(body, n, &mut decoded).is_ok() {
             assert_eq!(decoded.len(), n);
             if let Some(encoded) = rows::encode(&decoded) {
-                assert_eq!(rows::decode(&encoded, n).unwrap(), decoded);
+                rows::decode_into(&encoded, n, &mut roundtrip).unwrap();
+                assert_eq!(roundtrip, decoded);
             }
         }
     }
     if let Some(encoded) = rows::encode(data) {
-        assert_eq!(rows::decode(&encoded, data.len()).unwrap(), data);
+        rows::decode_into(&encoded, data.len(), &mut roundtrip).unwrap();
+        assert_eq!(roundtrip, data);
     }
 }
 
