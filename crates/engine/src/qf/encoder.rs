@@ -83,6 +83,11 @@ impl Slot {
             self.encoder = workspace.take();
             let mut done = self.with_checkpoint(cache)?;
             workspace.set(done.encoder.take());
+            // A retained raw frame already occupies the input buffer. Free
+            // its rejected trial before it waits behind slower ordered writes.
+            if done.retain && done.kind == RAW && matches!(done.level, 3..=5) {
+                done.packed = Vec::new();
+            }
             Ok(done)
         })
     }
@@ -188,9 +193,11 @@ impl Slot {
         let balanced = self.hybrid.is_some() && matches!(self.level, 3..=5);
         let mut patch = None;
         if let Some(task) = self.hybrid.take() {
-            if let Some(kind) =
-                task.encode(raw, encoder, &mut self.packed, &mut patch, self.serial)?
-            {
+            let result = task.encode(raw, encoder, &mut self.packed, &mut patch, self.serial)?;
+            // Matching has finished. Do not pin prior frames during the
+            // independent transforms or the new frame's ordered write.
+            drop(task);
+            if let Some(kind) = result {
                 self.kind = kind;
                 if balanced && kind == ZSTD && super::hybrid::refine_numeric(raw, &mut self.packed)?
                 {
@@ -198,15 +205,21 @@ impl Slot {
                 }
                 return Ok(self);
             }
-            if matches!(self.level, 3..=5)
-                && super::branch::promising(raw)
-                && super::branch::encode(
-                    Arc::make_mut(&mut self.raw).as_mut_slice(),
-                    &mut self.packed,
-                )?
-            {
-                self.kind = super::hybrid::BRANCH;
-                return Ok(self.with_patch(patch));
+            if balanced && super::branch::promising(raw) {
+                // Transform unshared input in place. History needs the
+                // original bytes, so keep any scratch copy local to this call.
+                let mut scratch;
+                let input = match Arc::get_mut(&mut self.raw) {
+                    Some(input) => input,
+                    None => {
+                        scratch = self.raw.as_ref().clone();
+                        &mut scratch
+                    }
+                };
+                if super::branch::encode(input, &mut self.packed)? {
+                    self.kind = super::hybrid::BRANCH;
+                    return Ok(self.with_patch(patch));
+                }
             }
         }
         let raw = self.raw.as_slice();
@@ -528,7 +541,7 @@ pub(crate) fn encode_tracked<'a>(
         },
         plan,
         pending: VecDeque::new(),
-        independent_run: 0,
+        retained_mask: 0,
         current: None,
         recycled: None,
         history: (version == 6).then(super::hybrid::History::default),
@@ -550,7 +563,7 @@ pub(crate) struct Encoder<'a> {
     pool: Option<rayon::ThreadPool>,
     limit: usize,
     pending: VecDeque<Receiver<io::Result<Slot>>>,
-    independent_run: usize,
+    retained_mask: u8,
     current: Option<Slot>,
     // Keep the last serial slot initialized for direct reads. Only current
     // contains input waiting to be submitted, including across flushes.
@@ -592,11 +605,9 @@ impl Encoder<'_> {
             slot
         };
         if let Some(pool) = &self.pool {
-            self.independent_run = if slot.retain {
-                0
-            } else {
-                (self.independent_run + 1).min(super::hybrid::WINDOW)
-            };
+            // One bit per history entry, newest in the low bit.
+            const _: () = assert!(super::hybrid::WINDOW == u8::BITS as usize);
+            self.retained_mask = self.retained_mask << 1 | u8::from(slot.retain);
             let (tx, rx) = mpsc::channel();
             let cache = self.checkpoint.clone();
             pool.spawn_fifo(move || {
@@ -652,13 +663,36 @@ impl Encoder<'_> {
     }
 
     fn queue_limit(&self) -> usize {
+        // A patch trial can overlap an independent encoding. Leave room
+        // for residuals and retained inputs instead of adding more slots.
+        if self.plan.size == super::LARGE
+            && self.plan.first_level == 3
+            && self.plan.workers >= 6
+            && (self.retained_mask.count_ones() >= 4
+                || self.history.as_ref().is_some_and(|h| h.searching_source()))
+        {
+            return self.limit - 1;
+        }
+        // Pay for retained inputs by trimming spare slots when at least
+        // half the history is populated. Never change mixed-level rotation.
+        if (BLOCK..super::LARGE).contains(&self.plan.size)
+            && matches!(self.plan.first_level, 3..=5)
+            && self.plan.first_level == self.plan.later_level
+            && self.retained_mask.count_ones() >= 4
+        {
+            return self.limit.min(self.plan.workers + 1);
+        }
         // Large frames already keep an entire history window in flight
         // with eight workers. Avoid repeated slot allocation and draining as
         // the input alternates between binary data and independent text.
         if self.plan.size == super::LARGE
             && self.plan.first_level == 3
             && (6..super::hybrid::WINDOW).contains(&self.plan.workers)
-            && self.independent_run == super::hybrid::WINDOW
+            && self.retained_mask == 0
+            && self
+                .frames
+                .as_ref()
+                .is_some_and(|frames| frames.len() + self.pending.len() >= super::hybrid::WINDOW)
         {
             self.limit + 2
         } else {
@@ -925,6 +959,41 @@ mod tests {
             })?;
             assert_eq!(frames.len(), 18);
             assert!(frames.iter().all(|f| f.crc == crc32fast::hash(b"text")));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn balanced_spare_slots_track_retained_history() -> anyhow::Result<()> {
+        let binary: Vec<u8> = (0..=255).cycle().take(8192).collect();
+        let text = vec![b'a'; 8192];
+        for (mib, limit, occupied) in [(24, 16, 16), (64, 10, 9), (96, 12, 9)] {
+            let mut output = Vec::new();
+            let frames = encode(&mut output, 3, 8, mib << 20, 6, |writer| {
+                for _ in 0..limit {
+                    writer.write_all(&text)?;
+                    writer.submit()?;
+                }
+                assert_eq!(writer.queue_limit(), limit);
+                for _ in 0..5 {
+                    writer.write_all(&binary)?;
+                    writer.submit()?;
+                }
+                assert_eq!(writer.queue_limit(), occupied);
+                assert_eq!(writer.pending.len(), occupied);
+                for _ in 0..super::super::hybrid::WINDOW {
+                    writer.write_all(&text)?;
+                    writer.submit()?;
+                }
+                assert_eq!(writer.queue_limit(), limit);
+                Ok(())
+            })?;
+            assert_eq!(frames.len(), limit + 5 + super::super::hybrid::WINDOW);
+            assert!(
+                frames[limit..limit + 5]
+                    .iter()
+                    .all(|f| f.crc == crc32fast::hash(&binary))
+            );
         }
         Ok(())
     }

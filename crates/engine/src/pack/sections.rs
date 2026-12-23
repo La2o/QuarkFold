@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 mod sampling;
 
+const SOURCE_TARGET: usize = 4 << 10;
 const MIN: usize = 16 << 10;
 const TARGET: usize = 64 << 10;
 const MAX: usize = 256 << 10;
@@ -56,6 +57,16 @@ impl Recipe {
         self.operations.push(Op { origin, len });
     }
 
+    // Small fingerprints find matching runs across local edits. The reader
+    // still requires a 16 KiB copy, including when a run ends at EOF.
+    fn keep_long_copies(&mut self) {
+        let ops = std::mem::take(&mut self.operations);
+        self.length = 8;
+        for op in ops {
+            self.push(op.origin.filter(|_| op.len >= MIN as u32), op.len);
+        }
+    }
+
     pub(super) fn reader<'a>(&'a self, s: &Source, job: &'a Job) -> io::Result<impl Read + 'a> {
         Ok(RecipeReader {
             source: if self.operations.iter().any(|op| op.origin.is_none()) {
@@ -75,8 +86,8 @@ impl Recipe {
 // fingerprints survive the worker, in batches of at most 32 files.
 const BUFFER_LIMIT: u64 = 8 << 20;
 // Stream mid-sized inputs in parallel, retaining only their fingerprints.
-// At a 16 KiB minimum this retains at most 4096 parts per input. Larger
-// files publish one section at a time in the ordered pass.
+// Ordinary files retain at most 4096 parts per input. The finer source
+// scan has a separate cumulative byte cap across the entire job.
 const PARALLEL_LIMIT: u64 = 64 << 20;
 type Digest32 = [u8; 32];
 
@@ -87,9 +98,9 @@ struct Part {
 }
 
 impl Part {
-    fn new(offset: u64, data: &[u8]) -> Self {
+    fn new(offset: u64, data: &[u8], target: usize) -> Self {
         Self {
-            hash: (data.len() >= MIN).then(|| Sha256::digest(data).into()),
+            hash: (data.len() >= target / 4).then(|| Sha256::digest(data).into()),
             offset,
             len: data.len(),
         }
@@ -101,7 +112,7 @@ struct Fingerprint {
     parts: Vec<Part>,
 }
 
-fn scan_small(s: &Source, hash: bool, job: &Job) -> Result<Fingerprint> {
+fn scan_small(s: &Source, hash: bool, job: &Job, target: usize) -> Result<Fingerprint> {
     let mut data = vec![0; s.entry.size as usize];
     let mut input = Tracked(File::open(&s.path)?, job);
     input.read_exact(&mut data)?;
@@ -112,11 +123,12 @@ fn scan_small(s: &Source, hash: bool, job: &Job) -> Result<Fingerprint> {
     );
     let file = hash.then(|| Sha256::digest(&data).into());
     let mut parts = Vec::new();
-    for part in FastCDC::new(&data, MIN, TARGET, MAX) {
+    for part in FastCDC::new(&data, target / 4, target, target * 4) {
         job.check()?;
         parts.push(Part::new(
             part.offset as u64,
             &data[part.offset..part.offset + part.length],
+            target,
         ));
     }
     Ok(Fingerprint { file, parts })
@@ -127,19 +139,20 @@ fn scan_large(
     s: &Source,
     hash: bool,
     job: &Job,
+    target: usize,
     mut accept: impl FnMut(Part),
 ) -> Result<Option<Digest32>> {
     let mut digest = hash.then(Sha256::new);
     let mut seen = 0;
     let file = Tracked(File::open(&s.path)?, job).take(s.entry.size + 1);
-    for part in StreamCDC::new(file, MIN, TARGET, MAX) {
+    for part in StreamCDC::new(file, target / 4, target, target * 4) {
         job.check()?;
         let part = part?;
         seen += part.length as u64;
         if let Some(hash) = digest.as_mut() {
             hash.update(&part.data);
         }
-        accept(Part::new(part.offset, &part.data));
+        accept(Part::new(part.offset, &part.data, target));
     }
     ensure!(
         seen == s.entry.size,
@@ -265,8 +278,24 @@ fn plan_sections(sources: &[Source], job: &Job, sample: bool, v6: bool) -> Resul
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(job.options.threads.min(max_readers).min(candidates.len()))
         .build()?;
+    let mut fine = HashSet::new();
     if sample {
-        sampling::shortlist(&mut candidates, job, &pool, index_limit)?;
+        // At most 32,768 fine fingerprints, and no more than one eighth
+        // of a user-specified index budget. Reuse the existing file samples.
+        // Large jobs have room for the rolling frame search. Avoid
+        // changing their frame boundaries by splitting individual files.
+        let fine_bytes = if v6
+            && job.options.preset == Preset::Balanced
+            && sources
+                .iter()
+                .try_fold(0u64, |sum, s| sum.checked_add(s.entry.size))
+                .is_some_and(|total| total < 256 << 20)
+        {
+            (32 << 20).min(index_limit / 8 * (SOURCE_TARGET / 4))
+        } else {
+            0
+        };
+        fine = sampling::shortlist(&mut candidates, job, &pool, index_limit, fine_bytes as u64)?;
         // Adjacent, differently sized high-entropy revisions can share the
         // rolling dictionary without reading every byte twice. Keep exact
         // file references and the exhaustive matcher for the other cases.
@@ -315,7 +344,7 @@ fn plan_sections(sources: &[Source], job: &Job, sample: bool, v6: bool) -> Resul
             batch
                 .par_iter()
                 .enumerate()
-                .map(|(k, (_, s))| -> Result<_> {
+                .map(|(k, (id, s))| -> Result<_> {
                     job.check()?;
                     if s.entry.size > PARALLEL_LIMIT {
                         return Ok(None);
@@ -323,11 +352,16 @@ fn plan_sections(sources: &[Source], job: &Job, sample: bool, v6: bool) -> Resul
                     let j = batch_id * 32 + k;
                     job.parallel_item(j, &s.entry.name);
                     let hash = repeated.contains(&s.entry.size);
+                    let target = if fine.contains(id) {
+                        SOURCE_TARGET
+                    } else {
+                        TARGET
+                    };
                     let scan = if s.entry.size <= BUFFER_LIMIT {
-                        scan_small(s, hash, job)?
+                        scan_small(s, hash, job, target)?
                     } else {
                         let mut parts = Vec::new();
-                        let file = scan_large(s, hash, job, |part| parts.push(part))?;
+                        let file = scan_large(s, hash, job, target, |part| parts.push(part))?;
                         Fingerprint { file, parts }
                     };
                     job.finished_item(j);
@@ -369,7 +403,7 @@ fn plan_sections(sources: &[Source], job: &Job, sample: bool, v6: bool) -> Resul
                 scan.file
             } else {
                 job.file_item(batch_id * 32 + k, &s.entry.name, s.entry.size);
-                scan_large(s, repeated.contains(&s.entry.size), job, accept)?
+                scan_large(s, repeated.contains(&s.entry.size), job, TARGET, accept)?
             };
             if let Some(hash) = digest {
                 let original = *first.entry((s.entry.size, hash)).or_insert(i);
@@ -388,6 +422,9 @@ fn plan_sections(sources: &[Source], job: &Job, sample: bool, v6: bool) -> Resul
                     duplicates.insert(i, original);
                     continue;
                 }
+            }
+            if eligible && fine.contains(&i) {
+                recipe.keep_long_copies();
             }
             if eligible && recipe.length + 8192 < s.entry.size {
                 budget -= recipe.operations.len();
@@ -457,4 +494,78 @@ impl Read for RecipeReader<'_> {
         }
         self.header.read(out)
     }
+}
+
+#[test]
+fn fine_sections_keep_only_coalesced_compatible_copies() {
+    let mut recipe = Recipe {
+        length: 8,
+        ..Default::default()
+    };
+    let copy = |offset| Some(Origin { entry: 3, offset });
+    recipe.push(None, 1);
+    recipe.push(copy(0), 4096);
+    recipe.push(None, 3);
+    for i in 0..4 {
+        recipe.push(copy(32768 + i * 4096), 4096);
+    }
+    // A shifted run and an adjacent run in another file cannot combine.
+    recipe.push(copy(65536), 8192);
+    recipe.push(
+        Some(Origin {
+            entry: 4,
+            offset: 73728,
+        }),
+        8192,
+    );
+    recipe.keep_long_copies();
+    assert_eq!(recipe.operations.len(), 3);
+    let ops = &recipe.operations;
+    assert!(ops[0].origin.is_none());
+    assert_eq!(ops[0].len, 4100);
+    assert_eq!(ops[1].origin.unwrap().offset, 32768);
+    assert_eq!(ops[1].len, MIN as u32);
+    assert!(ops[2].origin.is_none());
+    assert_eq!(ops[2].len, 16384);
+    assert_eq!(recipe.length, 8 + 5 + 4100 + 21 + 5 + 16384);
+}
+
+#[test]
+fn edited_source_recipe_restores_full_and_selective() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let files = [tmp.path().join("first.c"), tmp.path().join("edited.c")];
+    let original = (0..24_000)
+        .map(|i| format!("  process_record({i}, key_{:x});\n", i * 97))
+        .collect::<String>()
+        .into_bytes();
+    let mut edited = original.clone();
+    for i in (24_000..edited.len()).step_by(48 << 10) {
+        edited[i] ^= 1;
+    }
+    fs::write(&files[0], &original)?;
+    fs::write(&files[1], &edited)?;
+    let mut job = Job::default();
+    job.options.preset = Preset::Balanced;
+    let (sources, _) = collect(&files, None, &job)?;
+    let (_, recipes) = indexed_plan(&sources, &job, true)?;
+    let recipe = &recipes[&1];
+    assert!(recipe.length < edited.len() as u64 / 2);
+    assert!(
+        recipe
+            .operations
+            .iter()
+            .all(|op| op.origin.is_none() || op.len >= MIN as u32)
+    );
+
+    let path = tmp.path().join("edits.qfold");
+    let full = tmp.path().join("full");
+    let selected = tmp.path().join("selected");
+    create(&path, &files, &job)?;
+    crate::extract(&path, &full, &job)?;
+    assert!(fs::read(full.join("first.c"))? == original);
+    assert!(fs::read(full.join("edited.c"))? == edited);
+    crate::extract_selected(&path, &selected, &["edited.c".into()], &job)?;
+    assert!(fs::read(selected.join("edited.c"))? == edited);
+    assert!(!selected.join("first.c").exists());
+    Ok(())
 }

@@ -1,11 +1,54 @@
 //! Reversible, frame-local normalization of common relative addresses.
 //! Never assume the input actually contains instructions.
 use std::io;
+use zstd::zstd_safe::{CParameter, Strategy};
+const SHORT_BLOCK: usize = 2 << 20;
 const BIAS: u32 = 1 << 27;
 const MASK: u32 = 2 * BIAS - 1;
 
 pub(super) fn promising(raw: &[u8]) -> bool {
     raw.len() >= 256 << 10 && dense_addresses(raw)
+}
+
+// Code and mixed binary data often have competing short matches. Look ahead
+// two positions here, keeping the level-3 search depth and table budget.
+// Avoid prose, packed streams and fixed-width records with a repeated lane.
+fn binary_matches(raw: &[u8]) -> bool {
+    // Keep the fast parser on short blocks. Their smaller archives did
+    // not justify the extra short copies during single-worker extraction.
+    if raw.len() <= SHORT_BLOCK {
+        return false;
+    }
+    let mut hits = 0;
+    for i in 1..=3 {
+        let start = (raw.len() - 1024) * i / 4;
+        let s = &raw[start..start + 1024];
+        if s.iter().filter(|&&b| b == 0).count() >= 64
+            && s.iter().filter(|&&b| b == b' ').count() < 32
+            && s[..1020]
+                .iter()
+                .zip(&s[4..])
+                .filter(|(a, b)| a == b)
+                .count()
+                < 240
+        {
+            hits += 1;
+        }
+    }
+    hits >= 2
+}
+
+pub(super) fn select_matches(
+    raw: &[u8],
+    encoder: &mut zstd::bulk::Compressor<'_>,
+) -> io::Result<()> {
+    // Worker contexts are reused. Set level 3's usual double-fast strategy
+    // explicitly on every other frame, including tails and transformed data.
+    encoder.set_parameter(CParameter::Strategy(if binary_matches(raw) {
+        Strategy::ZSTD_lazy2
+    } else {
+        Strategy::ZSTD_dfast
+    }))
 }
 
 // Small can compare an extra candidate against the exact winning size.
@@ -59,8 +102,12 @@ pub(super) fn encode(raw: &mut [u8], out: &mut Vec<u8>) -> io::Result<bool> {
     use zstd::zstd_safe::CParameter::{ContentSizeFlag, HashLog, MinMatch};
     let mut encoder = zstd::bulk::Compressor::new(2)?;
     encoder.set_parameter(ContentSizeFlag(false))?;
-    encoder.set_parameter(MinMatch(5))?;
-    encoder.set_parameter(HashLog(16))?;
+    // Split the same 64K entries between short and long matches. Address
+    // normalization often creates four-byte repeats with unrelated suffixes.
+    encoder.set_parameter(CParameter::Strategy(Strategy::ZSTD_dfast))?;
+    encoder.set_parameter(MinMatch(4))?;
+    encoder.set_parameter(HashLog(15))?;
+    encoder.set_parameter(CParameter::ChainLog(15))?;
     transform(raw, false);
     encoder.compress_to_buffer(raw, out)?;
     if out.len() < raw.len() {
@@ -74,6 +121,28 @@ pub(super) fn encode(raw: &mut [u8], out: &mut Vec<u8>) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_search_skips_fixed_lanes_and_resets_for_text() -> io::Result<()> {
+        let mut raw: Vec<_> = (0..3 << 20).map(|i| (i % 251 + 1) as u8).collect();
+        for i in (0..raw.len()).step_by(4) {
+            raw[i] = 0;
+        }
+        assert!(!binary_matches(&raw));
+        for (i, b) in raw.iter_mut().enumerate() {
+            *b = if i % 11 == 0 { 0 } else { (i % 251 + 1) as u8 };
+        }
+        assert!(!binary_matches(&raw[..SHORT_BLOCK]));
+        assert!(binary_matches(&raw));
+        let mut reused = zstd::bulk::Compressor::new(3)?;
+        select_matches(&raw, &mut reused)?;
+        let packed = reused.compress(&raw)?;
+        assert_eq!(zstd::bulk::decompress(&packed, raw.len())?, raw);
+        let text = b"ordinary text with repeated words and spaces ".repeat(8192);
+        select_matches(&text, &mut reused)?;
+        assert_eq!(reused.compress(&text)?, zstd::bulk::compress(&text, 3)?);
+        Ok(())
+    }
 
     #[test]
     fn reversible_at_wrap_and_overlapping_markers() {
