@@ -1,6 +1,6 @@
 # QuarkFold roadmap
 
-**QuarkFold 0.13.0** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+**QuarkFold 0.14.0** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
 ## Primary goal
 
@@ -11,13 +11,23 @@
 3. Require byte-exact restores and old-reader compatibility. For speed changes require unchanged archive bytes. For size changes report creation, extraction and memory costs. Repeat small or noisy timing leads on independent hardware before claiming them.
 4. Promote changes to the stable writer only after the broader checks pass. Keep v7 in the lab until it clears the existing gates.
 
-## Next update · Balanced against type-sorted 7-Zip
+## Next measurements
 
+- [ ] Close the remaining **3.18% one-thread and 3.15% eight-thread gaps** to type-sorted 7-Zip Normal on the mixed backup. Measure additional shared ZIP members beyond the current best pair before expanding the scan budget. Keep the existing copy checks.
+- [ ] Recover Balanced creation speed without giving back size. Measure how often the deeper search wins and the decode cost of its shorter matches. Test splitting Zstandard blocks after match selection and compare against the current search on held-out inputs.
+- [ ] Repeat the paired restores on another host and on real storage. Check one and eight workers and separate decoding from writes. Treat a single run or a small change as inconclusive.
+- [ ] Reduce Small extraction time on Silesia and Canterbury while retaining the size wins. Keep v7 separate. Check on a physical ARM64 Android device when available.
+
+## 0.14.0 · Balanced and backup tools
+
+- [x] [Compare QFold with type-sorted 7-Zip, TAR + Zstd and ZIP](benchmarks/presets/0140/README.md) on the 934-file backup and two public corpora. Use the same verified runs for the website and GitHub. On the eight-thread backup Balanced created 14.4× and extracted 7.0× as fast as Normal. TAR + Zstd won creation and savings per second. ZIP used the least peak memory.
+- [x] Add [cross-folder selection, saved jobs, space breakdown, preset estimates, compact progress, completion summaries, backup comparison and restore preview](docs/desktop/README.md). Test the minimum window in light and dark themes and update the five languages.
+- [x] Run 97 active desktop tests on Windows and 183 focused engine tests on Linux. Verify byte-for-byte restores and older archive readers. Run the [codec fuzz checks](https://github.com/La2o/QuarkFold/actions/runs/51345565617) and test the Android preview upgrade from 0.13.0 on the Android 15 x86-64 emulator.
+- [x] Limit the deeper search to compressible frames. On the development sample it saved another 4.22 MB at each worker limit. Stream verified literal spans directly during full v6 restore. The [six paired restores](benchmarks/presets/0140/README.md#extracting-existing-backups) of existing archives took 645 vs 650 ms at one thread and 431 vs 449 ms at eight. Immediate restores regressed at both limits. See the [released-version comparison](benchmarks/presets/0140/README.md#comparison-with-0130) for creation, extraction and memory costs.
 - [x] [Find and verify shared ZIP content, choose the better direction and group repeated source paths](benchmarks/presets/ordering/README.md). The 934-file backup shrank by 11,513,984 bytes on both worker limits. All 34 standalone size checks held or improved. Stable output remains v6.
 - [x] Use existing section references for large shifted members outside reliable rolling reach. Verify full and selective reads, including the 18 MiB out-of-window test, and check older readers against new archives.
 - [x] Reduce pressure from queued patches and retained history. Eight-worker peak creation RSS fell from 190.94 to 186.05 MiB. Single-worker extraction immediately after creation fell from 44.32 to 42.69 MiB. Passed 179 Linux tests, including the fixed v1 through v6 samples and 4,096 cases per mutation target. Windows workspace Clippy and release CLI compatibility checks on Windows and Linux passed.
-- [ ] Close the remaining **3.93% one-worker and 3.89% eight-worker size gaps** to 7-Zip Normal with type sorting. Measure the [AVI and binary losses](benchmarks/presets/diagnosis/README.md) against this stronger reference before changing the matcher.
-- [ ] Recheck throughput and memory on a second host. Immediate restores took 2.1% and 2.5% longer. Single-worker creation used 0.83 MiB more and eight-worker immediate extraction used 0.04 MiB more. The no-regression goal remains open.
+- Earlier checkpoint before the deeper search. Type-sorted 7-Zip led on size by 3.93% at one worker and 3.89% at eight, relative to its archive size. The [AVI and binary diagnosis](benchmarks/presets/diagnosis/README.md) records the remaining difficult cases.
 
 ## Previous Balanced pass · source reuse and binary search
 

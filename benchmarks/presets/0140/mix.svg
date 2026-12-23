@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 642" width="1120" height="642" role="img" aria-labelledby="title desc">
+<title id="title">Mixed backup · QFold Balanced vs 7-Zip Normal</title><desc id="desc">1 thread, QFold Balanced created 590,106,377 bytes in 23.195 s and extracted in 0.927 s. 1 thread, 7-Zip Normal created 571,907,574 bytes in 256.479 s and extracted in 7.714 s. 8 threads, QFold Balanced created 590,915,720 bytes in 4.558 s and extracted in 0.505 s. 8 threads, 7-Zip Normal created 572,868,839 bytes in 65.658 s and extracted in 3.540 s.</desc>
+<rect width="1120" height="642" rx="22" fill="#0b162a"/>
+<g font-family="Segoe UI,DejaVu Sans,Arial,sans-serif" style="font-variant-numeric:tabular-nums">
+<g transform="translate(28 23) scale(.16)">
+  <defs>
+    <linearGradient id="ribbon" x1="0" y1="0" x2=".85" y2="1">
+      <stop stop-color="#0079ff"/><stop offset="1" stop-color="#0033e8"/>
+    </linearGradient>
+    <linearGradient id="fold" x1=".2" y1=".9" x2=".9" y2=".18">
+      <stop stop-color="#0035ed"/><stop offset=".76" stop-color="#0024bf"/><stop offset="1" stop-color="#00158f"/>
+    </linearGradient>
+    <linearGradient id="tip" x1=".1" y1=".2" x2="1" y2=".75">
+      <stop stop-color="#00baff"/><stop offset="1" stop-color="#00e2fc"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#fold)" fill-rule="evenodd" d="M18 114 113 23H264L356 110V226L248 345H114L18 258ZM111 158V248L139 270 251 241 264 254V147L226 109H157Z"/>
+  <path fill="url(#ribbon)" d="M18 114 113 23H264L157 109 111 158 18 258Z"/>
+  <path fill="url(#ribbon)" d="M264 23 356 110V226L226 109Z"/>
+  <path fill="url(#ribbon)" d="M18 258 111 213V248L139 270 248 345H114Z"/>
+  <path fill="url(#tip)" d="M139 270 251 241 367 362H279Z"/>
+</g>
+<text x="105" y="48" text-anchor="start" font-size="31" font-weight="700" fill="#f4f8ff">Mixed backup</text>
+<text x="106" y="78" text-anchor="start" font-size="18" font-weight="400" fill="#b9cae1">991.6 MiB   ·   934 files   ·   RAM storage</text>
+<text x="1084" y="46" text-anchor="end" font-size="20" font-weight="700" fill="#f4f8ff">QuarkFold 0.14.0   /   7-Zip 26.06</text>
+<text x="1084" y="77" text-anchor="end" font-size="17" font-weight="400" fill="#b9cae1">QFold v6   ·   7-Zip type sorting on</text>
+<rect x="20" y="104" width="1080" height="210" rx="16" fill="#142640"/>
+<text x="42" y="140" text-anchor="start" font-size="22" font-weight="700" fill="#6db6ff">1 thread</text>
+<text x="276" y="139" text-anchor="start" font-size="19" font-weight="700" fill="#b9cae1">Create  ↑</text>
+<text x="553" y="139" text-anchor="start" font-size="19" font-weight="700" fill="#b9cae1">Extract  ↑</text>
+<text x="830" y="139" text-anchor="start" font-size="19" font-weight="700" fill="#b9cae1">Archive size  ↓</text>
+<rect x="42" y="154" width="1036" height="1" rx="0" fill="#314764"/>
+<text x="42" y="193" text-anchor="start" font-size="21" font-weight="700" fill="#f4f8ff">QFold Balanced</text>
+<text x="42" y="217" text-anchor="start" font-size="16" font-weight="400" fill="#b9cae1">1 timed run</text>
+<path d="M276 186l5 5 10-12" fill="none" stroke="#63f2bd" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="299" y="193" text-anchor="start" font-size="19" font-weight="700" fill="#63f2bd">42.8 MiB/s</text>
+<text x="521" y="193" text-anchor="end" font-size="16" font-weight="400" fill="#b9cae1">23.20 s</text>
+<rect x="276" y="207" width="245" height="8" rx="4" fill="#304660"/>
+<rect x="276" y="207" width="245.0" height="8" rx="4" fill="#6db6ff"/>
+<path d="M553 186l5 5 10-12" fill="none" stroke="#63f2bd" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="576" y="193" text-anchor="start" font-size="19" font-weight="700" fill="#63f2bd">1,069.5 MiB/s</text>
+<text x="798" y="193" text-anchor="end" font-size="16" font-weight="400" fill="#b9cae1">0.927 s</text>
+<rect x="553" y="207" width="245" height="8" rx="4" fill="#304660"/>
+<rect x="553" y="207" width="245.0" height="8" rx="4" fill="#6db6ff"/>
+<text x="830" y="193" text-anchor="start" font-size="19" font-weight="700" fill="#f4f8ff">562.77 MiB</text>
+<text x="1075" y="193" text-anchor="end" font-size="16" font-weight="400" fill="#b9cae1">-43.2%</text>
+<rect x="830" y="207" width="245" height="8" rx="4" fill="#304660"/>
+<rect x="830" y="207" width="245.0" height="8" rx="4" fill="#6db6ff"/>
+<text x="42" y="266" text-anchor="start" font-size="21" font-weight="700" fill="#f4f8ff">7-Zip Normal</text>
+<text x="42" y="290" text-anchor="start" font-size="16" font-weight="400" fill="#b9cae1">1 timed run</text>
+<text x="276" y="266" text-anchor="start" font-size="19" font-weight="700" fill="#f4f8ff">3.9 MiB/s</text>
+<text x="521" y="266" text-anchor="end" font-size="16" font-weight="400" fill="#b9cae1">256.48 s</text>
+<rect x="276" y="280" width="245" height="8" rx="4" fill="#304660"/>
+<rect x="276" y="280" width="22.157" height="8" rx="4" fill="#b5a1ff"/>
+<text x="553" y="266" text-anchor="start" font-size="19" font-weight="700" fill="#f4f8ff">128.5 MiB/s</text>
+<text x="798" y="266" text-anchor="end" font-size="16" font-weight="400" fill="#b9cae1">7.714 s</text>
+<rect x="553" y="280" width="245" height="8" rx="4" fill="#304660"/>
+<rect x="553" y="280" width="29.445" height="8" rx="4" fill="#b5a1ff"/>
+<path d="M830 259l5 5 10-12" fill="none" stroke="#63f2bd" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="853" y="266" text-anchor="start" font-size="19" font-weight="700" fill="#63f2bd">545.41 MiB</text>
+<text x="1075" y="266" text-anchor="end" font-size="16" font-weight="400" fill="#b9cae1">-45.0%</text>
+<rect x="830" y="280" width="245" height="8" rx="4" fill="#304660"/>
+<rect x="830" y="280" width="237.444" height="8" rx="4" fill="#b5a1ff"/>
+<rect x="20" y="328" width="1080" height="210" rx="16" fill="#142640"/>
+<text x="42" y="364" text-anchor="start" font-size="22" font-weight="700" fill="#6db6ff">8 threads</text>
+<text x="276" y="363" text-anchor="start" font-size="19" font-weight="700" fill="#b9cae1">Create  ↑</text>
+<text x="553" y="363" text-anchor="start" font-size="19" font-weight="700" fill="#b9cae1">Extract  ↑</text>
+<text x="830" y="363" text-anchor="start" font-size="19" font-weight="700" fill="#b9cae1">Archive size  ↓</text>
+<rect x="42" y="378" width="1036" height="1" rx="0" fill="#314764"/>
+<text x="42" y="417" text-anchor="start" font-size="21" font-weight="700" fill="#f4f8ff">QFold Balanced</text>
+<text x="42" y="441" text-anchor="start" font-size="16" font-weight="400" fill="#b9cae1">Median of 2 runs</text>
+<path d="M276 410l5 5 10-12" fill="none" stroke="#63f2bd" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="299" y="417" text-anchor="start" font-size="19" font-weight="700" fill="#63f2bd">217.6 MiB/s</text>
+<text x="521" y="417" text-anchor="end" font-size="16" font-weight="400" fill="#b9cae1">4.558 s</text>
+<rect x="276" y="431" width="245" height="8" rx="4" fill="#304660"/>
+<rect x="276" y="431" width="245.0" height="8" rx="4" fill="#6db6ff"/>
+<path d="M553 410l5 5 10-12" fill="none" stroke="#63f2bd" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="576" y="417" text-anchor="start" font-size="19" font-weight="700" fill="#63f2bd">1,962.5 MiB/s</text>
+<text x="798" y="417" text-anchor="end" font-size="16" font-weight="400" fill="#b9cae1">0.505 s</text>
+<rect x="553" y="431" width="245" height="8" rx="4" fill="#304660"/>
+<rect x="553" y="431" width="245.0" height="8" rx="4" fill="#6db6ff"/>
+<text x="830" y="417" text-anchor="start" font-size="19" font-weight="700" fill="#f4f8ff">563.54 MiB</text>
+<text x="1075" y="417" text-anchor="end" font-size="16" font-weight="400" fill="#b9cae1">-43.2%</text>
+<rect x="830" y="431" width="245" height="8" rx="4" fill="#304660"/>
+<rect x="830" y="431" width="245.0" height="8" rx="4" fill="#6db6ff"/>
+<text x="42" y="490" text-anchor="start" font-size="21" font-weight="700" fill="#f4f8ff">7-Zip Normal</text>
+<text x="42" y="514" text-anchor="start" font-size="16" font-weight="400" fill="#b9cae1">Median of 2 runs</text>
+<text x="276" y="490" text-anchor="start" font-size="19" font-weight="700" fill="#f4f8ff">15.1 MiB/s</text>
+<text x="521" y="490" text-anchor="end" font-size="16" font-weight="400" fill="#b9cae1">65.66 s</text>
+<rect x="276" y="504" width="245" height="8" rx="4" fill="#304660"/>
+<rect x="276" y="504" width="17.006" height="8" rx="4" fill="#b5a1ff"/>
+<text x="553" y="490" text-anchor="start" font-size="19" font-weight="700" fill="#f4f8ff">280.1 MiB/s</text>
+<text x="798" y="490" text-anchor="end" font-size="16" font-weight="400" fill="#b9cae1">3.540 s</text>
+<rect x="553" y="504" width="245" height="8" rx="4" fill="#304660"/>
+<rect x="553" y="504" width="34.971" height="8" rx="4" fill="#b5a1ff"/>
+<path d="M830 483l5 5 10-12" fill="none" stroke="#63f2bd" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="853" y="490" text-anchor="start" font-size="19" font-weight="700" fill="#63f2bd">546.33 MiB</text>
+<text x="1075" y="490" text-anchor="end" font-size="16" font-weight="400" fill="#b9cae1">-44.9%</text>
+<rect x="830" y="504" width="245" height="8" rx="4" fill="#304660"/>
+<rect x="830" y="504" width="237.518" height="8" rx="4" fill="#b5a1ff"/>
+<path d="M38 586l5 5 10-12" fill="none" stroke="#63f2bd" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="63" y="593" text-anchor="start" font-size="18" font-weight="700" fill="#63f2bd">Best in this pair</text>
+<text x="255" y="593" text-anchor="start" font-size="17" font-weight="400" fill="#b9cae1">Bars scale within each pair. Percentages show the size change from the input.</text>
+<text x="38" y="623" text-anchor="start" font-size="17" font-weight="400" fill="#b9cae1">Full extraction   ·   Restored bytes checked   ·   Results apply to this dataset and machine</text>
+</g></svg>
