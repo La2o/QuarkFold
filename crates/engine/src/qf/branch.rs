@@ -81,21 +81,59 @@ pub(super) fn transform(bytes: &mut [u8], inverse: bool) {
         pos += i + 1;
         let word = &mut bytes[pos..pos + 4];
         let value = u32::from_le_bytes(word[..].try_into().unwrap()).wrapping_add(BIAS);
-        // Rotate inside a closed interval. Both directions agree on which
-        // operands to skip, even on overlapping markers and arbitrary data.
-        if value <= MASK {
-            let step = pos as u32;
-            let shifted = if inverse {
-                value.wrapping_sub(step)
-            } else {
-                value.wrapping_add(step)
-            };
-            word.copy_from_slice(&(shifted & MASK).wrapping_sub(BIAS).to_le_bytes());
-        }
+        // Select the result before storing it so mixed code and data need
+        // no unpredictable branch. Out-of-range words keep their exact bits.
+        let step = pos as u32;
+        let shifted = if inverse {
+            value.wrapping_sub(step)
+        } else {
+            value.wrapping_add(step)
+        };
+        let result = if value <= MASK { shifted & MASK } else { value };
+        word.copy_from_slice(&result.wrapping_sub(BIAS).to_le_bytes());
         // Always skip the whole word. A marker inside an unchanged word
         // must not rewrite its high byte and change the inverse decision.
         pos += 4;
     }
+}
+
+// Look ahead on normalized addresses while the base stream stays intact.
+// The second candidate must fit in the existing buffer and save at least 1/30.
+fn refine_normalized(
+    raw: &[u8],
+    out: &mut Vec<u8>,
+    encoder: &mut zstd::bulk::Compressor<'_>,
+) -> io::Result<()> {
+    use CParameter::*;
+    let best = out.len();
+    if raw.len() < 256 << 10 || best * 100 <= raw.len() || best * 2 > raw.len() {
+        return Ok(());
+    }
+    let cap = best - best.div_ceil(30);
+    if cap > out.capacity() - best {
+        return Ok(());
+    }
+    for parameter in [
+        CompressionLevel(9),
+        ContentSizeFlag(false),
+        WindowLog(22),
+        ChainLog(17),
+        HashLog(18),
+        SearchLog(2),
+        MinMatch(5),
+        TargetLength(48),
+        Strategy(zstd::zstd_safe::Strategy::ZSTD_lazy2),
+    ] {
+        encoder.set_parameter(parameter)?;
+    }
+    out.resize(best + cap, 0);
+    if let Ok(n) = encoder.compress_to_buffer(raw, &mut out[best..]) {
+        out.copy_within(best..best + n, 0);
+        out.truncate(n);
+    } else {
+        out.truncate(best);
+    }
+    Ok(())
 }
 
 pub(super) fn encode(raw: &mut [u8], out: &mut Vec<u8>) -> io::Result<bool> {
@@ -111,6 +149,7 @@ pub(super) fn encode(raw: &mut [u8], out: &mut Vec<u8>) -> io::Result<bool> {
     transform(raw, false);
     encoder.compress_to_buffer(raw, out)?;
     if out.len() < raw.len() {
+        refine_normalized(raw, out, &mut encoder)?;
         return Ok(true);
     }
     transform(raw, true);
@@ -121,6 +160,33 @@ pub(super) fn encode(raw: &mut [u8], out: &mut Vec<u8>) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalized_search_preserves_the_base_until_a_smaller_frame_fits() -> io::Result<()> {
+        let mut state = 42u32;
+        let noise: Vec<_> = (0..256 << 10)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect();
+        let mut encoder = zstd::bulk::Compressor::new(2)?;
+        let mut out = Vec::with_capacity(noise.len());
+        out.resize(noise.len() / 3, 17);
+        let base = out.clone();
+        refine_normalized(&noise, &mut out, &mut encoder)?;
+        assert_eq!(out, base);
+        let repeated = vec![0xe8; noise.len()];
+        let mut full = base.clone();
+        refine_normalized(&repeated, &mut full, &mut encoder)?;
+        assert_eq!(full, base);
+        refine_normalized(&repeated, &mut out, &mut encoder)?;
+        assert!(out.len() <= base.len() - base.len().div_ceil(30));
+        assert_eq!(zstd::bulk::decompress(&out, repeated.len())?, repeated);
+        Ok(())
+    }
 
     #[test]
     fn binary_search_skips_fixed_lanes_and_resets_for_text() -> io::Result<()> {

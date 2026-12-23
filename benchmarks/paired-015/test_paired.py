@@ -1,4 +1,5 @@
-"""Bounded local tests for the paired-run schedule, byte checks and medians."""
+"""Bounded local tests for paired baselines, scheduling, byte checks and medians."""
+import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -62,6 +63,40 @@ class PairedChecks(unittest.TestCase):
         path.write_bytes(b"untrusted")
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             paired.cli_from_release(path, self.root)
+
+    def test_exactly_one_baseline_and_original_release_labels(self):
+        candidate = self.root / "candidate"
+        candidate.touch()
+        args = ["--candidate", str(candidate), "--corpus", "input", "--out", "results"]
+        for options in ([], ["--package", "archive", "--pinned-root", "baseline"]):
+            with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                paired.arguments(args + options)
+        release = self.root / "published"
+        release.touch()
+        with patch.object(paired, "cli_from_release", return_value=release):
+            programs = paired.programs_for(paired.arguments(args + ["--package", "archive"]), self.root)
+        self.assertEqual(programs, {"0.14.0": release, "candidate": candidate.resolve()})
+
+    def test_pinned_build_needs_a_clean_checkout_and_distinct_executable(self):
+        base = self.root / "baseline"
+        binary = "quarkfold.exe" if paired.sys.platform == "win32" else "quarkfold"
+        cli = base / "target" / "release" / binary
+        cli.parent.mkdir(parents=True)
+        cli.touch()
+        candidate = self.root / binary
+        candidate.touch()
+        args = paired.arguments(["--candidate", str(candidate), "--pinned-root", str(base),
+                                 "--corpus", "input", "--out", "results"])
+        clean = [paired.PINNED + "\n", b""]
+        with patch("subprocess.check_output", side_effect=clean):
+            programs = paired.programs_for(args, self.root)
+        self.assertEqual(programs, {"03f9972": cli.resolve(), "candidate": candidate.resolve()})
+        for responses, msg in [(["0" * 40], "commit"), ([paired.PINNED, b" M Cargo.toml"], "changes")]:
+            with patch("subprocess.check_output", side_effect=responses), self.assertRaisesRegex(ValueError, msg):
+                paired.programs_for(args, self.root)
+        args.candidate = cli
+        with patch("subprocess.check_output", side_effect=clean), self.assertRaisesRegex(ValueError, "separate"):
+            paired.programs_for(args, self.root)
 
 
 if __name__ == "__main__":

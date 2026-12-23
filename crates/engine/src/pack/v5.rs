@@ -11,6 +11,35 @@ mod split_lab;
 
 const INLINE: u64 = 64 << 10;
 const BATCH: usize = 64;
+const READ_AHEAD: u64 = 1 << 20;
+
+// Never stage files beyond a direct-read stream. Even a few small files
+// would otherwise stay live while an entire large file is compressed.
+// Count empty files as reads: opening them still detects source changes.
+fn inline_batch(batch: &[Source]) -> (usize, bool) {
+    let mut bytes = 0;
+    let mut read = false;
+    let mut direct = false;
+    for (i, source) in batch.iter().enumerate() {
+        if source.entry.dir {
+            continue;
+        }
+        let size = source.entry.size;
+        if size >= 8 << 20 {
+            if read {
+                return (i, true);
+            }
+            direct = true;
+        } else if size < INLINE {
+            if direct || bytes + size > READ_AHEAD {
+                return (i, read);
+            }
+            read = true;
+            bytes += size;
+        }
+    }
+    (batch.len(), read)
+}
 
 // A run of large ZIP containers can have identical compressed members
 // farther apart than the usual 16 or 24 MiB history. Probe local headers
@@ -109,12 +138,21 @@ pub(super) fn write(
         // Keep independent frames for smaller Small jobs.
         // A zero-capacity writer forwards every byte before a frame boundary.
         let mut buf = BufWriter::with_capacity(if align { 0 } else { 256 << 10 }, stream);
-        for (batch_id, batch) in sources.chunks(BATCH).enumerate() {
+        let bounded =
+            pool.is_some() && v6 && threads >= 8 && job.options.preset == Preset::Balanced;
+        let mut start = 0;
+        while start < sources.len() {
             job.check()?;
-            let start = batch_id * BATCH;
-            // Bounded to 4 MiB of small file data. Commit in archive order,
-            // independent of the order that worker reads complete.
-            let small = if let Some(pool) = &pool {
+            let batch = &sources[start..(start + BATCH).min(sources.len())];
+            let (len, read) = if bounded {
+                inline_batch(batch)
+            } else {
+                (batch.len(), true)
+            };
+            let batch = &batch[..len];
+            // Only the read barrier moves. The source indices, deduplication map,
+            // frame boundaries, and order of writes are unchanged.
+            let small = if let Some(pool) = pool.as_ref().filter(|_| read) {
                 pool.install(|| {
                     batch
                         .par_iter()
@@ -216,6 +254,7 @@ pub(super) fn write(
                     .clamp(-11_644_473_600, 253_402_300_799);
                 dir.push(&s.entry, mtime, kind)?;
             }
+            start += len;
         }
         job.phase("Finishing compression", sources.len());
         buf.flush()?;
@@ -240,6 +279,40 @@ pub(super) fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn balanced_inline_staging_is_bounded_and_preserves_cross_batch_copies() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut inputs = Vec::new();
+        for i in 0..36 {
+            let path = temp.path().join(format!("{i:02}.txt"));
+            fs::write(&path, [b'a' + i % 5; 60 << 10])?;
+            inputs.push(path);
+        }
+        let mut job = Job::default();
+        job.options.preset = Preset::Balanced;
+        job.options.memory_mib = 0;
+        let (mut sources, _) = collect(&inputs, None, &job)?;
+        assert_eq!(inline_batch(&sources), (17, true));
+        // At this length both worker counts select the same uniform level.
+        // Seven workers use the original 64-file staging path.
+        let mut baseline = Vec::<u8>::new();
+        let mut bounded = Vec::<u8>::new();
+        for (threads, out) in [(7, &mut baseline), (8, &mut bounded)] {
+            job.options.threads = threads;
+            job.total.store((60 << 10) * 36, Relaxed);
+            write(out, &sources, &job, true, None)?;
+            assert_eq!(job.done.load(Relaxed), (60 << 10) * 36);
+        }
+        assert_eq!(baseline, bounded);
+
+        sources[1].entry.size = 8 << 20;
+        sources[2].entry.size = 0;
+        assert_eq!(inline_batch(&sources), (1, true));
+        assert_eq!(inline_batch(&sources[1..]), (1, false));
+        assert_eq!(inline_batch(&sources[2..3]), (1, true));
+        Ok(())
+    }
 
     #[test]
     fn wide_history_requires_multiple_large_containers_and_enough_memory() -> Result<()> {

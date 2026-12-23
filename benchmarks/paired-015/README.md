@@ -1,8 +1,15 @@
 # Comparing v6 restores across hosts
 
-[Paired v6 restores](../../.github/workflows/paired-restore.yml) compares the public [0.14.0](https://github.com/La2o/QuarkFold/releases/tag/v0.14.0) CLI with the checked-out candidate on native Windows x64 and Ubuntu x64 runners. Choose **Actions → Paired v6 restores → Run workflow**. Changes to the engine, CLI or measurement scripts on the dedicated `bench/paired-restore` branch also start the comparison. The jobs publish measurements and a report as Actions artifacts. They use read-only repository permissions.
+[Paired v6 restores](../../.github/workflows/paired-restore.yml) compares the checked-out candidate against a baseline on native Windows x64 and Ubuntu x64 runners. Choose **Actions → Paired v6 restores → Run workflow** and select a baseline. Changes to the engine, CLI, workflow or measurement scripts also start the corresponding comparison on these two branches.
 
-[View the measured results and limitations](RESULTS.md)
+| Manual choice | Automatic branch | Baseline |
+|---|---|---|
+| `release` (default) | `bench/paired-restore` | Published [0.14.0](https://github.com/La2o/QuarkFold/releases/tag/v0.14.0) CLI from the verified package |
+| `pinned` | `bench/balanced-16` | Previous development commit [`03f9972`](https://github.com/La2o/QuarkFold/commit/03f99726b6b712634d3e8a5a44937ea14bae87e6), built on the runner |
+
+The jobs use read-only repository permissions and publish only measurements and a report as Actions artifacts. Pinned runs build both CLIs with the same toolchain and locked dependencies in separate target directories. Both builds may report version 0.14.0. Use the commit identifiers and executable hashes in the report to identify the builds.
+
+[Earlier comparison against published 0.14.0](RESULTS.md)
 
 ## Reading the results
 
@@ -19,10 +26,21 @@
 python -B benchmarks/paired-015/test_paired.py
 ```
 
-For a full run, use Python 3.11+, a release CLI, the matching unmodified 0.14.0 package and a checkout of the pinned Silesia ZIPs. Use a fresh output path. On Ubuntu install GNU time and leave enough space for a full restore on `/dev/shm`. The script writes several GiB of temporary output over the course of the full comparison. Use hosted runners for repeated runs.
+For a full run, use Python 3.11+, a release build of the candidate and a checkout of the pinned Silesia ZIPs. Use a fresh output path. On Ubuntu install GNU time and leave enough space for a full restore on `/dev/shm`. The script writes several GiB of temporary output over the course of the full comparison. Use hosted runners for repeated runs.
+
+To compare with the unmodified 0.14.0 package, run
 
 ```sh
 python -B benchmarks/paired-015/paired.py --package QuarkFold-Linux-x64.tar.gz --candidate target/release/quarkfold --corpus corpus --out results
 ```
 
-On Windows substitute `QuarkFold-Windows-x64.zip` and `target/release/quarkfold.exe`. The runner produces `runs.csv` and `results.md`.
+To compare with the preceding development build, start with a fresh worktree and separate Cargo output directories. The runner checks the baseline revision, clean checkout, distinct executable paths and baseline version.
+
+```sh
+git worktree add --detach ../qf-03f9972 03f99726b6b712634d3e8a5a44937ea14bae87e6
+cargo build --manifest-path ../qf-03f9972/Cargo.toml --target-dir ../qf-03f9972/target --release --locked -p quarkfold
+cargo build --target-dir target --release --locked -p quarkfold
+python -B benchmarks/paired-015/paired.py --pinned-root ../qf-03f9972 --candidate target/release/quarkfold --corpus corpus --out results-pinned
+```
+
+On Windows substitute `QuarkFold-Windows-x64.zip` and `target/release/quarkfold.exe` as applicable. Each run produces `runs.csv` and `results.md`.

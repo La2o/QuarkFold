@@ -50,6 +50,20 @@ impl Block {
         v6: bool,
         plan: Option<(&[Frame], usize)>,
     ) -> io::Result<()> {
+        self.load_body(input, kind, legacy, v6, plan)?;
+        self.read_literal_tail(input)
+    }
+
+    // Leave a near-raw patch's literals on the input until the ordered
+    // reader has found an available output buffer from its copy table.
+    fn load_body(
+        &mut self,
+        input: &mut impl Read,
+        kind: u8,
+        legacy: bool,
+        v6: bool,
+        plan: Option<(&[Frame], usize)>,
+    ) -> io::Result<()> {
         let limit = if legacy { ZSTD } else { SHUFFLE };
         let (kind, limit) = if v6 {
             self.retain = kind & super::hybrid::RETAIN != 0;
@@ -121,14 +135,7 @@ impl Block {
             input.read_exact(&mut self.payload[2..])?;
             self.packed = packed;
             if self.payload[header - 1] == 0 {
-                let literals = packed - header;
-                if self.bytes.capacity() < self.len {
-                    self.bytes = vec![0; self.len];
-                } else {
-                    self.bytes.resize(self.len, 0);
-                }
-                input.read_exact(&mut self.bytes[self.len - literals..])?;
-                self.literal_tail = Some(literals);
+                self.literal_tail = Some(packed - header);
             } else {
                 self.payload.reserve_exact(packed - header);
                 self.payload.resize(packed, 0);
@@ -140,6 +147,18 @@ impl Block {
             kind,
             ZSTD | DELTA16 | SHUFFLE | super::hybrid::BRANCH | super::hybrid::PATCH
         );
+        // For full-size shuffled records the two buffers
+        // trade places on each decode. Reserve both on the reader thread
+        // so workers need not replace the short payload with a fresh 4 MiB
+        // destination on every pass. Keep serial and retained slots lean.
+        if kind == SHUFFLE
+            && self.len == LARGE
+            && !self.retain
+            && self.payload.capacity() < LARGE
+            && plan.is_some_and(|(_, stride)| stride > 1)
+        {
+            self.payload = vec![0; LARGE];
+        }
         // A slightly larger payload must not double every recycled allocation.
         if self.payload.capacity() < packed {
             // Slots normally return after one queue rotation. Nearby indexed
@@ -176,6 +195,18 @@ impl Block {
         }
         self.packed = packed;
         input.read_exact(&mut self.payload[..packed])
+    }
+
+    fn read_literal_tail(&mut self, input: &mut impl Read) -> io::Result<()> {
+        let Some(literals) = self.literal_tail else {
+            return Ok(());
+        };
+        if self.bytes.capacity() < self.len {
+            self.bytes = vec![0; self.len];
+        } else {
+            self.bytes.resize(self.len, 0);
+        }
+        input.read_exact(&mut self.bytes[self.len - literals..])
     }
 
     fn matches(&self, frame: &Frame) -> bool {
@@ -1009,7 +1040,7 @@ impl<R: Read> Decoder<R> {
             } else {
                 None
             };
-            block.load_for_slot(&mut self.input, kind, self.legacy, self.version == 6, plan)?;
+            block.load_body(&mut self.input, kind, self.legacy, self.version == 6, plan)?;
             if let Some(expected) = &mut self.expected
                 && !block.matches(&expected.next().ok_or_else(invalid)?)
             {
@@ -1017,13 +1048,13 @@ impl<R: Read> Decoder<R> {
             }
             let references = block.references()?;
             if block.kind == super::hybrid::PATCH
-                && block.literal_tail.is_none()
                 && (self.pool.is_none() || block.len == LARGE)
                 && let Some(old) = self.expired_patch_source(references)
                 && old.capacity() > block.bytes.capacity()
             {
                 block.bytes = old;
             }
+            block.read_literal_tail(&mut self.input)?;
             if let Some(pool) = &self.pool {
                 // The reader also releases expired history. Reserve new large
                 // outputs on that same thread so allocator arenas can reuse
@@ -1033,7 +1064,12 @@ impl<R: Read> Decoder<R> {
                     && block.bytes.capacity() < block.len
                     && matches!(
                         block.kind,
-                        ZSTD | DELTA16 | SHUFFLE | super::hybrid::BRANCH | super::hybrid::PATCH
+                        ZSTD | DELTA16
+                            | SHUFFLE
+                            | ROWS
+                            | super::hybrid::PACKED_ROWS
+                            | super::hybrid::BRANCH
+                            | super::hybrid::PATCH
                     )
                 {
                     block.bytes = Vec::with_capacity(block.len);
@@ -1167,6 +1203,36 @@ fn shuffled_frames_use_spent_storage_and_check_the_restored_bytes() -> io::Resul
         block.crc ^= 1;
         assert!(block.decode().is_err());
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn parallel_shuffle_alternates_existing_buffers() -> io::Result<()> {
+    let raw = [1u8, 2, 3, 4, 5, 6, 7, 8].repeat(LARGE / 8);
+    let data = zstd::bulk::compress(&shuffle::forward(&raw, 8), 1)?;
+    let mut wire = Vec::new();
+    for n in [LARGE as u32, data.len() as u32 + 1, crc32fast::hash(&raw)] {
+        wire.extend(n.to_le_bytes());
+    }
+    wire.push(8);
+    wire.extend(data);
+    let mut slot = Block::new()?;
+    slot.load_for_slot(&mut wire.as_slice(), SHUFFLE, false, true, Some((&[], 1)))?;
+    assert!(slot.payload.capacity() < LARGE);
+    slot.bytes = Vec::with_capacity(LARGE);
+    let first = slot.bytes.as_ptr();
+    slot.load_for_slot(&mut wire.as_slice(), SHUFFLE, false, true, Some((&[], 4)))?;
+    let second = slot.payload.as_ptr();
+    slot = slot.decode()?;
+    assert_eq!(slot.bytes.as_ptr(), second);
+    assert_eq!(slot.payload.as_ptr(), first);
+    assert!(slot.bytes == raw);
+    slot.load_for_slot(&mut wire.as_slice(), SHUFFLE, false, true, Some((&[], 4)))?;
+    slot = slot.decode()?;
+    assert_eq!(slot.bytes.as_ptr(), first);
+    assert_eq!(slot.payload.as_ptr(), second);
+    assert!(slot.bytes == raw);
     Ok(())
 }
 
@@ -1433,6 +1499,69 @@ fn queued_patch_reuses_only_an_expired_unshared_source() -> io::Result<()> {
     assert_eq!(worker.as_slice(), &[1]);
     drop(worker);
     assert_eq!(reader.expired_patch_source(1), Some(vec![1]));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn parallel_literal_tail_reuses_only_unreferenced_history() -> io::Result<()> {
+    use super::hybrid::{PATCH, RETAIN, WINDOW};
+
+    // The oldest frame may supply the output storage, unless the new
+    // patch reaches all the way back to that frame for its prefix.
+    let old = vec![0xaa; LARGE];
+    let packed = zstd::bulk::compress(&old, 1)?;
+    let recent = [0x43; 4096];
+    for back in [1, WINDOW as u8] {
+        let mut wire = crate::indexed::V6.to_vec();
+        let mut index = Vec::new();
+        let mut checksum = crc32fast::Hasher::new();
+        let mut push = |kind: u8, raw: &[u8], body: &[u8]| {
+            let frame = Frame {
+                raw: raw.len() as u32,
+                packed: body.len() as u32,
+                crc: crc32fast::hash(raw),
+            };
+            wire.push(kind);
+            for n in [frame.raw, frame.packed, frame.crc] {
+                wire.extend(n.to_le_bytes());
+            }
+            wire.extend_from_slice(body);
+            index.push(frame);
+            checksum.update(raw);
+        };
+        push(ZSTD | RETAIN, &old, &packed);
+        for _ in 1..WINDOW {
+            push(RAW | RETAIN, &recent, &recent);
+        }
+        let mut expected = vec![0x51; LARGE];
+        expected[..4096].copy_from_slice(if back == 1 { &recent } else { &old[..4096] });
+        let mut patch = vec![1, 0, back];
+        patch.extend([0; 8]);
+        patch.extend(4096u32.to_le_bytes());
+        patch.push(0);
+        patch.extend_from_slice(&expected[4096..]);
+        push(PATCH, &expected, &patch);
+        wire.push(END);
+        wire.extend(checksum.total_len().to_le_bytes());
+        wire.extend(checksum.finalize().to_le_bytes());
+
+        let mut reader = Decoder::open(wire.as_slice(), 4, Some(index), 128)?;
+        let mut out = vec![0; LARGE];
+        reader.read_exact(&mut out)?;
+        assert!(out == old);
+        let first = reader.current.as_ref().unwrap().bytes.as_ptr();
+        for _ in 1..WINDOW {
+            reader.read_exact(&mut out[..4096])?;
+            assert!(out[..4096] == recent);
+        }
+        reader.read_exact(&mut out)?;
+        assert!(out == expected);
+        let current = reader.current.as_ref().unwrap();
+        assert_eq!(current.literal_tail, Some(LARGE - 4096));
+        assert_eq!(current.bytes.as_ptr() == first, back == 1);
+        assert_eq!(reader.read(&mut out)?, 0);
+    }
     Ok(())
 }
 

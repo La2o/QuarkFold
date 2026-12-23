@@ -112,7 +112,13 @@ struct Fingerprint {
     parts: Vec<Part>,
 }
 
-fn scan_small(s: &Source, hash: bool, job: &Job, target: usize) -> Result<Fingerprint> {
+fn scan_small(
+    s: &Source,
+    hash: bool,
+    job: &Job,
+    target: usize,
+    known_ordinary: impl FnOnce(Digest32) -> bool,
+) -> Result<Fingerprint> {
     let mut data = vec![0; s.entry.size as usize];
     let mut input = Tracked(File::open(&s.path)?, job);
     input.read_exact(&mut data)?;
@@ -122,6 +128,14 @@ fn scan_small(s: &Source, hash: bool, job: &Job, target: usize) -> Result<Finger
         s.entry.name
     );
     let file = hash.then(|| Sha256::digest(&data).into());
+    // An exact match from an earlier batch needs no further fingerprints
+    // when its origin is already ordinary. Promotions still need all parts.
+    if file.is_some_and(known_ordinary) {
+        return Ok(Fingerprint {
+            file,
+            parts: Vec::new(),
+        });
+    }
     let mut parts = Vec::new();
     for part in FastCDC::new(&data, target / 4, target, target * 4) {
         job.check()?;
@@ -378,7 +392,11 @@ fn plan_sections(
                         TARGET
                     };
                     let scan = if s.entry.size <= BUFFER_LIMIT {
-                        scan_small(s, hash, job, target)?
+                        scan_small(s, hash, job, target, |digest| {
+                            first
+                                .get(&(s.entry.size, digest))
+                                .is_some_and(|id| !result.contains_key(id))
+                        })?
                     } else {
                         let mut parts = Vec::new();
                         let file = scan_large(s, hash, job, target, |part| parts.push(part))?;
@@ -514,6 +532,34 @@ impl Read for RecipeReader<'_> {
         }
         self.header.read(out)
     }
+}
+
+#[test]
+fn ordinary_duplicate_requires_an_exact_digest_and_eof() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("duplicate");
+    let bytes = vec![0x42; 2 * TARGET];
+    let digest: Digest32 = Sha256::digest(&bytes).into();
+    fs::write(&path, &bytes)?;
+    let job = Job::default();
+    let (sources, _) = collect(std::slice::from_ref(&path), None, &job)?;
+    let scan = |known| {
+        scan_small(&sources[0], true, &job, TARGET, |key| {
+            known && key == digest
+        })
+    };
+    let duplicate = scan(true)?;
+    assert_eq!(duplicate.file, Some(digest));
+    assert!(duplicate.parts.is_empty());
+    // A provisional recipe may have to become an index source.
+    assert!(!scan(false)?.parts.is_empty());
+    fs::write(&path, vec![0x43; bytes.len()])?;
+    assert!(!scan(true)?.parts.is_empty());
+    fs::write(&path, vec![0x42; bytes.len() + 1])?;
+    assert!(scan(true).is_err());
+    fs::write(&path, &bytes[..bytes.len() - 1])?;
+    assert!(scan(true).is_err());
+    Ok(())
 }
 
 #[test]

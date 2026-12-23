@@ -308,6 +308,226 @@ fn scans(
     Ok((n > 0).then_some(out))
 }
 
+// Keep the chosen pair in order. A shared ZIP member can also be an ordinary
+// file elsewhere in the backup. Its stored DEFLATE spans can match across
+// frames when the two containers immediately precede that file.
+fn nearby_third(
+    first: &Container,
+    last: &Container,
+    sources: &[Source],
+    after: usize,
+    reach: u64,
+    job: &Job,
+) -> Result<Option<usize>> {
+    if reach != 32 << 20 || last.size > reach {
+        return Ok(None);
+    }
+    let mut shared = 0;
+    let mut trials = 0;
+    for h in &last.hints {
+        let (_, packed, raw, method) = h.key;
+        if !matches!(method, 0 | 8)
+            || u64::from(raw) < MIN_SHARED
+            || u64::from(packed) * 8 < u64::from(raw) * 7
+            || first.hints.binary_search_by_key(&h.key, |v| v.key).is_err()
+        {
+            continue;
+        }
+        if shared == 4 {
+            break;
+        }
+        shared += 1;
+        let mut distance = last.size;
+        for (k, s) in sources.iter().enumerate().skip(after + 1) {
+            if k.is_multiple_of(1024) {
+                job.check()?;
+            }
+            if !s.entry.dir && s.entry.size == u64::from(raw) && distance > reach {
+                if trials == 4 {
+                    return Ok(None);
+                }
+                job.check()?;
+                trials += 1;
+                let (Ok(mut file), Ok(mut container)) =
+                    (File::open(&s.path), File::open(&sources[last.index].path))
+                else {
+                    continue;
+                };
+                let mut hits = 0;
+                let mut sample = [0; 1024];
+                let mut window = vec![0; 256 << 10];
+                for part in 1..=3 {
+                    job.check()?;
+                    let pos = u64::from(h.offset) + u64::from(packed) * part / 4;
+                    if file
+                        .seek(SeekFrom::Start(u64::from(raw) * part / 4))
+                        .is_err()
+                        || file.read_exact(&mut sample).is_err()
+                        || container
+                            .seek(SeekFrom::Start(pos.saturating_sub(128 << 10)))
+                            .is_err()
+                        || container.read_exact(&mut window).is_err()
+                    {
+                        break;
+                    }
+                    if crate::qf::diverse(&sample)
+                        && memchr::memmem::find(&window, &sample).is_some()
+                    {
+                        hits += 1;
+                    }
+                }
+                if hits >= 2 {
+                    return Ok(Some(k));
+                }
+            }
+            distance = distance.saturating_add(s.entry.size);
+        }
+    }
+    Ok(None)
+}
+
+// Look for one large, nearly stored ZIP member containing only part of a
+// later file, or containing that file within a larger stream. Limit the
+// search to a single member and a dozen 2 KiB probes. No member is opened.
+fn partial_match(
+    sources: &[Source],
+    files: &[Container],
+    protected: std::ops::RangeInclusive<usize>,
+    job: &Job,
+) -> Result<Option<(usize, usize)>> {
+    let Some((zip, hint)) = files
+        .iter()
+        .filter(|z| z.size <= 28 << 20 && !protected.contains(&z.index))
+        .flat_map(|z| z.hints.iter().map(move |h| (z, h)))
+        .filter(|(_, h)| {
+            let (_, packed, raw, method) = h.key;
+            matches!(method, 0 | 8)
+                && (8 << 20..=16 << 20).contains(&packed)
+                && u64::from(raw).abs_diff(u64::from(packed)) <= u64::from(packed) / 100
+        })
+        .max_by_key(|(_, h)| h.key.1)
+    else {
+        return Ok(None);
+    };
+    let (_, packed, raw, _) = hint.key;
+    let mut distance = zip.size;
+    let mut reads = 0;
+    let mut probes = Vec::with_capacity(12);
+    for (i, s) in sources.iter().enumerate().skip(zip.index + 1) {
+        if i.is_multiple_of(1024) {
+            job.check()?;
+        }
+        let n = s.entry.size;
+        let gap = distance;
+        distance = distance.saturating_add(n);
+        let size = u64::from(raw);
+        if gap <= 32 << 20
+            || protected.contains(&i)
+            || s.entry.dir
+            || n < size * 3 / 8
+            || n > size * 7 / 8
+        {
+            continue;
+        }
+        if reads >= 24 || probes.len() >= 12 {
+            break;
+        }
+        reads += 1;
+        job.check()?;
+        let Ok(mut file) = File::open(&s.path) else {
+            continue;
+        };
+        let mut pair = [[0; 1024]; 2];
+        if pair
+            .iter_mut()
+            .zip([n / 2, n * 3 / 4])
+            .all(|(sample, pos)| {
+                file.seek(SeekFrom::Start(pos)).is_ok()
+                    && file.read_exact(sample).is_ok()
+                    && crate::qf::diverse(sample)
+            })
+        {
+            probes.push((i, n / 4, pair, None::<u64>));
+        }
+    }
+    if probes.is_empty() {
+        return Ok(None);
+    }
+    let Ok(mut input) = File::open(&sources[zip.index].path) else {
+        return Ok(None);
+    };
+    if input.seek(SeekFrom::Start(u64::from(hint.offset))).is_err() {
+        return Ok(None);
+    }
+    let mut window = vec![0; 256 << 10];
+    let mut consumed = 0;
+    let mut overlap = 0;
+    while consumed < packed as usize {
+        job.check()?;
+        let len = (packed as usize - consumed).min(window.len() - overlap);
+        if input
+            .read_exact(&mut window[overlap..overlap + len])
+            .is_err()
+        {
+            return Ok(None);
+        }
+        let block = &window[..overlap + len];
+        for (index, delta, samples, hit) in &mut probes {
+            let sample = &samples[usize::from(hit.is_some())];
+            if let Some(p) = memchr::memmem::find(block, sample) {
+                let pos = (consumed - overlap + p) as u64;
+                if let Some(first) = *hit {
+                    if pos.abs_diff(first + *delta) <= 128 << 10 {
+                        return Ok(Some((zip.index, *index)));
+                    }
+                } else {
+                    *hit = Some(pos);
+                }
+            }
+        }
+        consumed += len;
+        let end = overlap + len;
+        overlap = 1023.min(end);
+        window.copy_within(end - overlap..end, 0);
+    }
+    Ok(None)
+}
+
+// Moving the smaller file disturbs fewer bytes of frame alignment. Keep
+// parents before children without permuting unrelated entries. The depth
+// cutoff bounds the number of linear rotations, even on pathological paths.
+fn bring_forward(sources: &mut [Source], start: usize, target: usize, job: &Job) -> Result<()> {
+    if sources[target]
+        .entry
+        .name
+        .bytes()
+        .filter(|b| *b == b'/')
+        .nth(8)
+        .is_some()
+    {
+        return Ok(());
+    }
+    let mut insert = start;
+    for i in start..target {
+        if i.is_multiple_of(1024) {
+            job.check()?;
+        }
+        if sources[i].entry.dir
+            && sources[target]
+                .entry
+                .name
+                .strip_prefix(sources[i].entry.name.trim_end_matches('/'))
+                .is_some_and(|tail| tail.starts_with('/'))
+        {
+            sources[insert..=i].rotate_right(1);
+            insert += 1;
+        }
+    }
+    job.check()?;
+    sources[insert..=target].rotate_right(1);
+    Ok(())
+}
+
 pub(super) fn reorder(sources: &mut [Source], job: &Job) -> Result<Option<Scans>> {
     if (1..64).contains(&job.options.memory_mib)
         || sources.iter().any(|s| s.link.is_some())
@@ -380,8 +600,8 @@ pub(super) fn reorder(sources: &mut [Source], job: &Job) -> Result<Option<Scans>
             }
         }
     }
-    // Move one file later only. Parents remain before children and every
-    // unrelated entry keeps its relative order.
+    // Keep parents before children and preserve the relative order of
+    // unrelated entries.
     if let Some((i, j, strategy)) = best {
         if strategy == Strategy::Scan {
             return scans(&candidates, reach, Some((i, j)), job);
@@ -393,19 +613,47 @@ pub(super) fn reorder(sources: &mut [Source], job: &Job) -> Result<Option<Scans>
         } else {
             last
         };
+        let (left, right) = if strategy == Strategy::Reverse {
+            (j, i)
+        } else {
+            (i, j)
+        };
+        let third = nearby_third(
+            &candidates[left],
+            &candidates[right],
+            sources,
+            last,
+            reach,
+            job,
+        )?;
         sources[first..end].rotate_left(1);
-        if candidates.len() >= 4 {
+        if let Some(k) = third {
+            sources[last - 1..k].rotate_left(2);
+        }
+        if candidates.len() >= 3 {
             // Do not disturb the pair already covered by the rolling
             // window. Rebase every shifted source before matching others.
-            candidates.remove(j);
+            let partner = candidates.remove(j);
             let moved = candidates.remove(i);
             for file in &mut candidates {
                 if (first..end).contains(&file.index) {
                     file.index -= 1;
                     file.start = file.start.saturating_sub(moved.size);
                 }
+                if third.is_some_and(|k| file.index > last && file.index < k) {
+                    file.index -= 2;
+                    file.start = file.start.saturating_sub(moved.size + partner.size);
+                }
             }
-            return scans(&candidates, reach, None, job);
+            let reserved = scans(&candidates, reach, None, job)?;
+            let protected = third.map_or(last - 1..=last, |k| k - 2..=k);
+            if reserved.is_none()
+                && total >= 256 << 20
+                && let Some((from, to)) = partial_match(sources, &candidates, protected, job)?
+            {
+                bring_forward(sources, from + 1, to, job)?;
+            }
+            return Ok(reserved);
         }
     }
     Ok(None)
@@ -534,6 +782,120 @@ mod tests {
         ];
         let ids = scans(&candidates, 16 * MIB, Some((0, 1)), &Job::default())?.unwrap();
         assert_eq!(&ids.0[..3], &[0, 1, usize::MAX]);
+        Ok(())
+    }
+
+    #[test]
+    fn rotation_of_a_shared_member_requires_real_separated_bytes() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut paths = Vec::new();
+        for (name, mib) in [
+            ("a.zip", 28),
+            ("b.bin", 5),
+            ("c.zip", 21),
+            ("d.bin", 202),
+            ("e.bin", 12),
+        ] {
+            let path = temp.path().join(name);
+            let mut file = File::create(&path)?;
+            let size = mib * MIB;
+            file.set_len(size)?;
+            if name.ends_with(".zip") {
+                let mut bytes = footer(size);
+                bytes[24..28].copy_from_slice(&(12u32 << 20).to_le_bytes());
+                file.seek(SeekFrom::Start(size - bytes.len() as u64))?;
+                file.write_all(&bytes)?;
+            }
+            paths.push(path);
+        }
+        let job = Job::default();
+        let sample = (0..1024).map(|i| i as u8).collect::<Vec<_>>();
+        for part in 1..=2 {
+            for k in [0, 4] {
+                let mut file = File::options().write(true).open(&paths[k])?;
+                file.seek(SeekFrom::Start(part * 3 * MIB))?;
+                file.write_all(&sample)?;
+            }
+            let (mut sources, _) = collect(&paths, None, &job)?;
+            assert_eq!(reorder(&mut sources, &job)?, None);
+            let names: Vec<_> = sources.iter().map(|s| s.entry.name.as_str()).collect();
+            if part == 1 {
+                assert_eq!(names, ["b.bin", "c.zip", "a.zip", "d.bin", "e.bin"]);
+            } else {
+                assert_eq!(names, ["b.bin", "d.bin", "c.zip", "a.zip", "e.bin"]);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn partial_member_checks_offsets_protection_and_window_edges() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let paths = ["container.zip", "padding", "later.bin"].map(|n| dir.path().join(n));
+        for (path, mib) in paths.iter().zip([12, 40, 5]) {
+            File::create(path)?.set_len(mib * MIB)?;
+        }
+        let job = Job::default();
+        let files = [fake(0, 12, &[(1, 10)])];
+        let (sources, _) = collect(&paths, None, &job)?;
+        let mut source = File::options().write(true).open(&paths[0])?;
+        let mut target = File::options().write(true).open(&paths[2])?;
+        let mut sample = [0u8; 1024];
+        // Two highly diverse samples occur in a different container. The
+        // midpoint straddles the first read, so a missing overlap loses it.
+        let start = (256 << 10) - 512;
+        let delta = 5 * MIB / 4;
+        for part in 0..2 {
+            for (j, b) in sample.iter_mut().enumerate() {
+                *b = (j as u8).wrapping_mul(1 + part as u8 * 2);
+            }
+            target.seek(SeekFrom::Start((2 + part) * delta))?;
+            target.write_all(&sample)?;
+            source.seek(SeekFrom::Start(start + part * (delta + 256 * 1024)))?;
+            source.write_all(&sample)?;
+        }
+        assert_eq!(partial_match(&sources, &files, 1..=1, &job)?, None);
+        source.seek(SeekFrom::Start(start + delta + 2048))?;
+        source.write_all(&sample)?;
+        assert_eq!(partial_match(&sources, &files, 1..=2, &job)?, None);
+        assert_eq!(partial_match(&sources, &files, 1..=1, &job)?, Some((0, 2)));
+        Ok(())
+    }
+
+    #[test]
+    fn bringing_a_file_forward_also_moves_only_its_ancestors() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::create_dir_all(root.join("project/sub"))?;
+        fs::create_dir(root.join("proj"))?;
+        for name in [
+            "a.zip",
+            "b.bin",
+            "proj/notes",
+            "project/other",
+            "project/sub/target",
+        ] {
+            File::create(root.join(name))?;
+        }
+        let paths = ["a.zip", "b.bin", "proj", "project"].map(|p| root.join(p));
+        let job = Job::default();
+        let (mut sources, _) = collect(&paths, None, &job)?;
+        let last = sources.len() - 1;
+        bring_forward(&mut sources, 1, last, &job)?;
+        let names: Vec<_> = sources.iter().map(|s| s.entry.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "a.zip",
+                "project",
+                "project/sub",
+                "project/sub/target",
+                "b.bin",
+                "proj",
+                "proj/notes",
+                "project/other"
+            ]
+        );
         Ok(())
     }
 
