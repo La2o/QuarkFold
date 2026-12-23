@@ -2,21 +2,35 @@ use super::*;
 use icons::{Icon, draw};
 
 mod browser;
-mod tree;
-pub(super) use browser::Column;
-pub(crate) use tree::Tree;
+mod compact;
+mod compare;
+mod completion;
 mod dialogs;
 mod edit;
 mod links;
-pub(super) use edit::Editor;
-mod picker;
-pub(super) use picker::Picker;
 mod password;
+mod picker;
+pub(super) mod presets;
 mod queue;
-pub(super) use queue::Queue;
+mod restore;
+mod saved;
+mod space;
 mod tools;
+mod tree;
+
+pub(super) use browser::Column;
+pub(super) use compare::Compare;
+pub(super) use completion::Completion;
 use dialogs::{action_row, dialog, dialog_title, progress, result_table, selection};
+pub(super) use edit::Editor;
 pub(super) use password::PasswordPrompt;
+pub(super) use picker::Picker;
+pub(super) use presets::PresetPreview;
+pub(super) use queue::Queue;
+pub(super) use restore::Restore;
+pub(super) use saved::Saved;
+pub(super) use space::Space;
+pub(crate) use tree::Tree;
 
 #[cfg(test)]
 pub(super) fn compact_input(scale: f32) -> RawInput {
@@ -164,6 +178,12 @@ fn link(ui: &mut Ui, icon: Icon, text: &str, active: bool) -> bool {
     let p = ui.painter().with_clip_rect(r);
     if response.hovered() || active {
         p.rect_filled(r, 9., if active { c.pale } else { c.line });
+    }
+    if response.has_focus() {
+        p.rect_stroke(r, 9., Stroke::new(1.0_f32, c.blue), StrokeKind::Inside);
+        if response.gained_focus() {
+            response.scroll_to_me(None);
+        }
     }
     if active {
         p.rect_filled(
@@ -615,6 +635,16 @@ impl App {
                     }
                     ui.add_space(9.);
                     ui.separator();
+                    section(ui, "Backups");
+                    if link(ui, Icon::File, "Saved jobs", false) {
+                        self.open_saved(ctx);
+                    }
+                    if link(ui, Icon::Parts, "Compare backups", false) {
+                        let first = self.active();
+                        self.compare.open(&self.folder, first);
+                    }
+                    ui.add_space(9.);
+                    ui.separator();
                     section(ui, "Recent archives");
                     if self.recent.is_empty() {
                         ui.horizontal(|ui| {
@@ -899,6 +929,7 @@ impl App {
             let send = dialog(ctx, "progress", c)
                 .show(ctx, |ui| progress(ui, r, c, "Background"))
                 .inner;
+            compact::show(ctx, r, c);
             if send {
                 self.queue.active = self.running.take();
             }
@@ -920,6 +951,8 @@ impl App {
             }
         } else if !self.skipped.is_empty() {
             self.skipped_dialog(ctx, c);
+        } else if self.completion.showing() {
+            self.completion_dialog(ctx, c);
         } else if let Some((path, summary, elapsed)) = &self.passed {
             let response = dialog(ctx, "test-passed", c).show(ctx, |ui| {
                 ui.set_width(388.);
@@ -998,6 +1031,8 @@ impl App {
             self.show_parts(ctx, c);
         } else if !self.benchmark_inputs.is_empty() {
             self.show_benchmark(ctx, c);
+        } else if self.restore.is_some() {
+            self.restore_dialog(ctx, c);
         } else if let Some(path) = self.extract_prompt.clone() {
             let response = dialog(ctx, "extract", c).show(ctx, |ui| {
                 ui.set_width(468.);
@@ -1012,9 +1047,6 @@ impl App {
                 action_row(ui, |ui| {
                     if primary(ui, "Choose destination…") {
                         self.extract_dialog(ctx, path.clone());
-                        if self.running.is_some() {
-                            self.extract_prompt = None;
-                        }
                     }
                     if ui.button(tr(ui.ctx(),"View contents")).clicked() {
                         self.extract_prompt = None;
@@ -1028,26 +1060,48 @@ impl App {
             if response.should_close() {
                 self.extract_prompt = None;
             }
-            if self.extract_prompt.is_none() {
+            if self.extract_prompt.is_none() && self.restore.is_none() {
                 self.links = LinkPolicy::Reject;
             }
+        } else if self.compare.is_open() {
+            self.compare.show(ctx, c);
+        } else if self.saved.is_some() {
+            self.saved_dialog(ctx, c);
+        } else if self.space.is_some() {
+            self.space_dialog(ctx);
+        } else if self.preset_preview.is_some() {
+            self.preset_preview_dialog(ctx, c);
         } else if self.picker.is_some() {
             self.pick_inputs(ctx, c);
         } else if !self.pending.is_empty() {
             let response = dialog(ctx, "create", c).show(ctx, |ui| {
-                ui.set_width(492.);
+                ui.set_width(580.);
                 dialog_title(ui, Icon::Add, "Create archive", c);
-                selection(ui, &self.pending, c);
+                self.input_selection(ui, c);
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(format) = self.format.filter(|f| f.tunable())
+                        && ui.button(tr(ctx, "Compare presets")).clicked()
+                    {
+                        self.start(ctx, Task::ComparePresets(self.pending.clone(), format));
+                    }
+                    if ui.button(tr(ctx, "Space breakdown")).clicked() {
+                        self.open_space(ctx, self.pending.clone());
+                    }
+                    if ui.button(tr(ctx, "Save job…")).clicked() {
+                        self.open_saved(ctx);
+                    }
+                });
+                ui.add_space(5.);
                 let settings = |app: &Self| (app.format, app.preset, app.memory_mib,
                     app.thorough, app.protect, app.max_cpu, app.links, app.custom_level);
                 let before = settings(self);
                 ScrollArea::vertical()
                     .id_salt("create-options")
-                    .max_height((ctx.content_rect().height() - if self.preview.is_some() { 273. } else { 196. }).max(100.))
+                    .max_height((ctx.content_rect().height() - if self.preview.is_some() { 314. } else { 237. }).max(90.))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         if self.queue.busy() {
-                            ui.colored_label(c.blue, "This archive will run after the jobs already in the queue.");
+                            ui.colored_label(c.blue, tr(ctx, "This archive will run after the jobs already in the queue."));
                             if self.protect {
                                 ui.label(tr(ui.ctx(),"You’ll be asked for a password when it’s ready to start."));
                             }
@@ -1091,7 +1145,7 @@ impl App {
                             }
                         }
                         if ui.add_enabled(allowed, Button::new(tr(ui.ctx(),"Estimate")))
-                            .on_hover_text("Sample up to 2 MiB in memory to estimate size and time without creating an archive.")
+                            .on_hover_text(tr(ctx, "Sample up to 2 MiB in memory to estimate size and time without creating an archive."))
                             .clicked() {
                             self.start(ctx, Task::Preview(self.pending.clone(), format));
                         }
@@ -1099,8 +1153,8 @@ impl App {
                         self.start(ctx, Task::Analyze(self.pending.clone()));
                     }
                     if ui.add_enabled(!self.protect && self.links != LinkPolicy::Preserve, Button::new(tr(ui.ctx(),"Compare formats")))
-                        .on_disabled_hover_text("Turn off password protection and link preservation to compare across formats.")
-                        .on_hover_text("Compare seven or ten formats and keep the smallest plus ZIP.")
+                        .on_disabled_hover_text(tr(ctx, "Turn off password protection and link preservation to compare across formats."))
+                        .on_hover_text(tr(ctx, "Compare seven or ten formats and keep the smallest plus ZIP."))
                         .clicked() {
                         let files = std::mem::take(&mut self.pending);
                         self.benchmark_inputs = files;
@@ -1261,6 +1315,9 @@ fn creation_actions_fit_the_minimum_window_in_both_themes() {
         let _ = render();
         let output = render();
         for label in [
+            "Compare presets",
+            "Space breakdown",
+            "Save job…",
             "Compare formats",
             "Choose destination…",
             "Estimate",

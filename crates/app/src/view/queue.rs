@@ -1,5 +1,6 @@
 //! Session-only queue for archive creation. Waiting jobs keep paths and
 //! settings, never passwords. The foreground browser remains independent.
+use super::completion::Report;
 use super::*;
 use std::{collections::VecDeque, sync::atomic::Ordering::Relaxed};
 
@@ -24,6 +25,7 @@ struct Retry {
 }
 struct Record {
     retry: Option<Retry>,
+    report: Option<Report>,
     path: PathBuf,
     outcome: Outcome,
     detail: String,
@@ -109,6 +111,7 @@ impl Queue {
             outcome,
             detail,
             retry: None,
+            report: None,
         });
         self.history.truncate(50);
     }
@@ -176,7 +179,28 @@ impl Queue {
         }
     }
 
-    fn finish(&mut self, ctx: &Context) -> Option<PathBuf> {
+    pub(crate) fn testing(&mut self, path: &Path) {
+        // A failed or cancelled re-test must not leave a previous success
+        // visible. Paths can be reused during the same session.
+        for record in self.history.iter_mut().filter(|r| r.path == path) {
+            if let Some(report) = &mut record.report {
+                report.tested(None);
+            }
+        }
+    }
+
+    pub(crate) fn tested(&mut self, path: &Path, summary: quarkfold_engine::Summary) {
+        if let Some(report) = self
+            .history
+            .iter_mut()
+            .find(|record| record.path == path)
+            .and_then(|record| record.report.as_mut())
+        {
+            report.tested(Some(summary));
+        }
+    }
+
+    fn finish(&mut self, ctx: &Context, completion: &mut Completion) -> Option<PathBuf> {
         let r = self.active.as_ref()?;
         let result = match r.rx.try_recv() {
             Err(TryRecvError::Empty) => {
@@ -187,7 +211,7 @@ impl Queue {
             Ok(result) => result,
         };
         let r = self.active.take()?;
-        let elapsed = r.elapsed().as_secs_f32();
+        let elapsed = r.elapsed();
         if self.page == Page::Details {
             self.page = Page::Jobs;
         }
@@ -198,7 +222,7 @@ impl Queue {
                     size(s.bytes),
                     size(s.packed),
                     ratio(s.packed, s.bytes),
-                    elapsed
+                    elapsed.as_secs_f32()
                 );
                 let skipped = r.job.skipped_links();
                 let detail = if skipped.is_empty() {
@@ -216,6 +240,7 @@ impl Queue {
                     report
                 };
                 self.record(path.clone(), Outcome::Created, detail);
+                self.history[0].report = Some(completion.report(&path, s, elapsed));
                 return Some(path);
             }
             Err(e) => format!("{e:#}"),
@@ -269,7 +294,7 @@ impl Queue {
                         };
                         ui.colored_label(color, phase);
                         let name = r.archive.as_deref().map(filename).unwrap_or_default();
-                        let width = (ui.available_width() - 330.).max(64.);
+                        let width = (ui.available_width() - 475.).max(64.);
                         ui.allocate_ui(vec2(width, 24.), |ui| {
                             ui.add(Label::new(&name).truncate()).on_hover_text(&name);
                         });
@@ -294,6 +319,7 @@ impl Queue {
                                 self.page = Page::Details;
                             }
                             pause_button(ui, r);
+                            compact::toggle(ui, r);
                         });
                     } else if self.hold && waiting != 0 {
                         ui.colored_label(c.amber, tr(ui.ctx(), "Queue paused"));
@@ -316,6 +342,9 @@ impl Queue {
                     }
                 });
             });
+        if let Some(r) = &mut self.active {
+            compact::show(ctx, r, c);
+        }
     }
 }
 
@@ -338,15 +367,7 @@ fn dashboard(ui: &mut Ui, r: &mut Running, c: Palette) -> bool {
     };
     let elapsed = r.elapsed();
     let estimate = r.estimate.observe(p.phase, p.format, total, done, elapsed);
-    let (speed, left) = match estimate {
-        _ if paused || cancelling || total == 0 => ("—".into(), "—".into()),
-        _ if done >= total => ("—".into(), "Finishing…".into()),
-        Some((rate, seconds)) => (
-            format!("{}/s", size(rate)),
-            format!("≈ {}", crate::estimate::remaining(seconds)),
-        ),
-        None => ("—".into(), "Estimating…".into()),
-    };
+    let (speed, left) = compact::metrics(ui.ctx(), paused || cancelling, done, total, estimate);
     let mut details = false;
     Frame::new()
         .inner_margin(12)
@@ -408,6 +429,7 @@ fn dashboard(ui: &mut Ui, r: &mut Running, c: Palette) -> bool {
                     r.job.cancel();
                 }
                 details = ui.button(tr(ui.ctx(), "Details")).clicked();
+                compact::toggle(ui, r);
                 let info = if total == 0 {
                     size(done)
                 } else {
@@ -538,7 +560,7 @@ impl App {
     }
 
     pub(crate) fn poll_queue(&mut self, ctx: &Context) {
-        if let Some(path) = self.queue.finish(ctx) {
+        if let Some(path) = self.queue.finish(ctx, &mut self.completion) {
             self.remember(&path);
         }
         if self.queue.waiting.is_empty() {
@@ -580,6 +602,7 @@ impl App {
             return;
         }
         let mut reveal = None;
+        let mut summary = None;
         let mut retry = None;
         let response = dialog(ctx, "background-jobs", c).show(ctx, |ui| {
             ui.set_width(572.);
@@ -640,6 +663,11 @@ impl App {
                             {
                                 reveal = Some(record.path.clone());
                             }
+                            if let Some(report) = record.report
+                                && ui.small_button(tr(ui.ctx(),"Summary")).clicked()
+                            {
+                                summary = Some((record.path.clone(), report));
+                            }
                             if record.retry.is_some() && ui.small_button(tr(ui.ctx(),"Retry"))
                                 .on_hover_text("Queue a new attempt with the same settings and current source files. Protected jobs ask for a password again.")
                                 .clicked() {
@@ -681,8 +709,11 @@ impl App {
             }
             ctx.request_repaint();
         }
-        if response.should_close() || reveal.is_some() {
+        if response.should_close() || reveal.is_some() || summary.is_some() {
             q.page = Page::Hidden;
+        }
+        if let Some((path, report)) = summary {
+            self.completion.open(path, report);
         }
         if let Some(path) = reveal {
             self.reveal(&path);
@@ -750,6 +781,8 @@ mod tests {
         assert_eq!(app.recent.first(), Some(&output));
         assert_eq!(&fs::read(&output)?[..8], b"QFAR\r\n\x1a\x06");
         assert!(matches!(app.queue.history[0].outcome, Outcome::Created));
+        assert!(app.queue.history[0].report.is_some());
+        assert!(!app.completion.showing());
         assert!(matches!(app.queue.history[1].outcome, Outcome::Failed));
         assert!(matches!(app.queue.history[2].outcome, Outcome::Cancelled));
         assert!(matches!(app.queue.history[3].outcome, Outcome::Cancelled));

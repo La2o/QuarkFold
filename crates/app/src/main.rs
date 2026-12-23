@@ -118,6 +118,7 @@ struct App {
     drives: Vec<PathBuf>,
     folder: PathBuf,
     archive: Option<PathBuf>,
+    archive_stamp: Option<(u64, std::time::SystemTime)>,
     archive_indexed: bool,
     archive_protected: bool,
     editor: Option<view::Editor>,
@@ -134,6 +135,11 @@ struct App {
     passed: Option<(PathBuf, quarkfold_engine::Summary, String)>,
     running: Option<Running>,
     queue: view::Queue,
+    completion: view::Completion,
+    compare: view::Compare,
+    saved: Option<view::Saved>,
+    space: Option<view::Space>,
+    restore: Option<view::Restore>,
     picker: Option<view::Picker>,
     pending: Vec<PathBuf>,
     extract_prompt: Option<PathBuf>,
@@ -147,6 +153,7 @@ struct App {
     password_prompt: Option<view::PasswordPrompt>,
     recommendation: Option<Recommendation>,
     preview: Option<quarkfold_engine::Preview>,
+    preset_preview: Option<view::PresetPreview>,
     custom_level: Option<u32>,
     preset: Preset,
     benchmark_preset: Preset,
@@ -193,6 +200,7 @@ impl App {
             drives: drives::roots(),
             folder: home(),
             archive: None,
+            archive_stamp: None,
             archive_indexed: false,
             archive_protected: false,
             editor: None,
@@ -209,6 +217,11 @@ impl App {
             passed: None,
             running: None,
             queue: Default::default(),
+            completion: Default::default(),
+            compare: Default::default(),
+            saved: None,
+            space: None,
+            restore: None,
             picker: None,
             pending: vec![],
             extract_prompt: None,
@@ -222,6 +235,7 @@ impl App {
             password_prompt: None,
             recommendation: None,
             preview: None,
+            preset_preview: None,
             custom_level: None,
             preset: Format::Qf.default_preset(),
             benchmark_preset: Preset::Balanced,
@@ -251,6 +265,7 @@ impl App {
         self.tree = Default::default();
         self.anchor = None;
         self.destination = None;
+        self.space = None;
     }
     fn directory(dir: &Path, prefix: &Path) -> std::io::Result<Vec<Entry>> {
         let read = fs::read_dir(dir)?;
@@ -280,6 +295,7 @@ impl App {
         self.reset();
         self.folder = dir;
         self.archive = None;
+        self.archive_stamp = None;
         self.archive_indexed = false;
         self.archive_protected = false;
         self.rows = rows;
@@ -296,7 +312,11 @@ impl App {
         if self.max_cpu
             && matches!(
                 task,
-                Task::Create(..) | Task::Preview(..) | Task::Edit(..) | Task::Bench(_)
+                Task::Create(..)
+                    | Task::Preview(..)
+                    | Task::ComparePresets(..)
+                    | Task::Edit(..)
+                    | Task::Bench(_)
             )
         {
             job.options.threads = self.available_threads;
@@ -327,13 +347,16 @@ impl App {
                     self.format == Some(Format::Qf)
                         && Format::for_creation(path).ok() == Some(Format::Qf)
                 }
-                Task::Preview(_, Format::Qf) => self.format == Some(Format::Qf),
+                Task::Preview(_, Format::Qf) | Task::ComparePresets(_, Format::Qf) => {
+                    self.format == Some(Format::Qf)
+                }
                 Task::Bench(_) => true,
                 _ => false,
             };
         job.options.links = match task {
             Task::Create(..)
             | Task::Preview(..)
+            | Task::ComparePresets(..)
             | Task::Extract(..)
             | Task::ExtractSelected(..) => self.links,
             Task::Analyze(_) | Task::Bench(_) if self.links == LinkPolicy::Skip => LinkPolicy::Skip,
@@ -347,8 +370,10 @@ impl App {
             return;
         }
         let mut job = self.job_for(&task);
-        if matches!(task, Task::Preview(..)) {
-            self.preview = None;
+        if matches!(task, Task::Preview(..) | Task::ComparePresets(..)) {
+            if matches!(task, Task::Preview(..)) {
+                self.preview = None;
+            }
             self.running = Some(Running::start(ctx, task, job));
             return;
         }
@@ -375,11 +400,18 @@ impl App {
         if self.queue.busy()
             && let Task::Create(files, out) = task
         {
-            if let Err(reason) = self.queue.enqueue(files, out, job, self.protect) {
-                self.error = Some(reason);
+            match self.queue.enqueue(files, out.clone(), job, self.protect) {
+                Ok(()) => self.completion.plan(&out, self.preview),
+                Err(reason) => self.error = Some(reason),
             }
             ctx.request_repaint();
             return;
+        }
+        if let Task::Create(_, out) = &task {
+            self.completion.plan(out, self.preview);
+        }
+        if let Task::Test(path) = &task {
+            self.queue.testing(path);
         }
         if self.protect {
             self.password_prompt = Some(view::PasswordPrompt::new(task, job, false));
@@ -408,6 +440,11 @@ impl App {
         ) {
             self.skipped = r.job.skipped_links();
         }
+        if let Ok(Done::Created(path, summary)) = &result
+            && r.creating
+        {
+            self.completion.finished(path, *summary, r.elapsed());
+        }
         let finished = self.running.take().unwrap();
         if finished.creating
             && let Err(e) = &result
@@ -425,6 +462,7 @@ impl App {
                 }
             }
             Ok(Done::Previewed(result)) => self.preview = (!cancelled).then_some(result),
+            Ok(Done::Presets(result)) => self.preset_preview = (!cancelled).then_some(result),
             Ok(Done::Analyzed(choice)) => self.recommendation = Some(choice),
             // A user-requested cancellation is a normal result. Preserve
             // unrelated errors if a write failure raced the Cancel click.
@@ -439,6 +477,7 @@ impl App {
                 self.reset();
                 self.remember(&p);
                 self.rows = rows;
+                self.archive_stamp = Self::archive_stamp(&p);
                 self.archive = Some(p);
                 self.archive_indexed = indexed;
                 self.archive_protected = protected;
@@ -490,6 +529,7 @@ impl App {
             }
             Ok(Done::Tested(_, _)) if cancelled => self.message = "Cancelled".into(),
             Ok(Done::Tested(path, s)) => {
+                self.queue.tested(&path, s);
                 self.message = format!("Test passed   ·   {} entries   ·   {duration}", s.count);
                 self.passed = Some((path, s, duration));
             }
@@ -581,7 +621,7 @@ impl App {
             .set_file_name(extraction_name(&name, f))
             .save_file()
         {
-            self.start(ctx, self.extract_task(p, out));
+            self.begin_restore(ctx, p, out);
         }
     }
     fn can_update(&self) -> bool {
@@ -593,6 +633,12 @@ impl App {
             && self.password_prompt.is_none()
             && self.editor.is_none()
             && self.picker.is_none()
+            && self.saved.is_none()
+            && self.space.is_none()
+            && self.restore.is_none()
+            && self.preset_preview.is_none()
+            && !self.compare.is_open()
+            && !self.completion.showing()
             && self.pending.is_empty()
             && self.extract_prompt.is_none()
             && self.benchmark_inputs.is_empty()
@@ -616,6 +662,44 @@ impl App {
             self.picker = Some(view::Picker::new(self.folder.clone()));
         }
     }
+}
+
+#[test]
+fn comparing_presets_preserves_creation_settings_without_using_a_manual_level() -> anyhow::Result<()>
+{
+    let ctx = Context::default();
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("input.txt");
+    fs::write(&input, b"archive me")?;
+    let mut app = App::with_args(&ctx, [PathBuf::from("--create"), input.clone()].into_iter());
+    app.format = Some(Format::Zip);
+    app.protect = true;
+    app.custom_level = Some(9);
+    app.max_cpu = true;
+    app.memory_mib = 256;
+    app.links = LinkPolicy::Skip;
+    app.start(&ctx, Task::ComparePresets(app.pending.clone(), Format::Zip));
+    let worker = app.running.as_ref().expect("comparison runs immediately");
+    assert!(!worker.job.has_password());
+    assert_eq!(worker.job.options.threads, app.available_threads);
+    assert_eq!(worker.job.options.memory_mib, app.memory_mib);
+    assert_eq!(worker.job.options.links, app.links);
+    assert_eq!(worker.job.options.custom_level, None);
+    let start = std::time::Instant::now();
+    while app.running.is_some() {
+        anyhow::ensure!(
+            start.elapsed() < Duration::from_secs(15),
+            "comparison timed out"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        app.poll(&ctx);
+    }
+    assert!(app.preset_preview.is_some(), "{:?}", app.error);
+    assert!(app.password_prompt.is_none() && app.protect);
+    assert_eq!(app.pending, [input]);
+    assert_eq!(app.custom_level, Some(9));
+    assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+    Ok(())
 }
 
 impl eframe::App for App {
