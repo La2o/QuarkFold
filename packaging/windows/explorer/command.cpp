@@ -190,13 +190,18 @@ HRESULT QuarkFoldCommand::EnumSubCommands(IEnumExplorerCommand** commands) {
 
 // Packaged commands appear in both menus. Hide the per-user fallback while
 // the native package is registered and restore it automatically on removal.
+#ifndef QF_MENU_FAMILY
+#define QF_MENU_FAMILY La2o.QuarkFold.ExplorerPreview_s5jzf6qwcf2dg
+#endif
+#define QF_LITERAL_IMPL(value) #value
+#define QF_LITERAL(value) QF_LITERAL_IMPL(value)
 class __declspec(uuid("E95527F5-874E-424F-8206-DA86763E6888")) ClassicCommand final
     : public QuarkFoldCommand {
 public:
     IFACEMETHODIMP GetState(IShellItemArray* items, BOOL slow, EXPCMDSTATE* state) override {
         UINT32 count = 0, length = 0;
         const LONG result = GetPackagesByPackageFamily(
-            L"La2o.QuarkFold.ExplorerPreview_s5jzf6qwcf2dg", &count, nullptr, &length, nullptr);
+            L"" QF_LITERAL(QF_MENU_FAMILY), &count, nullptr, &length, nullptr);
         if ((result == ERROR_INSUFFICIENT_BUFFER || result == ERROR_SUCCESS) && count) {
             *state = ECS_HIDDEN;
             return S_OK;

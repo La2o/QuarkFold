@@ -13,6 +13,10 @@ Var Updating
 !define SHELL "Software\Classes"
 !include "associations.nsh"
 !include "modern-menu.nsh"
+!ifdef SIGNED_MENU_FAMILY
+; NSIS creates the uninstaller before embedding it. Abort if the signer fails.
+!uninstfinalize '"${SIGNING_HOST}" -NoProfile -NonInteractive -File "sign-uninstaller.ps1" -Thumbprint "${SIGNING_THUMBPRINT}" -FilePath "%1"' = 0
+!endif
 !define LOGO "..\..\assets\quarkfold.ico"
 Name "QuarkFold"
 OutFile "..\..\artifacts\QuarkFold-${VERSION}-Windows-x64-Setup.exe"
@@ -28,7 +32,11 @@ VIAddVersionKey "LegalCopyright" "QuarkFold contributors"
 !define MUI_ICON "${LOGO}"
 !define MUI_UNICON "${LOGO}"
 !define MUI_ABORTWARNING
+!ifdef SIGNED_MENU_FAMILY
+!define MUI_COMPONENTSPAGE_TEXT_TOP "Install QuarkFold for your account. Windows 11 includes the signed right-click menu and replaces the older menu preview. The classic menu is separate. Your default apps stay the same."
+!else
 !define MUI_COMPONENTSPAGE_TEXT_TOP "Install QuarkFold for your account. Windows 11 includes the right-click menu and requires administrator approval for it. The classic menu is separate. Your default apps stay the same."
+!endif
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP}"
 !define MUI_FINISHPAGE_RUN_TEXT "Open QuarkFold"
 !define MUI_FINISHPAGE_TEXT "QuarkFold is installed for your account.$\r$\n$\r$\nQuarkFold and the .qfold archive format were created by La2o."

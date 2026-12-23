@@ -1,5 +1,15 @@
 param([string]$MakeNSIS, [switch]$SkipBuild, [string]$SigningThumbprint)
 $ErrorActionPreference = 'Stop'
+$signing = $PSBoundParameters.ContainsKey('SigningThumbprint')
+$menuOptions = @{}
+$defines = @()
+if ($signing) {
+    . "$PSScriptRoot/sign.ps1"
+    $cert = Get-QuarkFoldSigningCertificate -Thumbprint $SigningThumbprint
+    $identity = Get-QuarkFoldMenuIdentity -Publisher $cert.Subject
+    $menuOptions.SigningThumbprint = $cert.Thumbprint
+    $defines = Get-QuarkFoldSigningDefines -Identity $identity -Thumbprint $cert.Thumbprint
+}
 Push-Location (Join-Path $PSScriptRoot '../..')
 try {
     if (-not $SkipBuild) {
@@ -12,13 +22,12 @@ try {
     $version = ($metadata.packages | Where-Object name -eq 'quarkfold-desktop').version
     if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric x.y.z version' }
     New-Item -ItemType Directory -Path artifacts -Force | Out-Null
-    if ($SigningThumbprint) {
-        . "$PSScriptRoot/sign.ps1"
+    if ($signing) {
         Invoke-QuarkFoldSigning -Thumbprint $SigningThumbprint -Files @('target/release/quarkfold.exe', 'target/release/quarkfold-desktop.exe')
     } else {
         Write-Warning 'Unsigned development build. Use -SigningThumbprint for a signed Windows installer.'
     }
-    & "$PSScriptRoot/explorer/build.ps1" -Version $version -SigningThumbprint $SigningThumbprint
+    & "$PSScriptRoot/explorer/build.ps1" -Version $version @menuOptions
     if (-not $MakeNSIS) {
         $MakeNSIS = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
         if (-not $MakeNSIS) {
@@ -35,9 +44,9 @@ try {
         }
     }
     $menuHash = (Get-FileHash -Algorithm SHA256 -LiteralPath 'artifacts/explorer/QuarkFold-Explorer-x64.msix').Hash
-    & $MakeNSIS /V2 /WX "/DVERSION=$version" "/DMENU_HASH=$menuHash" packaging/windows/setup.nsi
+    & $MakeNSIS /V2 /WX "/DVERSION=$version" "/DMENU_HASH=$menuHash" @defines packaging/windows/setup.nsi
     if ($LASTEXITCODE) { throw 'NSIS compilation failed' }
-    if ($SigningThumbprint) {
+    if ($signing) {
         Invoke-QuarkFoldSigning -Thumbprint $SigningThumbprint -Files "artifacts/QuarkFold-$version-Windows-x64-Setup.exe"
     }
     Get-Item "artifacts/QuarkFold-$version-Windows-x64-Setup.exe"
