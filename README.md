@@ -129,9 +129,9 @@ Across all four formats on that eight-thread test, **TAR + Zstd** created fastes
 
 ## Development
 
-[Unreleased Balanced benchmarks](benchmarks/paired-015/RESULTS.md) · [Arabic desktop preview](docs/desktop/rtl-dark.png)
+[Unreleased Balanced benchmarks](benchmarks/balanced-16/README.md) · [Arabic desktop preview](docs/desktop/rtl-dark.png)
 
-On the refreshed 934-file backup with eight workers, the development build trimmed another **2.56 MB** from QFold. It beat RAR Normal by **7.00 MB** and remained **2.70% larger** than type-sorted 7-Zip Normal. See the linked report for settings, timing variation and memory costs.
+**On a 934-file backup, QFold Balanced extracted 7.7× as fast as type-sorted 7-Zip Normal with eight workers.** Its archive was 0.11% smaller. The backup included files that also appeared inside ZIPs, which helped QFold. These are Linux RAM filesystem measurements of the development build. [See both worker counts, memory costs and public corpus results](benchmarks/balanced-16/README.md).
 
 [Engine coverage](https://app.codecov.io/gh/La2o/QuarkFold) is informational. [CodeQL scans](https://github.com/La2o/QuarkFold/actions/workflows/codeql.yml) and [fuzz tests](fuzz/README.md) check for defects. Maintainers can [rehearse desktop packaging](packaging/README.md) before a release.
 
