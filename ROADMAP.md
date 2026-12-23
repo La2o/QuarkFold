@@ -11,7 +11,15 @@
 3. Require byte-exact restores and old-reader compatibility. For speed changes require unchanged archive bytes. For size changes report creation, extraction and memory costs. Repeat small or noisy timing leads on independent hardware before claiming them.
 4. Promote changes to the stable writer only after the broader checks pass. Keep v7 in the lab until it clears the existing gates.
 
-## Next update · Balanced v6
+## Next update · Balanced against type-sorted 7-Zip
+
+- [x] [Find and verify shared ZIP content, choose the better direction and group repeated source paths](benchmarks/presets/ordering/README.md). The 934-file backup shrank by 11,513,984 bytes on both worker limits. All 34 standalone size checks held or improved. Stable output remains v6.
+- [x] Use existing section references for large shifted members outside reliable rolling reach. Verify full and selective reads, including the 18 MiB out-of-window test, and check older readers against new archives.
+- [x] Reduce pressure from queued patches and retained history. Eight-worker peak creation RSS fell from 190.94 to 186.05 MiB. Single-worker extraction immediately after creation fell from 44.32 to 42.69 MiB. Passed 179 Linux tests, including the fixed v1 through v6 samples and 4,096 cases per mutation target. Windows workspace Clippy and release CLI compatibility checks on Windows and Linux passed.
+- [ ] Close the remaining **3.93% one-worker and 3.89% eight-worker size gaps** to 7-Zip Normal with type sorting. Measure the [AVI and binary losses](benchmarks/presets/diagnosis/README.md) against this stronger reference before changing the matcher.
+- [ ] Recheck throughput and memory on a second host. Immediate restores took 2.1% and 2.5% longer. Single-worker creation used 0.83 MiB more and eight-worker immediate extraction used 0.04 MiB more. The no-regression goal remains open.
+
+## Previous Balanced pass · source reuse and binary search
 
 - [x] [Compare the updated writer with the previous build and 7-Zip Normal](benchmarks/presets/history/README.md). Added a bounded search for shared source sections and frames, adaptive queue depth and binary match selection. The mixed backup saved 1,690,696 bytes on one worker and 1,690,695 on eight. Updated size gaps to Normal are **2.42%** and **1.88%**. All 34 size comparisons held or improved. A source-only Rust holdout and selective restores passed.
 - [x] Recheck extraction from existing archives. Three-rotation backup medians were 647.49 vs 671.18 ms with one worker and 447.38 vs 446.39 ms with eight. The eight-pair repeat measured 416.92 vs 417.80 ms. Restored the fast parser on blocks up to 2 MiB after a short binary regression.

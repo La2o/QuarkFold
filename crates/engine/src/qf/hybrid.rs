@@ -980,10 +980,26 @@ fn copy_fields(command: &[u8; COPY_BYTES]) -> (u8, usize, usize, usize) {
     (command[0], word(1), word(5), word(9))
 }
 
+pub(super) fn patch_header_size(count: [u8; 2]) -> io::Result<usize> {
+    Ok(3 + copy_count(&mut count.as_slice())? * COPY_BYTES)
+}
+
 pub(super) fn restore_with<'a>(
+    data: &[u8],
+    len: usize,
+    out: &mut Vec<u8>,
+    history: impl Fn(u8) -> io::Result<&'a [u8]>,
+) -> io::Result<()> {
+    restore_with_tail(data, len, out, None, history)
+}
+
+// A full indexed restore can read uncompressed literals into the output
+// tail. The ordinary and prefilled paths validate exactly the same commands.
+pub(super) fn restore_with_tail<'a>(
     mut data: &[u8],
     len: usize,
     out: &mut Vec<u8>,
+    tail: Option<usize>,
     history: impl Fn(u8) -> io::Result<&'a [u8]>,
 ) -> io::Result<()> {
     let count = copy_count(&mut data)?;
@@ -1031,20 +1047,26 @@ pub(super) fn restore_with<'a>(
         let (back, start, source, n) = copy_fields(command);
         (start, &sources[usize::from(back)][source..source + n])
     });
-    if kind != 0 {
+    if kind != 0 || tail.is_some() {
         // Decode into the final buffer's tail. Each reference fills part
         // of the gap between the write cursor and the unread literals.
         // The trailing literals are already in their final positions.
-        if out.capacity() < len {
-            *out = vec![0; len];
-        } else {
-            out.resize(len, 0);
-        }
         let mut read = len - left;
-        let n = zstd::bulk::Decompressor::with_dictionary(dict)?
-            .decompress_to_buffer(data, &mut out[read..])?;
-        if n != left {
-            return Err(invalid());
+        if let Some(n) = tail {
+            if kind != 0 || !data.is_empty() || n != left || out.len() != len {
+                return Err(invalid());
+            }
+        } else {
+            if out.capacity() < len {
+                *out = vec![0; len];
+            } else {
+                out.resize(len, 0);
+            }
+            let n = zstd::bulk::Decompressor::with_dictionary(dict)?
+                .decompress_to_buffer(data, &mut out[read..])?;
+            if n != left {
+                return Err(invalid());
+            }
         }
         let mut write = 0;
         for (start, bytes) in copies {

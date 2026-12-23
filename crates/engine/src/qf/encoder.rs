@@ -671,7 +671,10 @@ impl Encoder<'_> {
             && (self.retained_mask.count_ones() >= 4
                 || self.history.as_ref().is_some_and(|h| h.searching_source()))
         {
-            return self.limit - 1;
+            // At eight workers the full queue and rolling history can
+            // each hold 32 MiB of input. Give back two slots, leaving six
+            // independent trials while the history is heavily populated.
+            return self.limit - if self.plan.workers >= 8 { 2 } else { 1 };
         }
         // Pay for retained inputs by trimming spare slots when at least
         // half the history is populated. Never change mixed-level rotation.
@@ -967,7 +970,7 @@ mod tests {
     fn balanced_spare_slots_track_retained_history() -> anyhow::Result<()> {
         let binary: Vec<u8> = (0..=255).cycle().take(8192).collect();
         let text = vec![b'a'; 8192];
-        for (mib, limit, occupied) in [(24, 16, 16), (64, 10, 9), (96, 12, 9)] {
+        for (mib, limit, occupied) in [(24, 16, 16), (64, 10, 9), (96, 12, 9), (256, 8, 6)] {
             let mut output = Vec::new();
             let frames = encode(&mut output, 3, 8, mib << 20, 6, |writer| {
                 for _ in 0..limit {

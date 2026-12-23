@@ -165,12 +165,18 @@ fn scan_large(
 type Plan = (HashMap<usize, usize>, HashMap<usize, Recipe>);
 
 pub(super) fn plan(sources: &[Source], job: &Job) -> Result<Plan> {
-    plan_sections(sources, job, false, false)
+    plan_sections(sources, job, false, false, None)
 }
 
-pub(super) fn indexed_plan(sources: &[Source], job: &Job, v6: bool) -> Result<Plan> {
+pub(super) fn indexed_plan(
+    sources: &[Source],
+    job: &Job,
+    v6: bool,
+    pair: Option<[usize; 2]>,
+) -> Result<Plan> {
     let dense = v6 && job.options.preset == Preset::Small;
-    let (copies, mut recipes) = plan_sections(sources, job, !job.options.thorough, v6 && !dense)?;
+    let (copies, mut recipes) =
+        plan_sections(sources, job, !job.options.thorough, v6 && !dense, pair)?;
     if dense {
         for (&i, recipe) in &mut recipes {
             job.check()?;
@@ -248,7 +254,13 @@ fn refine_edges(recipe: &mut Recipe, current: &Source, sources: &[Source]) -> Re
     Ok(())
 }
 
-fn plan_sections(sources: &[Source], job: &Job, sample: bool, v6: bool) -> Result<Plan> {
+fn plan_sections(
+    sources: &[Source],
+    job: &Job,
+    sample: bool,
+    v6: bool,
+    pair: Option<[usize; 2]>,
+) -> Result<Plan> {
     let mut result = HashMap::<usize, Recipe>::new();
     let mut duplicates = HashMap::new();
     let mut first = HashMap::<(u64, [u8; 32]), usize>::new();
@@ -295,11 +307,19 @@ fn plan_sections(sources: &[Source], job: &Job, sample: bool, v6: bool) -> Resul
         } else {
             0
         };
-        fine = sampling::shortlist(&mut candidates, job, &pool, index_limit, fine_bytes as u64)?;
+        fine = sampling::shortlist(
+            &mut candidates,
+            job,
+            &pool,
+            index_limit,
+            fine_bytes as u64,
+            pair,
+        )?;
         // Adjacent, differently sized high-entropy revisions can share the
         // rolling dictionary without reading every byte twice. Keep exact
         // file references and the exhaustive matcher for the other cases.
         if v6
+            && pair.is_none()
             && candidates.len() >= 2
             && crate::qf::use_window(
                 sources
@@ -547,7 +567,7 @@ fn edited_source_recipe_restores_full_and_selective() -> Result<()> {
     let mut job = Job::default();
     job.options.preset = Preset::Balanced;
     let (sources, _) = collect(&files, None, &job)?;
-    let (_, recipes) = indexed_plan(&sources, &job, true)?;
+    let (_, recipes) = indexed_plan(&sources, &job, true, None)?;
     let recipe = &recipes[&1];
     assert!(recipe.length < edited.len() as u64 / 2);
     assert!(

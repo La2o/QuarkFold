@@ -11,7 +11,9 @@ mod edit;
 pub use edit::{Edits, edit};
 mod sections;
 mod seven;
+mod source_order;
 mod v5;
+mod zip_neighbors;
 pub use auto::{Recommendation, recommend};
 
 struct Source {
@@ -295,7 +297,7 @@ fn build(
     // An edit reads the original into a private staging area. Only the final
     // archive is published, after validating the newly encoded output.
     let workspace;
-    let (sources, index) = if let Some((archive, changes)) = edits {
+    let (mut sources, index) = if let Some((archive, changes)) = edits {
         workspace = edit::workspace()?;
         edit::plan(archive, changes, &output, workspace.path(), job)?
     } else {
@@ -305,6 +307,14 @@ fn build(
     // another copy of every normalized path through matching and encoding.
     let mut summary = index.summary(0);
     drop(index);
+    let pair =
+        if v6 && edits.is_none() && job.options.preset == Preset::Balanced && !job.options.thorough
+        {
+            source_order::reorder(&mut sources, job)?;
+            zip_neighbors::reorder(&mut sources, job)?
+        } else {
+            None
+        };
     if let Some(cache) = &job.checkpoint {
         ensure!(
             !sources.iter().any(|s| cache.path.starts_with(&s.path))
@@ -352,7 +362,7 @@ fn build(
             Qf => {
                 let write = |out: &mut dyn Write| {
                     if indexed {
-                        v5::write(out, &sources, job, v6)
+                        v5::write(out, &sources, job, v6, pair)
                     } else {
                         write_tar(out, &sources, format, job)?;
                         Ok(Vec::new())
