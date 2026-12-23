@@ -171,6 +171,8 @@ fn staged(
     Ok(summary)
 }
 
+const TARGET_BUFFER: usize = 128 << 10;
+
 struct Target<'a> {
     file: Option<BufWriter<File>>,
     remaining: u64,
@@ -181,6 +183,18 @@ impl Write for Target<'_> {
         self.job.check()?;
         if data.len() as u64 > self.remaining {
             return Err(io::Error::other("Entry is larger than declared"));
+        }
+        // A short indexed file normally arrives in one verified slice.
+        // Allocate its buffer only for split entries, before the first
+        // fragment, so even one-byte frames still coalesce into one write.
+        if data.len() as u64 != self.remaining
+            && !data.is_empty()
+            && self.file.as_ref().is_some_and(|f| f.capacity() == 0)
+            && let Some(empty) = self.file.take()
+        {
+            let file = empty.into_inner().map_err(|e| e.into_error())?;
+            let capacity = self.remaining.min(TARGET_BUFFER as u64) as usize;
+            self.file = Some(BufWriter::with_capacity(capacity, file));
         }
         if let Some(f) = &mut self.file {
             f.write_all(data)?;
@@ -369,13 +383,13 @@ impl<'a> Scan<'a> {
             .as_deref()
             .map(create)
             .transpose()?
-            // A complete short indexed entry can bypass BufWriter's copy.
-            // Larger entries and streaming codecs still collect small writes.
+            // A complete short entry bypasses BufWriter's copy. Start
+            // with no allocation and let Target buffer fragmented writes.
             .map(|f| {
-                let capacity = if self.indexed {
-                    size.min(128 << 10) as usize
+                let capacity = if self.indexed && size <= TARGET_BUFFER as u64 {
+                    0
                 } else {
-                    128 << 10
+                    TARGET_BUFFER
                 };
                 BufWriter::with_capacity(capacity, f)
             });
@@ -784,12 +798,42 @@ fn single_file_stream_checks_shape_limits_and_final_checksum() -> Result<()> {
 }
 
 #[test]
+fn short_indexed_files_buffer_only_split_writes() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let job = Job::default();
+    let mut scan = Scan::new(&job, Some(root.path()), false);
+    scan.indexed = true;
+    let capacity = |to: &Target<'_>| to.file.as_ref().unwrap().capacity();
+    let bytes = vec![42; TARGET_BUFFER];
+    scan.visit("whole", bytes.len() as u64, false, None, |to| {
+        assert_eq!(capacity(to), 0);
+        to.write_all(&bytes)?;
+        assert_eq!(capacity(to), 0);
+        Ok(())
+    })?;
+    scan.visit("split", 4, false, None, |to| {
+        assert_eq!(capacity(to), 0);
+        for byte in b"data" {
+            to.write_all(&[*byte])?;
+            assert_eq!(capacity(to), 4);
+        }
+        assert!(to.write_all(b"!").is_err());
+        Ok(())
+    })?;
+    assert_eq!(fs::read(root.path().join("whole"))?, bytes);
+    assert_eq!(fs::read(root.path().join("split"))?, b"data");
+    assert_eq!(job.done.load(Relaxed), (TARGET_BUFFER + 4) as u64);
+    Ok(())
+}
+
+#[test]
 fn interrupted_restore_cleans_staging_and_permits_same_path_retry() -> Result<()> {
     let root = tempfile::tempdir()?;
     let output = root.path().join("restored");
-    for cancel in [true, false] {
+    for (indexed, cancel) in [(false, true), (false, false), (true, true), (true, false)] {
         let job = Job::default();
         let result = staged(&output, &job, |scan| {
+            scan.indexed = indexed;
             scan.visit("a", 4, false, None, |to| {
                 to.write_all(b"data")?;
                 Ok(())

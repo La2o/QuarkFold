@@ -32,10 +32,15 @@ pub(super) fn forward(raw: &[u8], stride: usize) -> Vec<u8> {
 }
 
 pub(super) fn forward_into(raw: &[u8], stride: usize, out: &mut Vec<u8>) {
-    if stride == 8 {
-        out.resize(raw.len(), 0);
-        deinterleave8(raw, out);
-        return;
+    match stride {
+        3 => return deinterleave::<3>(raw, out),
+        4 => return deinterleave::<4>(raw, out),
+        6 => return deinterleave::<6>(raw, out),
+        7 => return deinterleave::<7>(raw, out),
+        8 => return deinterleave::<8>(raw, out),
+        10 => return deinterleave::<10>(raw, out),
+        12 => return deinterleave::<12>(raw, out),
+        _ => {}
     }
     out.clear();
     for i in 0..stride {
@@ -43,12 +48,14 @@ pub(super) fn forward_into(raw: &[u8], stride: usize, out: &mut Vec<u8>) {
     }
 }
 
-// Read each eight-byte record once. The first few lanes may have one
+// Read each short fixed-width record once. The first few lanes may have one
 // extra byte from an incomplete final record, handled outside the hot loop.
-fn deinterleave8(raw: &[u8], mut out: &mut [u8]) {
-    let (records, tail) = raw.as_chunks::<8>();
+fn deinterleave<const N: usize>(raw: &[u8], buffer: &mut Vec<u8>) {
+    buffer.resize(raw.len(), 0);
+    let mut out = buffer.as_mut_slice();
+    let (records, tail) = raw.as_chunks::<N>();
     let rows = records.len();
-    let lanes: [&mut [u8]; 8] = std::array::from_fn(|field| {
+    let lanes: [&mut [u8]; N] = std::array::from_fn(|field| {
         let len = rows + usize::from(field < tail.len());
         let (lane, rest) = std::mem::take(&mut out).split_at_mut(len);
         out = rest;
@@ -58,7 +65,7 @@ fn deinterleave8(raw: &[u8], mut out: &mut [u8]) {
         &mut lane[..rows]
     });
     for (i, record) in records.iter().enumerate() {
-        for field in 0..8 {
+        for field in 0..N {
             lanes[field][i] = record[field];
         }
     }
@@ -72,7 +79,7 @@ pub(super) fn inverse(raw: &[u8], stride: usize) -> Vec<u8> {
 
 // Fixed-width destination records give the compiler contiguous stores and
 // independent input lanes. Handle an incomplete last record outside the loop.
-fn interleave<const N: usize>(raw: &[u8], out: &mut [u8]) {
+fn interleave<const N: usize, const GROUP: usize>(raw: &[u8], out: &mut [u8]) {
     let (records, tail) = out.as_chunks_mut::<N>();
     let rows = records.len();
     let lanes: [&[u8]; N] = std::array::from_fn(|i| {
@@ -82,18 +89,39 @@ fn interleave<const N: usize>(raw: &[u8], out: &mut [u8]) {
         }
         &raw[offset..offset + rows]
     });
-    for (i, record) in records.iter_mut().enumerate() {
-        *record = std::array::from_fn(|field| lanes[field][i]);
+    // Grouping a few consecutive records exposes contiguous source loads
+    // even when a row is not a power of two. Keep the existing scalar
+    // loop for narrow records and the final incomplete group.
+    let (start, remaining) = if GROUP > 1 {
+        let (groups, remaining) = records.as_chunks_mut::<GROUP>();
+        let blocks = lanes.map(|lane| lane.as_chunks::<GROUP>().0);
+        for (i, group) in groups.iter_mut().enumerate() {
+            for (field, lane) in blocks.iter().enumerate() {
+                let chunk = &lane[i];
+                for j in 0..GROUP {
+                    group[j][field] = chunk[j];
+                }
+            }
+        }
+        (groups.len() * GROUP, remaining)
+    } else {
+        (0, records)
+    };
+    for (i, record) in remaining.iter_mut().enumerate() {
+        *record = std::array::from_fn(|field| lanes[field][start + i]);
     }
 }
 
 pub(super) fn inverse_into(raw: &[u8], stride: usize, out: &mut [u8]) {
     debug_assert_eq!(out.len(), raw.len());
     match stride {
-        2 => return interleave::<2>(raw, out),
-        3 => return interleave::<3>(raw, out),
-        4 => return interleave::<4>(raw, out),
-        8 => return interleave::<8>(raw, out),
+        2 => return interleave::<2, 1>(raw, out),
+        3 => return interleave::<3, 16>(raw, out),
+        4 => return interleave::<4, 1>(raw, out),
+        6 => return interleave::<6, 8>(raw, out),
+        8 => return interleave::<8, 1>(raw, out),
+        12 => return interleave::<12, 8>(raw, out),
+        28 => return interleave::<28, 32>(raw, out),
         _ => {}
     }
     let rows = raw.len() / stride;
@@ -146,18 +174,39 @@ fn unshuffle_across_tile_and_record_boundaries() {
 }
 
 #[test]
-fn eight_byte_lanes_match_the_scalar_layout_with_every_tail() {
-    let input: Vec<_> = (0..4104usize).map(|i| (i ^ (i >> 8)) as u8).collect();
+fn specialized_lanes_match_the_scalar_layout_with_every_tail() {
+    let input: Vec<_> = (0..6144usize).map(|i| (i ^ (i >> 8)) as u8).collect();
     let mut out = vec![0xff; input.len()];
-    for rows in [0, 1, 7, 16, 511] {
-        for tail in 0..8 {
-            let raw = &input[..rows * 8 + tail];
-            let expected: Vec<_> = (0..8)
-                .flat_map(|i| raw.iter().skip(i).step_by(8).copied())
-                .collect();
-            forward_into(raw, 8, &mut out);
-            assert_eq!(out, expected);
-            assert_eq!(inverse(&out, 8), raw);
+    for stride in [3, 4, 6, 7, 8, 10, 12] {
+        for rows in [0, 1, 7, 16, 511] {
+            for tail in 0..stride {
+                let raw = &input[..rows * stride + tail];
+                let expected: Vec<_> = (0..stride)
+                    .flat_map(|i| raw.iter().skip(i).step_by(stride).copied())
+                    .collect();
+                forward_into(raw, stride, &mut out);
+                assert_eq!(out, expected);
+                assert_eq!(inverse(&out, stride), raw);
+            }
+        }
+    }
+}
+
+#[test]
+fn interleaved_groups_match_scalar_layout_at_every_tail() {
+    for width in [3, 6, 12, 28] {
+        for rows in [0, 1, 7, 8, 9, 15, 16, 17, 31, 32, 33, 127] {
+            for tail in 0..width {
+                let raw: Vec<_> = (0..rows * width + tail)
+                    .map(|i| (i * 31 + i / width) as u8)
+                    .collect();
+                let lanes: Vec<_> = (0..width)
+                    .flat_map(|field| raw.iter().skip(field).step_by(width).copied())
+                    .collect();
+                let mut actual = vec![0xff; raw.len()];
+                inverse_into(&lanes, width, &mut actual);
+                assert_eq!(actual, raw);
+            }
         }
     }
 }

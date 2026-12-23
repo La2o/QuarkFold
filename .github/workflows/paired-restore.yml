@@ -52,7 +52,7 @@ jobs:
         if: env.BASELINE == 'pinned'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: 03f99726b6b712634d3e8a5a44937ea14bae87e6
+          ref: f19dd20f9e347895f4c214f94da446da3faafa7b
           path: baseline
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

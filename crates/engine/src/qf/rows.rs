@@ -385,12 +385,27 @@ const DIGITS: [[u8; 2]; 100] = {
     table
 };
 
-// unpack limits values and padding to 18 digits. Emit two digits per
-// division, preserving leading zeroes only when requested by the column.
+// unpack limits values and padding to 18 digits. Take four digits per
+// division on long values, then use the same digit pairs for the leading group.
 fn decimal(out: &mut Vec<u8>, mut v: u64, pad: usize) {
+    if v < 100 && pad <= 2 {
+        if v < 10 && pad < 2 {
+            out.push(b'0' + v as u8);
+        } else {
+            out.extend_from_slice(&DIGITS[v as usize]);
+        }
+        return;
+    }
     let mut buf = [b'0'; 18];
     let mut p = 18;
-    while v >= 100 {
+    while v >= 10_000 {
+        p -= 4;
+        let group = (v % 10_000) as usize;
+        v /= 10_000;
+        buf[p..p + 2].copy_from_slice(&DIGITS[group / 100]);
+        buf[p + 2..p + 4].copy_from_slice(&DIGITS[group % 100]);
+    }
+    if v >= 100 {
         p -= 2;
         buf[p..p + 2].copy_from_slice(&DIGITS[(v % 100) as usize]);
         v /= 100;
@@ -399,6 +414,15 @@ fn decimal(out: &mut Vec<u8>, mut v: u64, pad: usize) {
     buf[p..p + 2].copy_from_slice(&DIGITS[v as usize]);
     p += usize::from(v < 10);
     out.extend_from_slice(&buf[p.min(18 - pad)..]);
+}
+
+// CSV, TSV and decimal separators usually need a single byte.
+fn fragment(out: &mut Vec<u8>, bytes: &[u8]) {
+    match bytes {
+        [] => (),
+        &[byte] => out.push(byte),
+        _ => out.extend_from_slice(bytes),
+    }
 }
 
 #[cfg(test)]
@@ -451,10 +475,10 @@ pub(super) fn decode_into(mut input: &[u8], len: usize, out: &mut Vec<u8>) -> io
         }
         for row in 0..count {
             for (i, (pad, col)) in cols.iter().enumerate() {
-                out.extend_from_slice(fragments[i]);
+                fragment(out, fragments[i]);
                 decimal(out, col[row], *pad);
             }
-            out.extend_from_slice(fragments[fields]);
+            fragment(out, fragments[fields]);
             if out.len() > len {
                 return Err(invalid());
             }
@@ -495,6 +519,19 @@ mod tests {
         decode_into(&rows, raw.len(), &mut out)?;
         assert_eq!(out, raw);
         Ok(())
+    }
+
+    #[test]
+    fn decimal_groups_and_separators_round_trip() {
+        let mut raw = String::new();
+        for n in 0..200 {
+            // Exercise one-byte separators, an empty prefix, internal zero
+            // groups and all short values with and without padding.
+            let wide = 100_000_000_000_000_000u64 + n * 100_000_001;
+            raw.push_str(&format!("{n},{n:02}\t{wide} :: {n:018}\r\n"));
+        }
+        let encoded = encode(raw.as_bytes()).unwrap();
+        assert_eq!(decode(&encoded, raw.len()).unwrap(), raw.as_bytes());
     }
 
     #[test]
