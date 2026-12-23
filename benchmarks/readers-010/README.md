@@ -38,6 +38,8 @@ taskset -c 0-3 python3 -B benchmarks/readers-010/webster.py --previous-lab ./pri
 
 ## Intel Mac
 
+The current workflow uses `--compare-writers` when compression has changed. It keeps the historical four cases below and adds `before-new` and `current-new`. Those two readers open the same new archive. Compare readers within one fixed file. All three archive hashes must stay constant throughout the run. Each case occupies each position twice across twelve measured rotations. Omitting the flag retains the historical byte-identical writer check.
+
 [Four-way retest](https://github.com/La2o/QuarkFold/actions/runs/49809046546) · [Raw data](intel.csv) · [Original result](../decode-010/README.md#separate-comparison-with-v5)
 
 The previous five-run slowdown against v5 did not recur consistently. Revised v6 finished extraction sooner than legacy v5 in 11 of 16 rounds. Switching only the format with the revised reader gave eight wins each. Holding the v6 archive fixed, the revised reader won nine times and the median paired change was −9.38 ms. Yet its separate median was 363.08 ms versus 345.65 ms before, about 5% slower. Those statistics answer different questions. Subtracting each round’s two times before taking the median keeps each comparison together.
