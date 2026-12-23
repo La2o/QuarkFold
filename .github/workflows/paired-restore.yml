@@ -1,14 +1,22 @@
 name: Paired v6 restores
 on:
   workflow_dispatch:
+    inputs:
+      baseline:
+        description: Compare the candidate to the published CLI or the preceding Balanced source
+        type: choice
+        default: release
+        options: [release, pinned]
   push:
-    branches: [bench/paired-restore]
+    branches: [bench/paired-restore, bench/balanced-16]
     paths:
+      - '.github/workflows/paired-restore.yml'
       - 'crates/cli/**'
       - 'crates/engine/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'benchmarks/paired-015/paired.py'
+      - 'benchmarks/paired-015/test_paired.py'
       - 'benchmarks/v6-real/run.py'
       - 'scripts/archive_trials.py'
 
@@ -24,6 +32,8 @@ jobs:
     name: Balanced / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    env:
+      BASELINE: ${{ inputs.baseline || (github.ref == 'refs/heads/bench/balanced-16' && 'pinned' || 'release') }}
     strategy:
       fail-fast: false
       matrix:
@@ -38,6 +48,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Check out the previous Balanced writer
+        if: env.BASELINE == 'pinned'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: 03f99726b6b712634d3e8a5a44937ea14bae87e6
+          path: baseline
+          persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: MiloszKrajewski/SilesiaCorpus
@@ -48,17 +65,35 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
-      - name: Fetch the published CLI package and build the candidate
+      - name: Check the measurement harness
+        run: python -B benchmarks/paired-015/test_paired.py
+      - name: Fetch the published CLI package
+        if: env.BASELINE == 'release'
         shell: bash
         env:
           PACKAGE: ${{ matrix.archive }}
         run: |
           curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' \
             "https://github.com/La2o/QuarkFold/releases/download/v0.14.0/$PACKAGE" -o "$PACKAGE"
+      - name: Build the pinned CLI in a separate target directory
+        if: env.BASELINE == 'pinned'
+        run: cargo build --manifest-path baseline/Cargo.toml --target-dir baseline/target --release --locked -p quarkfold
+      - name: Build the candidate
+        run: |
           rustc --version
-          cargo build --release --locked -p quarkfold
-      - name: Verify package and corpus, then measure Balanced
-        run: python -B benchmarks/paired-015/paired.py --package "${{ matrix.archive }}" --candidate "target/release/${{ matrix.executable }}" --corpus corpus --out results
+          cargo build --target-dir target --release --locked -p quarkfold
+      - name: Verify the baseline and corpus, then measure Balanced
+        shell: bash
+        env:
+          PACKAGE: ${{ matrix.archive }}
+          EXECUTABLE: ${{ matrix.executable }}
+        run: |
+          baseline=(--package "$PACKAGE")
+          if [[ "$BASELINE" == pinned ]]; then
+            baseline=(--pinned-root baseline)
+          fi
+          python -B benchmarks/paired-015/paired.py "${baseline[@]}" \
+            --candidate "target/release/$EXECUTABLE" --corpus corpus --out results
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: paired-restore-${{ matrix.os }}

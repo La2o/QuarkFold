@@ -219,7 +219,21 @@ impl Slot {
         let tune = self.hybrid.is_some() && matches!(self.level, 3..=5);
         let mut done = self.standard_inner()?;
         if tune && done.kind == ZSTD {
-            super::hybrid::refine(&done.raw, &mut done.packed)?;
+            // Level 3's ordinary context is idle while refine allocates the
+            // larger binary-tree workspace. Keep it for cheap frames that
+            // skip that search. Mixed-level plans keep their level-5 slots.
+            let n = done.raw.len();
+            let best = done.packed.len();
+            let binary =
+                done.level == 3 && n >= 2 << 20 && best * 10 >= n * 7 && best * 100 < n * 96;
+            if binary || (done.level == 3 && super::hybrid::deep_candidate(n, best)) {
+                done.encoder = None;
+            }
+            if binary {
+                super::hybrid::binary_trial(&done.raw, &mut done.packed)?;
+            } else {
+                super::hybrid::refine(&done.raw, &mut done.packed)?;
+            }
         }
         Ok(done)
     }
@@ -709,9 +723,12 @@ impl Encoder<'_> {
             && (self.retained_mask.count_ones() >= 4
                 || self.history.as_ref().is_some_and(|h| h.searching_source()))
         {
-            // At eight workers the full queue and rolling history can
-            // each hold 32 MiB of input. Give back two slots, leaving six
-            // independent trials while the history is heavily populated.
+            // Near-raw blocks can trial a second large stream while the
+            // rolling history holds their source data. Cap concurrent trials
+            // during a continuous binary run without reducing text workers.
+            if self.retained_mask.count_ones() >= 6 {
+                return self.limit.min(self.plan.workers.div_ceil(2).max(4));
+            }
             return self.limit - if self.plan.workers >= 8 { 2 } else { 1 };
         }
         // Pay for retained inputs by trimming spare slots when at least
@@ -955,6 +972,41 @@ mod tests {
     }
 
     #[test]
+    fn balanced_releases_only_the_idle_search_context_and_keeps_frame_bytes() -> io::Result<()> {
+        let plan = Plan::new(3, 1, 256 << 20);
+        let mut history = super::super::hybrid::History::default();
+        let mut seed = 0x25e5_5f41u32;
+        // Non-prose bytes with long repeats exercise the normal encoder,
+        // then the deep search. The next frame needs only the ordinary pass.
+        let block: Vec<_> = (0..65536)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                (seed as u8 & 63) + 64
+            })
+            .collect();
+        let mut before = Slot::new(&plan, 0, Vec::new())?;
+        let mut after = Slot::new(&plan, 0, Vec::new())?;
+        for (raw, release) in [(block.repeat(8), true), (vec![42; 512 << 10], false)] {
+            for slot in [&mut before, &mut after] {
+                slot.raw = Arc::new(raw.clone());
+                slot.hybrid = Some(history.prepare_shared(&slot.raw, slot.level));
+                assert!(!slot.hybrid.as_ref().unwrap().retain());
+            }
+            // Keep the ordinary context alive in the reference slot.
+            before = before.standard_inner()?;
+            assert_eq!(before.kind, ZSTD);
+            super::super::hybrid::refine(&before.raw, &mut before.packed)?;
+            after = after.standard()?;
+            assert_eq!(after.encoder.is_none(), release);
+            assert_eq!(after.kind, before.kind);
+            assert!(after.packed == before.packed);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn pooled_workspaces_preserve_v6_frames_across_parameter_changes() -> anyhow::Result<()> {
         // Both plans use the same level and frame size. Alternate content
         // that changes sticky Zstd parameters, then finish with a short tail.
@@ -1071,6 +1123,28 @@ mod tests {
             assert_eq!(frames.len(), 18);
             assert!(frames.iter().all(|f| f.crc == crc32fast::hash(b"text")));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn large_binary_stream_limits_simultaneous_searches() -> anyhow::Result<()> {
+        let block: Vec<u8> = (0..=255).cycle().take(8192).collect();
+        let mut output = Vec::new();
+        let frames = encode(&mut output, 3, 8, 256 << 20, 6, |writer| {
+            for _ in 0..8 {
+                writer.write_all(&block)?;
+                writer.submit()?;
+            }
+            assert_eq!(writer.queue_limit(), 4);
+            assert_eq!(writer.pending.len(), 4);
+            for _ in 0..8 {
+                writer.write_all(b"text")?;
+                writer.submit()?;
+            }
+            assert_eq!(writer.queue_limit(), 8);
+            Ok(())
+        })?;
+        assert_eq!(frames.len(), 16);
         Ok(())
     }
 

@@ -839,24 +839,69 @@ fn direct_text(raw: &[u8], packed: &mut Vec<u8>, encoder: &mut Compressor<'_>) -
     Ok(true)
 }
 
+// In streams of long decimal fields most distant digit matches are
+// accidental. Keep the chains close and look further ahead instead.
+fn long_decimals(raw: &[u8]) -> bool {
+    raw.len() >= 1 << 20
+        && [1, 3, 5, 7].iter().all(|i| {
+            let pos = (raw.len() - 1024) * i / 8;
+            let sample = &raw[pos..pos + 1024];
+            sample.iter().filter(|b| b.is_ascii_digit()).count() >= 850
+                && memchr::memchr_iter(b'.', sample).nth(30).is_some()
+        })
+}
+
+pub(super) fn deep_candidate(n: usize, best: usize) -> bool {
+    n >= 256 << 10 && best * 100 > n && best * 2 <= n
+}
+
+// Some large binary frames contain distant short repeats. Give these a
+// full-frame window, with a short lazy search and a hard 1% savings floor.
+// Keep the original stream if the alternative misses or does not fit.
+pub(super) fn binary_trial(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<()> {
+    use zstd::zstd_safe::{CParameter::*, Strategy as Mode};
+    let best = packed.len();
+    let mut coder = Compressor::new(5)?;
+    for p in [
+        ContentSizeFlag(false),
+        WindowLog(22),
+        HashLog(20),
+        ChainLog(18),
+        SearchLog(2),
+        MinMatch(4),
+        TargetLength(32),
+        Strategy(Mode::ZSTD_lazy2),
+    ] {
+        coder.set_parameter(p)?;
+    }
+    let mut candidate = Vec::with_capacity(best - best.div_ceil(100));
+    if coder.compress_to_buffer(raw, &mut candidate).is_ok() {
+        // Keep full-sized slots reusable for the next frame.
+        packed.clear();
+        packed.extend_from_slice(&candidate);
+    }
+    Ok(())
+}
+
 // Spend extra search time on compressible data. Near-raw frames
 // can shrink slightly while creating many more short matches to decode.
 // Require a material win before replacing the original Zstd stream.
 pub(super) fn refine(raw: &[u8], current: &mut Vec<u8>) -> io::Result<bool> {
     use zstd::zstd_safe::{CParameter::*, Strategy as Mode};
     let best = current.len();
-    if raw.len() < 256 << 10 || best * 100 <= raw.len() || best * 2 > raw.len() {
+    if !deep_candidate(raw.len(), best) {
         return Ok(false);
     }
+    let decimal = long_decimals(raw);
     let mut deep = Compressor::new(9)?;
     for parameter in [
         ContentSizeFlag(false),
         WindowLog(22),
-        ChainLog(20),
-        HashLog(19),
-        SearchLog(4),
+        ChainLog(if decimal { 15 } else { 20 }),
+        HashLog(if decimal { 12 } else { 19 }),
+        SearchLog(if decimal { 6 } else { 4 }),
         MinMatch(5),
-        TargetLength(48),
+        TargetLength(if decimal { 64 } else { 48 }),
         Strategy(Mode::ZSTD_btopt),
     ] {
         deep.set_parameter(parameter)?;
@@ -1147,6 +1192,29 @@ pub(super) fn restore_with_tail<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decimal_probe_requires_digits_and_separators_across_the_whole_frame() {
+        let mut data = b"0.1234567890123456,".repeat(65536);
+        assert!(long_decimals(&data));
+        assert!(!long_decimals(&data[..65536]));
+        let n = data.len();
+        data[n / 4..n / 2].fill(b'0');
+        assert!(!long_decimals(&data));
+        data.fill(b'.');
+        assert!(!long_decimals(&data));
+    }
+    #[test]
+    fn binary_trial_preserves_shorter_input_and_can_roundtrip() -> io::Result<()> {
+        let data = b"a123bcde".repeat(1 << 17);
+        let mut packed = vec![1, 2, 3];
+        binary_trial(&data, &mut packed)?;
+        assert_eq!(packed, [1, 2, 3]);
+        packed.resize(data.len(), 0);
+        binary_trial(&data, &mut packed)?;
+        assert_eq!(zstd::bulk::decompress(&packed, data.len())?, data);
+        Ok(())
+    }
 
     #[test]
     fn deeper_search_keeps_the_winner_on_a_miss() -> io::Result<()> {

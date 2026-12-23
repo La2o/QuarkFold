@@ -241,38 +241,44 @@ fn literal(out: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
-fn bits(values: &[u64]) -> u8 {
-    (64 - values.iter().copied().max().unwrap_or(0).leading_zeros()) as u8
+// The highest bit set anywhere is the highest bit of the largest value.
+// OR reduces without branching and lets us score predictors without allocating.
+fn bits(values: impl Iterator<Item = u64>) -> u8 {
+    (64 - values.fold(0u64, |all, v| all | v).leading_zeros()) as u8
+}
+
+fn residuals<'a>(
+    values: &'a [u64],
+    left: Option<&'a [u64]>,
+    (base, step): (u64, u64),
+) -> impl Iterator<Item = u64> + 'a {
+    values.iter().enumerate().map(move |(i, &value)| {
+        let prediction = base.wrapping_add(step.wrapping_mul(i as u64));
+        let relative = value.wrapping_sub(left.map_or(0, |column| column[i]));
+        let delta = relative.wrapping_sub(prediction) as i64;
+        ((delta << 1) ^ (delta >> 63)) as u64
+    })
 }
 
 fn pack(values: &[u64], left: Option<&[u64]>, out: &mut Vec<u8>) {
-    let mut width = bits(values);
+    let mut width = bits(values.iter().copied());
     let mut mode = 0;
     let mut model = (0u64, 0u64);
-    let mut best = Vec::new();
     let mut cost = (values.len() * width as usize).div_ceil(8);
     // Fit either the column itself or its distance from the column on the left.
     for kind in 1..=2 {
         if cost <= 16 || (kind == 2 && left.is_none()) {
             break;
         }
-        let relative =
-            |i: usize| values[i].wrapping_sub(if kind == 2 { left.unwrap()[i] } else { 0 });
+        let neighbor = if kind == 2 { left } else { None };
+        let relative = |i: usize| values[i].wrapping_sub(neighbor.map_or(0, |column| column[i]));
         let base = relative(0);
         let step = relative(1).wrapping_sub(base);
-        let residuals: Vec<u64> = (0..values.len())
-            .map(|i| {
-                let prediction = base.wrapping_add(step.wrapping_mul(i as u64));
-                let delta = relative(i).wrapping_sub(prediction) as i64;
-                ((delta << 1) ^ (delta >> 63)) as u64
-            })
-            .collect();
-        let b = bits(&residuals);
+        let b = bits(residuals(values, neighbor, (base, step)));
         let size = 16 + (values.len() * b as usize).div_ceil(8);
         if size < cost {
             cost = size;
             width = b;
-            best = residuals;
             model = (base, step);
             mode = kind;
         }
@@ -282,9 +288,22 @@ fn pack(values: &[u64], left: Option<&[u64]>, out: &mut Vec<u8>) {
         out.extend_from_slice(&model.0.to_le_bytes());
         out.extend_from_slice(&model.1.to_le_bytes());
     }
+    if width == 0 {
+        return;
+    }
+    out.reserve(cost - if mode == 0 { 0 } else { 16 });
+    if mode == 0 {
+        append_bits(values.iter().copied(), width, out);
+    } else {
+        let neighbor = if mode == 2 { left } else { None };
+        append_bits(residuals(values, neighbor, model), width, out);
+    }
+}
+
+fn append_bits(values: impl Iterator<Item = u64>, width: u8, out: &mut Vec<u8>) {
     let mut acc = 0u128;
     let mut used = 0;
-    for &v in if mode == 0 { values } else { &best } {
+    for v in values {
         acc |= (v as u128) << used;
         used += width;
         while used >= 8 {
@@ -532,6 +551,22 @@ mod tests {
         assert_eq!(u16::from_le_bytes([encoded[1], encoded[2]]), 100);
         assert_eq!(decode(&encoded, raw.len()).unwrap(), raw);
     }
+    #[test]
+    fn relative_residuals_preserve_the_v6_layout() {
+        let left = [0, 9_999_999, 0, 9_999_999, 0, 9_999_999, 0, 9_999_999];
+        // The differences follow 1,000,000 - i, except +1 then -1 at i=2,3.
+        let values = [
+            1_000_000, 10_999_998, 999_999, 10_999_995, 999_996, 10_999_994, 999_994, 10_999_992,
+        ];
+        let mut packed = Vec::new();
+        pack(&values, Some(&left), &mut packed);
+        let mut expected = vec![2, 2];
+        expected.extend_from_slice(&1_000_000u64.to_le_bytes());
+        expected.extend_from_slice(&(-1i64).to_le_bytes());
+        expected.extend_from_slice(&[0b0110_0000, 0]);
+        assert_eq!(packed, expected);
+    }
+
     #[test]
     fn predictor_modes_and_bit_boundaries() {
         let left: Vec<u64> = (0..513).map(|i| i * i * 7).collect();

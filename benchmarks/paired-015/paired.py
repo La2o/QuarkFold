@@ -1,4 +1,4 @@
-"""Compare v6 Balanced to the published 0.14.0 CLI on a fresh Windows or Linux host."""
+"""Compare v6 Balanced to published 0.14.0 or a pinned build on Windows or Linux."""
 import argparse
 import csv
 import ctypes
@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "v6-real"))
 from run import timed, tree, verify
 from archive_trials import identity
 
+PINNED = "03f99726b6b712634d3e8a5a44937ea14bae87e6"
 PACKAGES = {
     "QuarkFold-Linux-x64.tar.gz": "e68826e7d5170e2f770f48331e0c9dd53770a734f6a26afbb3e40f9f9b8e1549",
     "QuarkFold-Windows-x64.zip": "e0fb9de6f813ca8cffeb457ce8a92ed62b5cdd64adcdc2c9dcc131cb71d161a2",
@@ -45,6 +46,28 @@ def cli_from_release(package, work):
             cli.write_bytes(src.extractfile("QuarkFold/quarkfold").read())
         cli.chmod(0o700)
     return cli
+
+
+def cli_from_checkout(root):
+    root = root.resolve(strict=True)
+    git = ["git", "-C", root]
+    if subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip() != PINNED:
+        raise ValueError("Unexpected baseline commit")
+    if subprocess.check_output([*git, "status", "--porcelain"]):
+        raise ValueError("Baseline checkout has local changes")
+    name = "quarkfold.exe" if sys.platform == "win32" else "quarkfold"
+    return (root / "target" / "release" / name).resolve(strict=True)
+
+
+def programs_for(args, work):
+    candidate = args.candidate.resolve(strict=True)
+    if args.pinned_root is None:
+        label, baseline = "0.14.0", cli_from_release(args.package, work)
+    else:
+        label, baseline = PINNED[:7], cli_from_checkout(args.pinned_root)
+    if baseline.samefile(candidate):
+        raise ValueError("Use separate baseline and candidate builds")
+    return {label: baseline, "candidate": candidate}
 
 
 def stage(corpus, source):
@@ -155,11 +178,18 @@ def report(rows):
     return "\n".join(lines)
 
 
-def main():
+def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("candidate", "package", "corpus", "out"):
+    baseline = parser.add_mutually_exclusive_group(required=True)
+    baseline.add_argument("--package", type=Path, help="Original 0.14.0 release package")
+    baseline.add_argument("--pinned-root", type=Path, help=f"Clean {PINNED[:7]} checkout with its own target/release")
+    for name in ("candidate", "corpus", "out"):
         parser.add_argument("--" + name, type=Path, required=True)
-    args = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+def main():
+    args = arguments()
     cpus, pin = affinity()
     tmpfs = None
     if sys.platform == "linux":
@@ -175,18 +205,20 @@ def main():
     out.mkdir()
     with tempfile.TemporaryDirectory(dir=os.environ.get("RUNNER_TEMP")) as tmp:
         work = Path(tmp).resolve()
-        programs = {"0.14.0": cli_from_release(args.package, work),
-                    "candidate": args.candidate.resolve(strict=True)}
-        source = work / "silesia"
-        stage(args.corpus, source)
+        programs = programs_for(args, work)
         lines = [f"## Silesia · Balanced · {sys.platform}", "",
                  f"{model}, {len(cpus)} logical CPUs available.",
-                 f"Candidate commit: `{os.environ.get('GITHUB_SHA', 'local')}`.", ""]
+                 f"Candidate commit: `{os.environ.get('GITHUB_SHA', 'local')}`."]
+        if args.pinned_root is not None:
+            lines.append(f"Baseline commit: `{PINNED}`.")
+        lines.append("")
         for label, cli in programs.items():
             version = subprocess.check_output([cli, "--version"], text=True).strip()
-            if label == "0.14.0" and version != "quarkfold 0.14.0":
+            if label != "candidate" and version != "quarkfold 0.14.0":
                 raise ValueError("Unexpected baseline version")
             lines.append(f"- {label} · {version} · SHA-256 `{digest(cli)}`")
+        source = work / "silesia"
+        stage(args.corpus, source)
         rows = []
         try:
             for count in sorted({1, min(8, len(cpus))}):
