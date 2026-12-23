@@ -268,10 +268,16 @@ fn small_preset_supports_protected_selection_and_mixed_file_boundaries() -> Resu
     let tmp = tempfile::tempdir()?;
     let src = tmp.path().join("files");
     fs::create_dir(&src)?;
-    // A single repeated line now wins with the Balanced Zstd candidate.
-    // Nonlinear values avoid the specialized row codec as well.
+    // Use a long cycle so the second frame still exercises a dense codec.
+    // The old 8191-line cycle now compresses better with the v6 Zstd trial.
     let text: Vec<u8> = (0u64..70001)
-        .flat_map(|i| format!("Varying file sizes and boundaries {}.\n", i * i % 8191).into_bytes())
+        .flat_map(|i| {
+            format!(
+                "Varying file sizes and boundaries {}.\n",
+                i * 2_654_435_761 % 1_000_000_007
+            )
+            .into_bytes()
+        })
         .collect();
     fs::write(src.join("a"), b"a tiny prefix")?;
     fs::write(src.join("b"), &text)?;

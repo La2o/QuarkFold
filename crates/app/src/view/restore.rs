@@ -1,0 +1,673 @@
+//! Preview only. The engine still validates paths and publishes a fresh directory
+//! after extraction. Never probe member names on disk.
+use super::*;
+use std::{collections::HashSet, sync::mpsc};
+
+const ARCHIVE_CHANGED: &str =
+    "The archive changed or is unavailable. Open it again before extracting.";
+
+pub(crate) struct Restore {
+    archive: PathBuf,
+    stamp: (u64, std::time::SystemTime),
+    output: PathBuf,
+    names: Option<Vec<String>>,
+    contents: Contents,
+    target: Target,
+}
+
+enum Contents {
+    Reading(Box<Running>),
+    Locked,
+    SkipLinks(String),
+    Ready {
+        // When the archive is open, reuse the browser listing. Only the
+        // selected view needs a separate index into that listing.
+        listing: Option<Vec<Entry>>,
+        subset: Option<Vec<usize>>,
+        bytes: u64,
+    },
+}
+
+fn selected_members(rows: &[Entry], names: &[String]) -> Vec<usize> {
+    // Match the indexed reader's selection semantics, including nested folders.
+    let wanted: HashSet<_> = names.iter().map(|n| n.trim_end_matches('/')).collect();
+    let roots: HashSet<_> = rows
+        .iter()
+        .filter(|e| e.dir && wanted.contains(e.name.as_str()))
+        .map(|e| e.name.as_str())
+        .collect();
+    rows.iter()
+        .enumerate()
+        .filter_map(|(i, e)| {
+            let name = &e.name;
+            (wanted.contains(name.as_str())
+                || name
+                    .match_indices('/')
+                    .any(|(j, _)| roots.contains(&name[..j])))
+            .then_some(i)
+        })
+        .collect()
+}
+
+fn member_row(ui: &mut Ui, c: Palette, e: &Entry) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.), Sense::hover());
+        let (icon, color) = if e.dir {
+            (Icon::Folder, c.amber)
+        } else {
+            (Icon::File, c.muted)
+        };
+        draw(ui.painter(), rect.center(), icon, 16., color);
+        let width = (ui.available_width() - 104.).max(1.);
+        ui.add_sized(
+            [width, 20.],
+            Label::new(e.name.as_str()).truncate().halign(Align::Min),
+        )
+        .on_hover_text(e.name.as_str());
+        if !e.dir {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.colored_label(c.muted, size(e.size));
+            });
+        }
+    });
+}
+
+impl Contents {
+    fn show(&self, ui: &mut Ui, c: Palette, browser: &[Entry], target: &Target) -> Option<u64> {
+        let ctx = &ui.ctx().clone();
+        match self {
+            Contents::Ready {
+                listing,
+                subset,
+                bytes,
+            } => {
+                let rows = listing.as_deref().unwrap_or(browser);
+                let count = subset.as_ref().map_or(rows.len(), Vec::len);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("{}  {count}", tr(ctx, "Items")));
+                    ui.separator();
+                    ui.label(tr(ctx, "Space needed"));
+                    ui.strong(size(*bytes));
+                    if let Target::New(free) = target {
+                        ui.separator();
+                        ui.label(tr(ctx, "Available"));
+                        ui.strong(free.map(size).unwrap_or_else(|| tr(ctx, "Unknown").into()));
+                    }
+                });
+                frame(c.paper, 7, c.line).corner_radius(7.).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().interact_size.y = 20.;
+                    ScrollArea::vertical().max_height(128.).show_rows(
+                        ui,
+                        20.,
+                        count,
+                        |ui, range| {
+                            for i in range {
+                                member_row(ui, c, &rows[subset.as_ref().map_or(i, |ids| ids[i])]);
+                            }
+                        },
+                    );
+                });
+                Some(*bytes)
+            }
+            Contents::Reading(_) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(tr(ctx, "Reading archive"));
+                });
+                None
+            }
+            Contents::Locked => {
+                ui.label(tr(ctx, "Open the archive to preview protected files."));
+                None
+            }
+            Contents::SkipLinks(reason) => {
+                ui.colored_label(c.amber, tr(ctx, "Preview unavailable. QuarkFold can still check the archive as it extracts, skip links and report them."));
+                ui.add(Label::new(reason.as_str()).truncate())
+                    .on_hover_text(reason.as_str());
+                None
+            }
+        }
+    }
+
+    fn ready(browser: &[Entry], listing: Option<Vec<Entry>>, names: Option<&[String]>) -> Self {
+        let rows = listing.as_deref().unwrap_or(browser);
+        let subset = names.map(|names| selected_members(rows, names));
+        let bytes = match &subset {
+            Some(indices) => indices
+                .iter()
+                .fold(0u64, |n, &i| n.saturating_add(rows[i].size)),
+            None => rows.iter().fold(0u64, |n, e| n.saturating_add(e.size)),
+        };
+        Self::Ready {
+            listing,
+            subset,
+            bytes,
+        }
+    }
+
+    fn poll(&mut self) -> anyhow::Result<()> {
+        let Self::Reading(run) = self else {
+            return Ok(());
+        };
+        *self = match run.rx.try_recv() {
+            Ok(Ok(Done::Open(_, rows, _))) => Self::ready(&[], Some(rows), None),
+            Ok(Ok(Done::PasswordNeeded(..))) => Self::Locked,
+            Err(TryRecvError::Empty) => return Ok(()),
+            // Listings reject some links that staged ZIP/TAR extraction can
+            // omit. Offer an explicit retry only under the chosen Skip policy.
+            // The extractor still enforces every path and content check.
+            Ok(Err(e))
+                if run.job.options.links == LinkPolicy::Skip
+                    && run.archive.as_deref().is_some_and(|path| {
+                        Format::detect(path).is_ok_and(|f| f == Format::Zip || f.supports_links())
+                    }) =>
+            {
+                Self::SkipLinks(format!("{e:#}"))
+            }
+            Ok(Err(e)) => return Err(e),
+            _ => anyhow::bail!("Archive worker stopped"),
+        };
+        Ok(())
+    }
+}
+
+enum Target {
+    Checking(mpsc::Receiver<Target>),
+    Exists,
+    Unavailable,
+    New(Option<u64>),
+}
+
+impl Target {
+    fn check(ctx: &Context, output: &Path) -> Self {
+        // Removable disks and network shares can take several seconds to reply.
+        // Changing the destination drops the old receiver and its result.
+        let (tx, rx) = mpsc::channel();
+        let path = output.to_owned();
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Self::inspect(&path));
+            wake.request_repaint();
+        });
+        Self::Checking(rx)
+    }
+
+    fn inspect(output: &Path) -> Self {
+        match fs::symlink_metadata(output) {
+            Ok(_) => return Self::Exists,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(_) => return Self::Unavailable,
+        }
+        let parent = output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        if parent.is_dir() {
+            Self::New(available(parent))
+        } else {
+            Self::Unavailable
+        }
+    }
+
+    fn poll(&mut self) {
+        if let Self::Checking(rx) = self {
+            match rx.try_recv() {
+                Ok(result) => *self = result,
+                Err(TryRecvError::Disconnected) => *self = Self::Unavailable,
+                Err(TryRecvError::Empty) => (),
+            }
+        }
+    }
+
+    fn warning(&self, bytes: Option<u64>) -> Option<&'static str> {
+        Some(match self {
+            Self::Checking(_) => "Checking folder…",
+            Self::Exists => "Choose a new folder. The destination already exists.",
+            Self::Unavailable => "This location is unavailable. Choose a different folder.",
+            Self::New(Some(free)) if bytes.is_some_and(|n| n > *free) => {
+                "There is not enough free space."
+            }
+            Self::New(_) => return None,
+        })
+    }
+}
+
+#[cfg(windows)]
+fn available(parent: &Path) -> Option<u64> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut path: Vec<u16> = parent.as_os_str().encode_wide().collect();
+    if !path.ends_with(&[u16::from(b'\\')]) && !path.ends_with(&[u16::from(b'/')]) {
+        path.push(u16::from(b'\\')); // UNC shares need a trailing separator.
+    }
+    path.push(0);
+    let mut free = 0;
+    // SAFETY: The NUL-terminated buffer and writable u64 live through the
+    // call. The two optional volume-wide totals are unused.
+    let ok = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut free, null_mut(), null_mut()) };
+    (ok != 0).then_some(free)
+}
+
+#[cfg(unix)]
+fn available(parent: &Path) -> Option<u64> {
+    // POSIX 1 KiB units. Use an absolute path so no name is parsed as an option.
+    let output = std::process::Command::new("/bin/df")
+        .arg("-Pk")
+        .arg(parent.canonicalize().ok()?)
+        .env("LC_ALL", "C")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut fields = text.lines().nth(1)?.split_ascii_whitespace();
+    let mut prev = fields.next()?;
+    for field in fields {
+        if field
+            .strip_suffix('%')
+            .is_some_and(|n| n.parse::<u32>().is_ok())
+        {
+            return prev.parse::<u64>().ok()?.checked_mul(1024);
+        }
+        prev = field;
+    }
+    None
+}
+
+#[cfg(not(any(windows, unix)))]
+fn available(_: &Path) -> Option<u64> {
+    None
+}
+
+impl App {
+    pub(crate) fn archive_stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+        let metadata = fs::metadata(path).ok()?;
+        Some((metadata.len(), metadata.modified().ok()?))
+    }
+
+    pub(crate) fn begin_restore(&mut self, ctx: &Context, archive: PathBuf, output: PathBuf) {
+        self.extract_prompt = None;
+        let opened = self.archive.as_ref() == Some(&archive);
+        let Some(stamp) = Self::archive_stamp(&archive)
+            .filter(|stamp| !opened || self.archive_stamp == Some(*stamp))
+        else {
+            self.links = LinkPolicy::Reject;
+            self.error = Some(tr(ctx, ARCHIVE_CHANGED).to_owned());
+            ctx.request_repaint();
+            return;
+        };
+        let task = self.extract_task(archive.clone(), output.clone());
+        let job = self.job_for(&task);
+        let names = match task {
+            Task::ExtractSelected(_, _, names) => Some(names),
+            _ => None,
+        };
+        let contents = if opened {
+            Contents::ready(&self.rows, None, names.as_deref())
+        } else {
+            Contents::Reading(Box::new(Running::start(
+                ctx,
+                Task::Open(archive.clone()),
+                job,
+            )))
+        };
+        let target = Target::check(ctx, &output);
+        self.restore = Some(Restore {
+            archive,
+            stamp,
+            output,
+            names,
+            contents,
+            target,
+        });
+        ctx.request_repaint();
+    }
+
+    pub(crate) fn restore_dialog(&mut self, ctx: &Context, c: Palette) {
+        let Some(mut restore) = self.restore.take() else {
+            return;
+        };
+        if let Err(e) = restore.contents.poll() {
+            self.links = LinkPolicy::Reject;
+            self.error = Some(format!("{e:#}"));
+            ctx.request_repaint();
+            return;
+        }
+        restore.target.poll();
+        let mut extract = false;
+        let mut open = false;
+        let mut cancel = false;
+        let response = dialog(ctx, "restore-preview", c).show(ctx, |ui| {
+            ui.set_width(580.);
+            dialog_title(ui, Icon::Extract, "Restore preview", c);
+            selection(ui, std::slice::from_ref(&restore.archive), c);
+            ui.horizontal(|ui| {
+                ui.strong(tr(ctx, "Destination"));
+                if ui.button(tr(ctx, "Change folder…")).clicked()
+                    && let Some(path) = FileDialog::new()
+                        .set_directory(restore.output.parent().unwrap_or(&self.folder))
+                        .set_file_name(filename(&restore.output))
+                        .set_title(tr(ctx, "Choose destination…"))
+                        .save_file()
+                {
+                    restore.target = Target::check(ctx, &path);
+                    restore.output = path;
+                }
+            });
+            let path = restore.output.display().to_string();
+            ui.add(Label::new(RichText::new(&path).color(c.blue)).truncate())
+                .on_hover_text(path);
+            ui.add_space(5.);
+            let needed = restore.contents.show(ui, c, &self.rows, &restore.target);
+            let warning = restore.target.warning(needed);
+            if let Some(key) = warning {
+                ui.colored_label(c.amber, tr(ctx, key));
+            }
+            let can_start = warning.is_none() && !matches!(restore.contents, Contents::Reading(_));
+            action_row(ui, |ui| {
+                let label = if matches!(restore.contents, Contents::SkipLinks(_)) {
+                    "Extract and skip links"
+                } else if restore.names.is_some() {
+                    "Extract selected"
+                } else {
+                    "Extract all"
+                };
+                extract = ui.add_enabled_ui(can_start, |ui| primary(ui, label)).inner;
+                if matches!(restore.contents, Contents::Locked) {
+                    open = ui.button(tr(ctx, "View contents")).clicked();
+                }
+                cancel = ui.button(tr(ctx, "Cancel")).clicked();
+            });
+        });
+        if cancel || response.should_close() {
+            if let Contents::Reading(run) = &restore.contents {
+                run.job.cancel();
+            }
+        } else if extract && Self::archive_stamp(&restore.archive) != Some(restore.stamp) {
+            self.error = Some(tr(ctx, ARCHIVE_CHANGED).to_owned());
+            ctx.request_repaint();
+        } else if extract {
+            if matches!(restore.contents, Contents::SkipLinks(_)) {
+                self.links = LinkPolicy::Skip;
+            }
+            let task = match restore.names {
+                Some(names) => Task::ExtractSelected(restore.archive, restore.output, names),
+                None => Task::Extract(restore.archive, restore.output),
+            };
+            self.start(ctx, task);
+        } else if open {
+            self.start(ctx, Task::Open(restore.archive));
+        } else {
+            self.restore = Some(restore);
+            return;
+        }
+        self.links = LinkPolicy::Reject;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entries() -> Vec<Entry> {
+        [
+            ("docs", true, 0),
+            ("docs/one", false, 7),
+            ("docs2/two", false, 11),
+            ("docs/sub", true, 0),
+            ("docs/sub/three", false, 19),
+            ("readme", false, 23),
+        ]
+        .into_iter()
+        .map(|(name, dir, size)| Entry {
+            name: name.to_owned(),
+            dir,
+            size,
+        })
+        .collect()
+    }
+
+    #[test]
+    fn selection_counts_children_once_without_matching_sibling_prefixes() {
+        let rows = entries();
+        let names = ["docs/".into(), "docs/sub/three".into(), "readme".into()];
+        let Contents::Ready { subset, bytes, .. } = Contents::ready(&rows, None, Some(&names))
+        else {
+            panic!()
+        };
+        assert_eq!(subset.unwrap(), [0, 1, 3, 4, 5]);
+        assert_eq!(bytes, 49);
+        assert!(matches!(
+            Contents::ready(&[], Some(rows), None),
+            Contents::Ready {
+                subset: None,
+                bytes: 60,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn preview_never_creates_or_merges_output() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("restored");
+        assert!(matches!(Target::inspect(&path), Target::New(_)));
+        assert!(!path.exists());
+        assert!(matches!(
+            Target::inspect(&path.join("sub")),
+            Target::Unavailable
+        ));
+        fs::create_dir(&path)?;
+        assert!(matches!(Target::inspect(&path), Target::Exists));
+        let file = path.join("old");
+        fs::write(&file, b"original")?;
+        assert!(matches!(Target::inspect(&file), Target::Exists));
+        assert_eq!(fs::read(&file)?, b"original");
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("broken");
+            std::os::unix::fs::symlink(dir.path().join("missing"), &link)?;
+            assert!(matches!(Target::inspect(&link), Target::Exists));
+        }
+        assert!(Target::New(Some(5)).warning(Some(6)).is_some());
+        assert!(Target::New(Some(5)).warning(Some(5)).is_none());
+        assert!(Target::New(None).warning(Some(6)).is_none());
+        Ok(())
+    }
+
+    fn wait_preview(app: &mut App) -> anyhow::Result<()> {
+        let restore = app.restore.as_mut().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while matches!(restore.contents, Contents::Reading(_))
+            || matches!(restore.target, Target::Checking(_))
+        {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+            restore.contents.poll()?;
+            restore.target.poll();
+        }
+        Ok(())
+    }
+
+    fn click(app: &mut App, ctx: &Context, action: &str) -> FullOutput {
+        let mut render = |events| {
+            ctx.run(
+                RawInput {
+                    events,
+                    ..compact_input(1.)
+                },
+                |ctx| app.restore_dialog(ctx, Palette::new(false)),
+            )
+        };
+        let _ = render(vec![]);
+        let preview = render(vec![]);
+        let pos = visible_label(&preview, action);
+        for pressed in [true, false] {
+            let _ = render(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        preview
+    }
+
+    #[test]
+    fn unopened_zip_waits_for_confirmation_then_restores_the_previewed_file() -> anyhow::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("notes.txt");
+        let archive = dir.path().join("notes.zip");
+        let output = dir.path().join("restored");
+        fs::write(&source, b"original")?;
+        quarkfold_engine::create(&archive, &[source], &Job::default())?;
+        let ctx = Context::default();
+        let mut app = App::with_args(&ctx, std::iter::once(dir.path().to_owned()));
+        app.links = LinkPolicy::Skip;
+        app.begin_restore(&ctx, archive, output.clone());
+        wait_preview(&mut app)?;
+        assert!(!output.exists());
+        visible_label(&click(&mut app, &ctx, "Extract all"), "notes.txt");
+        assert_eq!(app.links, LinkPolicy::Reject);
+        let run = app.running.take().unwrap();
+        assert_eq!(run.job.options.links, LinkPolicy::Skip);
+        let Done::Extracted(path, summary) = run.rx.recv_timeout(Duration::from_secs(30))?? else {
+            panic!()
+        };
+        assert_eq!(path, output);
+        assert_eq!(summary.bytes, 8);
+        assert_eq!(fs::read(output.join("notes.txt"))?, b"original");
+        Ok(())
+    }
+
+    #[test]
+    fn skip_links_can_extract_a_zip_that_disallows_listing() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let alias = dir.path().join("alias");
+        let target = dir.path().join("target");
+        let archive = dir.path().join("links.zip");
+        let output = dir.path().join("restored");
+        fs::write(&alias, b"target")?;
+        fs::write(&target, b"original")?;
+        quarkfold_engine::create(&archive, &[alias, target], &Job::default())?;
+        // As in engine/tests/links.rs, store a Unix symlink in the ZIP. Mark
+        // the alias's central-directory mode without requiring host symlinks.
+        let mut zip = fs::read(&archive)?;
+        let i = zip
+            .windows(51)
+            .position(|w| w.starts_with(b"PK\x01\x02") && &w[46..] == b"alias")
+            .unwrap();
+        zip[i + 5] = 3;
+        zip[i + 38..i + 42].copy_from_slice(&(0o120777_u32 << 16).to_le_bytes());
+        fs::write(&archive, zip)?;
+        let ctx = Context::default();
+        let mut app = App::with_args(&ctx, std::iter::once(dir.path().to_owned()));
+        app.begin_restore(&ctx, archive.clone(), output.clone());
+        assert!(
+            wait_preview(&mut app)
+                .unwrap_err()
+                .to_string()
+                .contains("alias")
+        );
+        app.links = LinkPolicy::Skip;
+        app.begin_restore(&ctx, archive, output.clone());
+        wait_preview(&mut app)?;
+        assert!(app.running.is_none() && !output.exists());
+        let _ = click(&mut app, &ctx, "Extract and skip links");
+        let run = app.running.take().unwrap();
+        let Done::Extracted(_, summary) = run.rx.recv_timeout(Duration::from_secs(30))?? else {
+            panic!()
+        };
+        assert_eq!(summary.count, 1);
+        assert_eq!(run.job.skipped_links(), [Path::new("alias")]);
+        assert_eq!(fs::read(output.join("target"))?, b"original");
+        assert!(output.join("alias").symlink_metadata().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn replaced_archive_invalidates_browser_and_pending_preview() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join("bundle.zip");
+        let output = dir.path().join("restored");
+        fs::write(&archive, b"initial")?;
+        let ctx = Context::default();
+        let mut app = App::with_args(&ctx, std::iter::once(dir.path().to_owned()));
+        app.archive = Some(archive.clone());
+        app.archive_stamp = App::archive_stamp(&archive);
+        app.rows = entries();
+        app.begin_restore(&ctx, archive.clone(), output.clone());
+        wait_preview(&mut app)?;
+        fs::write(&archive, b"replacement")?;
+        let _ = click(&mut app, &ctx, "Extract all");
+        assert_eq!(app.error.take().as_deref(), Some(ARCHIVE_CHANGED));
+        assert!(app.running.is_none() && !output.exists());
+        app.begin_restore(&ctx, archive, output);
+        assert_eq!(app.error.as_deref(), Some(ARCHIVE_CHANGED));
+        assert!(app.restore.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn selected_preview_is_readable_and_can_be_cancelled_in_both_themes() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        for dark in [false, true] {
+            let ctx = Context::default();
+            let mut app = App::with_args(&ctx, std::iter::empty());
+            app.reset();
+            theme::apply(&ctx, dark);
+            let archive = dir.path().join("bundle.qfold");
+            fs::write(&archive, b"fixture")?;
+            app.archive_stamp = App::archive_stamp(&archive);
+            app.archive = Some(archive.clone());
+            app.archive_indexed = true;
+            app.rows = entries();
+            app.selected.insert(0);
+            app.links = LinkPolicy::Skip;
+            app.begin_restore(&ctx, archive, dir.path().join("restored"));
+            app.restore.as_mut().unwrap().target = Target::New(Some(1024));
+            let mut render = |events| {
+                ctx.run(
+                    RawInput {
+                        events,
+                        ..compact_input(1.5)
+                    },
+                    |ctx| app.restore_dialog(ctx, Palette::new(dark)),
+                )
+            };
+            let _ = render(vec![]);
+            let output = render(vec![]);
+            for label in [
+                "Restore preview",
+                "Change folder…",
+                "26 B",
+                "1.0 KiB",
+                "docs/one",
+                "Extract selected",
+            ] {
+                visible_label(&output, label);
+            }
+            let pos = visible_label(&output, "Cancel");
+            for pressed in [true, false] {
+                let _ = render(vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    },
+                ]);
+            }
+            assert!(app.restore.is_none() && app.running.is_none());
+            assert_eq!(app.links, LinkPolicy::Reject);
+        }
+        Ok(())
+    }
+}

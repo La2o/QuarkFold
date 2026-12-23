@@ -127,6 +127,7 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
         ui.add(Spinner::new().size(20.).color(c.blue));
         ui.label(RichText::new(tr(ui.ctx(), r.label)).size(19.).strong());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            super::compact::toggle(ui, r);
             if let Some(f) = p.format {
                 ui.label(
                     RichText::new(format!(
@@ -300,8 +301,8 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
         {
             r.job.cancel();
         }
+        super::queue::pause_button(ui, r);
         if r.creating {
-            super::queue::pause_button(ui, r);
             hide = ui.button(tr(ui.ctx(), return_label)).clicked();
         }
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {

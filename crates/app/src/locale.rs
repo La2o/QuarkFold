@@ -190,6 +190,10 @@ mod tests {
                 let output = render();
                 for key in [
                     "Create archive",
+                    "Edit selection…",
+                    "Compare presets",
+                    "Space breakdown",
+                    "Save job…",
                     "Choose destination…",
                     "Estimate",
                     "Compare formats",

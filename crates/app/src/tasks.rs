@@ -14,6 +14,7 @@ use std::{
 pub enum Task {
     Analyze(Vec<PathBuf>),
     Preview(Vec<PathBuf>, engine::Format),
+    ComparePresets(Vec<PathBuf>, engine::Format),
     Open(PathBuf),
     Create(Vec<PathBuf>, PathBuf),
     Edit(PathBuf, PathBuf, engine::Edits),
@@ -31,6 +32,7 @@ pub enum Done {
     PasswordNeeded(Task, bool),
     Analyzed(Recommendation),
     Previewed(engine::Preview),
+    Presets(crate::view::PresetPreview),
     Open(PathBuf, Vec<Entry>, bool),
     Created(PathBuf, Summary),
     Extracted(PathBuf, Summary),
@@ -48,6 +50,7 @@ pub struct Running {
     paused_at: Option<Instant>,
     paused_for: Duration,
     pub creating: bool,
+    pub compact: bool,
     pub estimate: crate::estimate::Estimate,
     pub activity: crate::estimate::Activity,
     pub archive: Option<PathBuf>,
@@ -92,6 +95,7 @@ impl Running {
         let roots = match &task {
             Task::Create(inputs, _)
             | Task::Preview(inputs, _)
+            | Task::ComparePresets(inputs, _)
             | Task::Analyze(inputs)
             | Task::Bench(inputs) => inputs
                 .iter()
@@ -111,10 +115,13 @@ impl Running {
             | Task::Extract(path, _)
             | Task::ExtractSelected(path, ..)
             | Task::Save(_, path) => Some(path.clone()),
-            Task::Bench(_) | Task::Analyze(_) | Task::Preview(..) => None,
+            Task::Bench(_) | Task::Analyze(_) | Task::Preview(..) | Task::ComparePresets(..) => {
+                None
+            }
         };
         let label = match task {
             Task::Preview(..) => "Estimating size and time",
+            Task::ComparePresets(..) => "Comparing presets",
             Task::Analyze(_) => "QuarkFold Auto · Analyzing files",
             Task::Open(_) => "Reading archive",
             Task::Create(..) => "Creating archive",
@@ -138,6 +145,9 @@ impl Running {
                 Ok(match &task {
                     Task::Preview(paths, format) => {
                         Done::Previewed(engine::preview(paths, *format, &active)?)
+                    }
+                    Task::ComparePresets(paths, format) => {
+                        Done::Presets(crate::view::presets::run(paths, *format, &active)?)
                     }
                     Task::Analyze(paths) => Done::Analyzed(engine::recommend(paths, &active)?),
                     Task::Open(path) => {
@@ -223,6 +233,7 @@ impl Running {
             paused_at: None,
             paused_for: Duration::ZERO,
             creating,
+            compact: false,
             estimate: Default::default(),
             activity: Default::default(),
             archive,

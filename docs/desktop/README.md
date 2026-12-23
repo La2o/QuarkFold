@@ -10,7 +10,7 @@
 
 ### Browse folders in place
 
-In the development build, click the arrow beside a folder to expand or collapse it. Click a name to select it. Double-click a local folder to enter it. Inside an archive, double-click a folder to toggle its contents. ZIP folders inferred from file paths only group items for browsing.
+Click the arrow beside a folder to expand or collapse it. Click a name to select it. Double-click a local folder to enter it. Inside an archive, double-click a folder to toggle its contents. ZIP folders inferred from file paths only group items for browsing.
 
 Sorting keeps children under their folder. Search shows full paths across the archive or the folders already loaded from disk. Clear the filter to return to your tree. Collapsing a branch clears hidden selections. When adding both a folder and a file inside it, QuarkFold includes the folder once.
 
@@ -23,17 +23,19 @@ Sorting keeps children under their folder. Search shows full paths across the ar
 1. Select files or folders in the main QuarkFold window, then click **Add**. Hold **Ctrl** while clicking to select several folders. You can also drag a folder into QuarkFold.
 2. Choose **QFold v6 Balanced** for a backup you will open in QuarkFold. Choose **ZIP** if you need to share it with someone using a standard file manager.
 3. Click **Estimate** for a preview, or go straight to **Choose destination…**. Save under a new name outside the input folder.
-4. Open the finished archive and click **Test**. A successful test shows the archive name, entry count, bytes checked and elapsed time. Press **Enter** or click **OK** to dismiss it.
+4. In **Archive created**, check the final size, space saved and creation time alongside any estimate. **Open folder** takes you to the file. **Not verified** means the archive still needs a check. Click **Test archive** to run one.
 
 For important data, extract a copy to a new folder and check it against the originals before removing anything. A successful archive test checks the data and integrity information available inside the archive. It cannot tell you whether you included every file you intended to back up.
 
 ### Choose folders after pressing Add
 
-**Ctrl-click** a selected item to deselect it (⌘-click on macOS). In 0.11.1, **Clear selection** in the status bar or **Esc** clears every selected row. Press **Add** with no rows selected to start a new selection.
+**Ctrl-click** a selected item to deselect it (⌘-click on macOS). In the main window, **Clear selection** or **Esc** clears every selected row. Press **Add** with no rows selected to start a new selection.
 
-In the picker, check files or folders, then click **Open** to include them. Double-click a folder to see its contents. Changing locations clears the current selection.
+1. Check files or folders. Double-click a folder to look inside, or use **Browse** to switch drives. In 0.14.0, the selection stays on the right as you move between folders.
+2. Click **×** to remove one item or **Clear selection** to start over. Selecting a folder includes its contents once, even if you already checked a file inside it.
+3. Click **Open** to continue. In **Create archive**, click **Edit selection…** to go back and adjust the list.
 
-In 0.11.1, clicking the folder icon also selects the folder. **Use this folder** includes the current folder when no rows are selected. **Browse** switches to Home or a drive. **Select folders…** opens the system folder chooser. Confirming there adds the folders alongside any checked items and takes you directly to **Create archive**. In 0.11.0, the system chooser under **Browse** changes location, so use the checkboxes in QuarkFold instead.
+With nothing checked, **Use this folder** includes the current folder. **Select folders…** opens the system folder chooser. Confirming there adds those folders to your selection and takes you directly to **Create archive**.
 
 ## Choose a compression level
 
@@ -56,11 +58,19 @@ A manual ZIP level turns off automatic adjustment for large files. With 7z, star
 
 | If you want to… | Choose | What happens |
 | --- | --- | --- |
+| See what takes up space | **Add → Space breakdown** | See the largest folders and files, estimates by file type and identical copies. QuarkFold compares duplicate candidates byte for byte. It leaves your files untouched. |
 | Preview the time and size for one format | **Add → Estimate** | QuarkFold scans the selection and compresses up to 2 MiB of samples in memory. |
+| Pick a preset for one format | **Add → Compare presets** | Compare **Fast**, **Balanced** and **Small size** on the same sample. Click **Choose** to apply a preset. |
 | Get a format recommendation | **Add → QuarkFold Auto → Analyze files** | A sample comparison recommends a format for the selected preset and explains why. |
 | Measure actual sizes | **Benchmark** or **Add → Compare formats** | QuarkFold creates and tests archives in seven formats, or ten with the extra formats enabled. You can save the smallest copy or ZIP. |
 
-**Estimate** can show a range when different parts of the sample compress differently. The range is a projection. The final result can fall outside it, especially with repeated files, mixed media or lots of small files. Time excludes queue wait, encryption and writes to the destination drive.
+![Compare estimates for the same Canterbury files on Fast, Balanced and Small](presets-dark.png)
+
+[Light theme](presets-light.png) · [Space breakdown in light](space-light.png) or [dark](space-dark.png) · Desktop preview, estimated times only
+
+**Space breakdown** skips links and flags incomplete results when it hits a scan limit or cannot read files. Checking large duplicates can take time. Close the window to stop the scan.
+
+**Estimate** and **Compare presets** give approximate sizes and times. Results can fall outside the ranges, especially with repeated files, mixed media or lots of small files. Time excludes queue wait, encryption and writes to the destination drive. **Working memory** covers compression workers only. QFold shows an estimate in MiB. Other adjustable formats show low, moderate or high use.
 
 **Compare formats** takes longer and uses temporary disk space. It creates unencrypted copies, so it is unavailable while password protection is selected. See [how comparison works](../../README.md#compare-once-save-your-choice).
 
@@ -72,6 +82,12 @@ Compare **Create MiB/s** and **Test MiB/s** to see how quickly QuarkFold process
 
 With TAR or compressed TAR you can choose **Preserve** for relative symbolic links to included files. Choose it again when extracting a trusted archive. ZIP and TAR also offer skipping during extraction. See [link restrictions and permission handling](../../GUIDE.md#links-and-permissions).
 
+## Save a recurring backup
+
+In **Create archive**, choose the settings, click **Save job…** and give the job a unique name. Uncheck any top-level files or folders you want to leave out of the saved job. QuarkFold keeps the paths and settings on this device. It does not store the password, destination or checkpoint folder.
+
+Next time, open **Backups → Saved jobs** in the sidebar and click **Review**. Check the inputs, choose a destination and enter a password if needed. The job starts only when you tell it to. Removing a saved job leaves the files and archives in place.
+
 ## Run several jobs
 
 Start creating the first archive, click **Background**, then use **Add** again. Choose **Add to queue…** for the next archive. Click **Jobs** at the bottom of the window to open the dashboard.
@@ -81,9 +97,11 @@ Start creating the first archive, click **Background**, then use **Add** again. 
 | **Pause** / **Resume** | Stop the current job at its next processing boundary or continue it. A block already being encoded may finish first. |
 | **Hold next jobs** / **Resume queue** | Let the active job finish and hold the waiting list, or allow the next job to start. |
 | **Details** | See the current file, bytes processed and compression ratio when available. |
+| **Compact view** | Keep the file, speed and phase ETA in a small floating window. You can pause or resume here. Closing the window leaves the job in its current state. |
 | **Remove** | Take a waiting job out of the queue. The source files stay on disk. |
 | **Retry** | Queue another attempt after a failure or cancellation during creation. Restore any missing input first. The destination must be free. |
 | **Show file** | Locate a completed archive. |
+| **Summary** | Review the size, speed and verification status of a completed background job. The summary opens only on request. |
 | **Clear history** | Clear recent entries and their retry settings. Completed archives stay on disk. |
 
 Jobs run one at a time. Each job remembers its settings and reads the files as they exist when it starts. A protected job asks for its password at that point, including on retry. Closing QuarkFold ends the session and discards the queue.
@@ -101,6 +119,18 @@ For an unprotected v6 archive, choose **Keep checkpoints…** before starting. S
 > [!WARNING]
 > Checkpoints contain unencrypted data and remain after success. Remove the dedicated `QuarkFold-checkpoints` folder when you no longer need it. Password-protected jobs cannot use checkpoints.
 
+## Compare two backups
+
+In the sidebar, open **Backups → Compare backups**. Choose the earlier and later archives, then click **Compare** to see entries added, removed or changed. Use **Swap** to reverse the comparison.
+
+QuarkFold reads the listings without extracting files. It compares paths, file or folder type and size. **Unverified** files can have different contents even when their sizes match. Both listings must be readable without a password.
+
 ## Restore selected files
 
-Open an archive, select the entries you want and click **Extract selected**. With no selection, **Extract all** restores the whole archive. Choose a new folder for the output. Indexed QFold archives can skip unrelated frames. Use **Test** when you want to check the entire archive.
+1. Open an archive, select the entries you want and click **Extract selected**. With no selection, **Extract all** restores the whole archive.
+2. Choose a new folder. In **Restore preview**, check the entries, destination and required space. If **Available** says **Unknown**, check free space on the drive yourself. Use **Change folder…** if the folder already exists or the drive lacks space.
+3. Confirm **Extract selected** or **Extract all**. Cancelling the preview leaves the destination untouched.
+
+If a ZIP or TAR listing fails with **Skip and report** enabled, check the error before choosing **Extract and skip links**. This proceeds without a listing and still validates paths while extracting. Reopen any archive that changed after you selected it.
+
+Open a password-protected archive in QuarkFold first to preview its protected files. Indexed QFold archives can skip unrelated frames. Use **Test** when you want to check the entire archive.
