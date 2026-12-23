@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1068 332" width="1068" height="332" role="img" aria-labelledby="title desc">
+<title id="title">QFold Balanced vs 7-Zip Normal</title><desc id="desc">934 files   ·   991.6 MiB   ·   8 threads   ·   RAM storage   ·   Median of 2 runs. QFold appears first in every comparison.</desc>
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#102741"/><stop offset="1" stop-color="#091326"/></linearGradient></defs>
+<rect width="1068" height="332" rx="22" fill="url(#bg)"/>
+<g font-family="Segoe UI,DejaVu Sans,Arial,sans-serif" style="font-variant-numeric:tabular-nums">
+<text x="32" y="44" text-anchor="start" font-size="28" font-weight="700" fill="#eaf2ff">QFold Balanced vs 7-Zip Normal</text>
+<text x="1036" y="43" text-anchor="end" font-size="18" font-weight="600" fill="#97caff">QuarkFold 0.14.0   /   7-Zip 26.06</text>
+<text x="32" y="77" text-anchor="start" font-size="19" font-weight="400" fill="#c2d5ee">934 files   ·   991.6 MiB   ·   8 threads   ·   RAM storage   ·   Median of 2 runs</text>
+<path d="M32 100H1036 M356 124V239 M712 124V239 M32 264H1036" stroke="#37516f"/>
+<text x="178" y="143" text-anchor="middle" font-size="22" font-weight="600" fill="#eaf2ff">Creation speed</text>
+<text x="178" y="205" text-anchor="middle" font-size="56" font-weight="700" fill="#63f2bd">14.4×</text>
+<text x="178" y="239" text-anchor="middle" font-size="19" font-weight="400" fill="#c2d5ee">4.56 s  vs  65.66 s</text>
+<text x="534" y="143" text-anchor="middle" font-size="22" font-weight="600" fill="#eaf2ff">Extraction speed</text>
+<text x="534" y="205" text-anchor="middle" font-size="56" font-weight="700" fill="#63f2bd">7.0×</text>
+<text x="534" y="239" text-anchor="middle" font-size="19" font-weight="400" fill="#c2d5ee">0.51 s  vs  3.54 s</text>
+<text x="890" y="143" text-anchor="middle" font-size="22" font-weight="600" fill="#eaf2ff">Peak creation memory</text>
+<text x="890" y="205" text-anchor="middle" font-size="56" font-weight="700" fill="#63f2bd">−90.9%</text>
+<text x="890" y="239" text-anchor="middle" font-size="19" font-weight="400" fill="#c2d5ee">197.7 MiB  vs  2,163.7 MiB</text>
+<text x="32" y="305" text-anchor="start" font-size="21" font-weight="700" fill="#eaf2ff">Archive size</text>
+<text x="534" y="305" text-anchor="middle" font-size="20" font-weight="400" fill="#eaf2ff">QFold 563.54 MiB   ·   7-Zip 546.33 MiB</text>
+<text x="1036" y="305" text-anchor="end" font-size="21" font-weight="700" fill="#ffce82">QFold +3.15%</text>
+</g></svg>
