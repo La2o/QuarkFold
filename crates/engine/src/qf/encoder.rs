@@ -192,7 +192,7 @@ impl Slot {
                 task.encode(raw, encoder, &mut self.packed, &mut patch, self.serial)?
             {
                 self.kind = kind;
-                if balanced && kind == ZSTD && super::hybrid::fixed_decimals(raw, &mut self.packed)?
+                if balanced && kind == ZSTD && super::hybrid::refine_numeric(raw, &mut self.packed)?
                 {
                     self.kind = SHUFFLE;
                 }
@@ -217,28 +217,34 @@ impl Slot {
             RAW
         };
         let best = self.packed.len().min(raw.len());
+        let mut wrapped_rows = None;
         // When a block already compresses to <1%, another pass rarely pays.
         if best * 100 > raw.len() {
             // A short binary block can pass the row probe even when
             // numeric prediction fails. Still try the binary transforms.
             if rows::promising(raw, best)
                 && let Some(candidate) = rows::encode(raw)
-                && candidate.len() < best
             {
-                // Tables with headers and mixed text can miss the dense-digit
-                // shortcut. Only wrap a winning row stream if it shrinks again.
+                // Repeated prose between tables is literal in the row stream.
+                // Its wrapped form can still beat the final text search.
                 if balanced
                     && candidate.len() >= 1024
-                    && let Some(packed) = rows::pack_smaller(&candidate, candidate.len())?
+                    && candidate.len() <= raw.len()
+                    && (candidate.len() < best || rows::worth_wrapping(raw, candidate.len()))
                 {
-                    self.kind = super::hybrid::PACKED_ROWS;
-                    self.packed = packed;
-                } else {
-                    self.kind = ROWS;
-                    self.packed.clear();
-                    self.packed.extend_from_slice(&candidate);
+                    wrapped_rows = rows::pack_smaller(&candidate, best.min(candidate.len()))?;
                 }
-                return Ok(self.with_patch(patch));
+                if candidate.len() < best {
+                    if let Some(packed) = wrapped_rows {
+                        self.kind = super::hybrid::PACKED_ROWS;
+                        self.packed = packed;
+                    } else {
+                        self.kind = ROWS;
+                        self.packed.clear();
+                        self.packed.extend_from_slice(&candidate);
+                    }
+                    return Ok(self.with_patch(patch));
+                }
             }
             if delta::promising(raw) {
                 let transformed = delta::forward(raw);
@@ -263,9 +269,15 @@ impl Slot {
             if self.level == 3 {
                 super::hybrid::refine_text(raw, &mut self.packed)?;
             }
-            if super::hybrid::fixed_decimals(raw, &mut self.packed)? {
+            if super::hybrid::refine_numeric(raw, &mut self.packed)? {
                 self.kind = SHUFFLE;
             }
+        }
+        if let Some(rows) = wrapped_rows
+            && rows.len() < self.packed.len()
+        {
+            self.kind = super::hybrid::PACKED_ROWS;
+            self.packed = rows;
         }
         Ok(self.with_patch(patch))
     }
@@ -495,7 +507,6 @@ pub(crate) fn encode_tracked<'a>(
         checkpoint: None,
         restore_overhead: 0,
         out,
-        plan,
         pool,
         // Keep larger frames inside a smaller queue. Leave enough ready
         // work to tolerate uneven frame costs and output stalls.
@@ -507,9 +518,15 @@ pub(crate) fn encode_tracked<'a>(
             large_slot_limit(workers)
         } else if version == 6 && bytes >= 96 << 20 && level == 3 {
             workers + workers.div_ceil(2)
+        } else if version == 6 && level == 3 && plan.first_level == plan.later_level {
+            // Each short Balanced slot can touch both full buffers during a
+            // shuffle. Keep two spare slots for uneven work, not a full wave.
+            // Mixed-level plans need their original slot order on reuse.
+            workers + workers.min(2)
         } else {
             workers * 2
         },
+        plan,
         pending: VecDeque::new(),
         independent_run: 0,
         current: None,
@@ -635,12 +652,12 @@ impl Encoder<'_> {
     }
 
     fn queue_limit(&self) -> usize {
-        // Large Balanced jobs reserve eight frames for binary history. When
-        // the entire window is empty, spend two of them on extra work so a
-        // slow text search at the head cannot stall all other workers.
+        // Large frames already keep an entire history window in flight
+        // with eight workers. Avoid repeated slot allocation and draining as
+        // the input alternates between binary data and independent text.
         if self.plan.size == super::LARGE
             && self.plan.first_level == 3
-            && self.plan.workers >= 6
+            && (6..super::hybrid::WINDOW).contains(&self.plan.workers)
             && self.independent_run == super::hybrid::WINDOW
         {
             self.limit + 2
@@ -893,6 +910,26 @@ mod tests {
     }
 
     #[test]
+    fn balanced_slots_preserve_mixed_level_plans() -> anyhow::Result<()> {
+        for (mib, level, limit) in [(24, 5, 16), (48, 4, 10), (80, 3, 10), (256, 3, 8)] {
+            let mut output = Vec::new();
+            let frames = encode(&mut output, 3, 8, mib << 20, 6, |writer| {
+                assert_eq!(writer.plan.first_level, level);
+                for _ in 0..18 {
+                    writer.write_all(b"text")?;
+                    writer.submit()?;
+                }
+                assert_eq!(writer.queue_limit(), limit);
+                assert_eq!(writer.pending.len(), limit);
+                Ok(())
+            })?;
+            assert_eq!(frames.len(), 18);
+            assert!(frames.iter().all(|f| f.crc == crc32fast::hash(b"text")));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn balanced_queue_drains_extra_slots_when_binary_history_resumes() -> anyhow::Result<()> {
         let mut output = Vec::new();
         let text = vec![b'a'; 8192];
@@ -1138,6 +1175,35 @@ mod tests {
         let mut history = super::super::hybrid::History::default();
         slot.hybrid = Some(history.prepare_shared(&slot.raw, slot.level));
         slot.compress()
+    }
+
+    #[test]
+    fn tables_with_repeated_prose_compare_the_wrapped_result() -> io::Result<()> {
+        let mut text = String::new();
+        for i in 0..16384 {
+            if i % 512 == 0 {
+                text.push_str(
+                    &"This is the repeated prose section between two measurement tables.\n"
+                        .repeat(80),
+                );
+            }
+            text.push_str(&format!(
+                "time={:010},sensor={:08}\n",
+                i + 1000000,
+                i * 37 + i % 7
+            ));
+        }
+        let raw = text.as_bytes();
+        let ordinary = zstd::bulk::compress(raw, 3)?;
+        assert!(rows::encode(raw).unwrap().len() >= ordinary.len());
+        let slot = balanced_frame(raw)?;
+        assert_eq!(slot.kind, super::super::hybrid::PACKED_ROWS);
+        assert!(slot.packed.len() < ordinary.len());
+        assert_eq!(
+            super::super::hybrid::decode_rows(&slot.packed, raw.len())?,
+            raw
+        );
+        Ok(())
     }
 
     #[test]

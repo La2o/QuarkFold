@@ -451,6 +451,7 @@ impl Task {
         if super::four::encode(raw, out)? {
             return Ok(Some(FOUR));
         }
+        let mut try_text = false;
         // Use a small paired probe to avoid a redundant full plain pass on
         // 16-bit data and fixed-width records. Keep the ordinary path for uncertain samples.
         if raw.len() >= 256 << 10 {
@@ -460,17 +461,7 @@ impl Task {
             } else {
                 super::shuffle::detect(raw)
             };
-            // A level-3 trial over the whole frame is expensive when the
-            // samples already agree on a specialized text search. Keep
-            // sparse patches and possible transforms on their normal path.
-            if self.level == 3
-                && self.present.is_none()
-                && !delta
-                && stride.is_none()
-                && direct_text(raw, out)?
-            {
-                return Ok(Some(super::ZSTD));
-            }
+            try_text = self.level == 3 && self.present.is_none() && !delta && stride.is_none();
             if delta || stride.is_some() {
                 // Keep record alignment identical across the four sample slices.
                 let align = stride.unwrap_or(2);
@@ -508,21 +499,6 @@ impl Task {
                     out.clear();
                 }
             }
-        }
-        // Very dense numeric records can go straight to the row codec.
-        // Space-padded tables often compress well with the ordinary path.
-        if raw.len() >= 32768
-            && raw[..512].iter().filter(|b| b.is_ascii_digit()).count() > 320
-            && rows::promising(raw, raw.len() / 4)
-            && let Some(data) = rows::encode(raw)
-            && data.len() * 6 < raw.len()
-        {
-            if let Some(packed) = rows::pack_smaller(&data, data.len())? {
-                *out = packed;
-                return Ok(Some(PACKED_ROWS));
-            }
-            out.extend_from_slice(&data);
-            return Ok(Some(ROWS));
         }
         if matches!(self.level, 3 | 5) {
             use zstd::zstd_safe::CParameter::{ChainLog, HashLog, MinMatch, WindowLog};
@@ -589,6 +565,24 @@ impl Task {
             encoder.set_parameter(ChainLog(chain))?;
             encoder.set_parameter(HashLog(hash))?;
         }
+        if try_text && direct_text(raw, out, encoder)? {
+            return Ok(Some(super::ZSTD));
+        }
+        // Very dense numeric records can go straight to the row codec.
+        // Space-padded tables often compress well with the ordinary path.
+        if raw.len() >= 32768
+            && raw[..512].iter().filter(|b| b.is_ascii_digit()).count() > 320
+            && rows::promising(raw, raw.len() / 4)
+            && let Some(data) = rows::encode(raw)
+            && data.len() * 6 < raw.len()
+        {
+            if let Some(packed) = rows::pack_smaller(&data, data.len())? {
+                *out = packed;
+                return Ok(Some(PACKED_ROWS));
+            }
+            out.extend_from_slice(&data);
+            return Ok(Some(ROWS));
+        }
         Ok(None)
     }
 }
@@ -638,25 +632,30 @@ fn text_encoder(search: TextSearch) -> io::Result<Compressor<'static>> {
 // Fixed-width decimal measurements often have the same leading digits
 // and punctuation, while the low digits change independently. Grouping
 // each byte position uses the ordinary v6 shuffle, even mid-record.
-pub(super) fn fixed_decimals(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<bool> {
+// True denotes a new shuffle payload. False keeps the Zstd tag, including
+// when a smaller plain Zstd stream won on a mixed table.
+pub(super) fn refine_numeric(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<bool> {
     let best = packed.len();
     if raw.len() < 1 << 20 || best < raw.len() / 32 || best > raw.len() / 2 {
         return Ok(false);
     }
     let mut votes = [0; 17];
+    let mut decimal = 0;
     for i in [1, 3, 5, 7] {
         let start = (raw.len() - 1024) * i / 8;
         let sample = &raw[start..start + 1024];
         if sample.contains(&0) {
-            return Ok(false);
+            continue;
         }
-        if sample.iter().filter(|b| b.is_ascii_digit()).count() < 614 {
+        let digits = sample.iter().filter(|b| b.is_ascii_digit()).count();
+        if digits < 600 {
             continue;
         }
         let mut dots = memchr::memchr_iter(b'.', sample);
         let Some((first, second)) = dots.next().zip(dots.next()) else {
             continue;
         };
+        decimal += 1;
         let stride = second - first;
         if (5..votes.len()).contains(&stride) {
             let pairs = sample
@@ -670,6 +669,12 @@ pub(super) fn fixed_decimals(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<boo
         }
     }
     let Some(stride) = votes.iter().position(|&v| v >= 3) else {
+        // Mixed tables can narrowly miss the all-text detector.
+        if decimal >= 3 && best * 3 <= raw.len() && best * 2 <= packed.capacity() {
+            let mut text = text_encoder(TextSearch::Decimal)?;
+            text.set_parameter(zstd::zstd_safe::CParameter::HashLog(12))?;
+            compare_text(raw, packed, text)?;
+        }
         return Ok(false);
     };
     // Keep the actual winner, including the deeper searches on short
@@ -694,7 +699,7 @@ pub(super) fn fixed_decimals(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<boo
     Ok(false)
 }
 
-fn direct_text(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<bool> {
+fn direct_text(raw: &[u8], packed: &mut Vec<u8>, encoder: &mut Compressor<'_>) -> io::Result<bool> {
     let Some(search) = text_search(raw, true) else {
         return Ok(false);
     };
@@ -705,15 +710,34 @@ fn direct_text(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<bool> {
     let n = text_encoder(search)?.compress_to_buffer(raw, packed)?;
     // Dense rows can be much smaller with a predictor. Highly repetitive
     // text and mixed binary frames also need the full comparison.
-    if n < raw.len() / 32
-        || n * 2 > raw.len()
-        || (matches!(search, TextSearch::Decimal) && n * 3 <= raw.len())
-        || rows::promising(raw, n)
-    {
+    if n < raw.len() / 32 || n * 2 > raw.len() || rows::promising(raw, n) {
         packed.clear();
         return Ok(false);
     }
     if matches!(search, TextSearch::Decimal) {
+        if n * 3 <= raw.len() {
+            // The ordinary search could still select rows. Leave those
+            // frames untouched. Otherwise keep the complete decimal result
+            // while checking the ordinary encoder in the same slot.
+            if rows::promising(raw, raw.len()) {
+                packed.clear();
+                return Ok(false);
+            }
+            let threshold = raw.len() / 3;
+            packed.resize(n + threshold + (128 << 10), 0);
+            if let Ok(plain) = encoder.compress_to_buffer(raw, &mut packed[n..])
+                && plain <= threshold
+            {
+                // A plain result in this range tries the prose model, not
+                // the decimal model. Preserve that comparison as well.
+                packed.copy_within(n..n + plain, 0);
+                packed.truncate(plain);
+                refine_text(raw, packed)?;
+                return Ok(true);
+            }
+            // A larger plain result would repeat the same decimal trial.
+            packed.truncate(n);
+        }
         refine_decimal(raw, packed)?;
     }
     Ok(true)
@@ -779,7 +803,14 @@ fn dictionary(bytes: &[u8]) -> Option<&[u8]> {
     let tail = &bytes[bytes.len().saturating_sub(65536)..];
     (!tail.is_empty() && !tail.starts_with(&0xec30a437u32.to_le_bytes())).then_some(tail)
 }
-pub(super) fn decode_rows(mut data: &[u8], len: usize) -> io::Result<Vec<u8>> {
+#[cfg(test)]
+pub(super) fn decode_rows(data: &[u8], len: usize) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    decode_rows_into(data, len, &mut out)?;
+    Ok(out)
+}
+
+pub(super) fn decode_rows_into(mut data: &[u8], len: usize, out: &mut Vec<u8>) -> io::Result<()> {
     let n = u32::from_le_bytes(take(&mut data)?) as usize;
     if n == 0 || n > len {
         return Err(invalid());
@@ -788,7 +819,7 @@ pub(super) fn decode_rows(mut data: &[u8], len: usize) -> io::Result<Vec<u8>> {
     if bytes.len() != n {
         return Err(invalid());
     }
-    rows::decode(&bytes, len)
+    rows::decode_into(&bytes, len, out)
 }
 #[cfg(test)]
 fn restore(
@@ -1370,7 +1401,7 @@ mod tests {
         assert!(zstd::bulk::decompress(&packed, text.len())? == text);
         // Confident text can emit exactly the same stream in one pass.
         packed.clear();
-        assert!(direct_text(&text, &mut packed)?);
+        assert!(direct_text(&text, &mut packed, &mut first)?);
         assert!(packed == winner);
         assert_eq!(packed.capacity(), capacity);
         Ok(())
@@ -1381,13 +1412,34 @@ mod tests {
         let mut out = Vec::new();
         let mut rows = b"1234567.89,1234567.89\n".repeat(65536);
         // A tiny decimal stream should still get a chance at row prediction.
-        assert!(!direct_text(&rows, &mut out)?);
+        assert!(!direct_text(&rows, &mut out, &mut Compressor::new(3)?)?);
         assert!(out.is_empty());
         let pos = (rows.len() - 1024) * 5 / 8;
         rows[pos] = 0;
         assert!(text_search(&rows, true).is_none());
-        assert!(!direct_text(&rows, &mut out)?);
+        assert!(!direct_text(&rows, &mut out, &mut Compressor::new(3)?)?);
         assert!(out.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn cached_decimal_trial_preserves_the_full_search() -> io::Result<()> {
+        use std::io::Write;
+        let mut raw = Vec::new();
+        for pair in noise(1 << 19).as_chunks::<2>().0 {
+            let value = u16::from_le_bytes(*pair) % 1000;
+            write!(raw, "042.{value:03} ")?;
+        }
+        let mut encoder = Compressor::new(3)?;
+        let mut plain = encoder.compress(&raw)?;
+        plain.reserve(raw.len());
+        refine_text(&raw, &mut plain)?;
+        let mut packed = Vec::with_capacity(zstd::zstd_safe::compress_bound(raw.len()));
+        let capacity = packed.capacity();
+        assert!(direct_text(&raw, &mut packed, &mut encoder)?);
+        assert!(packed.len() <= plain.len());
+        assert_eq!(capacity, packed.capacity());
+        assert!(zstd::bulk::decompress(&packed, raw.len())? == raw);
         Ok(())
     }
 
@@ -1406,7 +1458,7 @@ mod tests {
             let plain = short_decimal_encoder()?.compress(&data)?;
             packed.clear();
             packed.extend_from_slice(&plain);
-            assert!(fixed_decimals(&data, &mut packed)?);
+            assert!(refine_numeric(&data, &mut packed)?);
             assert_eq!(usize::from(packed[0]), width);
             assert!(packed.len() < plain.len());
             assert_eq!(packed.capacity(), capacity);
@@ -1416,7 +1468,7 @@ mod tests {
             // A tie, including the stride byte, must keep the original.
             packed.fill(77);
             let incumbent = packed.clone();
-            assert!(!fixed_decimals(&data, &mut packed)?);
+            assert!(!refine_numeric(&data, &mut packed)?);
             assert_eq!(packed, incumbent);
         }
         Ok(())
@@ -1431,7 +1483,7 @@ mod tests {
         }
         let incumbent = noise(1 << 19);
         let mut out = incumbent.clone();
-        assert!(!fixed_decimals(&data, &mut out)?);
+        assert!(!refine_numeric(&data, &mut out)?);
         assert_eq!(out, incumbent);
         Ok(())
     }

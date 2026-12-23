@@ -125,7 +125,15 @@ pub(super) fn encode(data: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let mut result = Vec::new();
-    let mut lines = data.split_inclusive(|&b| b == b'\n').peekable();
+    // Only complete lines can form a row. An unterminated tail is included
+    // in the final literal along with any unmatched lines.
+    let mut lines = memchr::memchr_iter(b'\n', data)
+        .scan(0, |start, end| {
+            let line = &data[*start..=end];
+            *start = end + 1;
+            Some(line)
+        })
+        .peekable();
     let mut start = 0;
     let mut raw = 0;
     let mut first = Row::default();
@@ -188,6 +196,30 @@ pub(super) fn encode(data: &[u8]) -> Option<Vec<u8>> {
     }
     literal(&mut result, &data[raw..]);
     Some(result)
+}
+
+// If the rows barely shrank, wrapping a uniform table often repeats
+// the same work as the text search. Look for changes in digit density
+// that suggest headers, prose or unrelated records between tables.
+pub(super) fn worth_wrapping(data: &[u8], encoded: usize) -> bool {
+    if encoded * 4 <= data.len() * 3 {
+        return true;
+    }
+    if data.len() < 4096 {
+        return false;
+    }
+    let mut low = 1024;
+    let mut high = 0;
+    for i in [1, 3, 5, 7] {
+        let pos = (data.len() - 1024) * i / 8;
+        let digits = data[pos..pos + 1024]
+            .iter()
+            .filter(|b| b.is_ascii_digit())
+            .count();
+        low = low.min(digits);
+        high = high.max(digits);
+    }
+    high - low >= 256
 }
 
 /// Try compressing a row stream, counting its decoded-length prefix.
@@ -350,8 +382,16 @@ fn decimal(out: &mut Vec<u8>, mut v: u64, pad: usize) {
     out.extend_from_slice(&buf[p.min(18 - pad)..]);
 }
 
-pub(super) fn decode(mut input: &[u8], len: usize) -> io::Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(len);
+#[cfg(test)]
+pub(super) fn decode(input: &[u8], len: usize) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    decode_into(input, len, &mut out)?;
+    Ok(out)
+}
+
+pub(super) fn decode_into(mut input: &[u8], len: usize, out: &mut Vec<u8>) -> io::Result<()> {
+    out.clear();
+    out.reserve_exact(len);
     while !input.is_empty() {
         let [tag] = take(&mut input)?;
         let fields = tag as usize;
@@ -393,7 +433,7 @@ pub(super) fn decode(mut input: &[u8], len: usize) -> io::Result<Vec<u8>> {
         for row in 0..count {
             for (i, (pad, col)) in cols.iter().enumerate() {
                 out.extend_from_slice(fragments[i]);
-                decimal(&mut out, col[row], *pad);
+                decimal(out, col[row], *pad);
             }
             out.extend_from_slice(fragments[fields]);
             if out.len() > len {
@@ -404,12 +444,40 @@ pub(super) fn decode(mut input: &[u8], len: usize) -> io::Result<Vec<u8>> {
     if out.len() != len {
         return Err(invalid());
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wrapping_probe_keeps_mixed_tables_and_partial_tails() -> io::Result<()> {
+        let mut raw = b"123,1234\n".repeat(2048);
+        assert!(!worth_wrapping(&raw, raw.len()));
+        assert!(worth_wrapping(&raw, raw.len() / 2));
+        raw[..4096].fill(b'a');
+        raw.extend_from_slice(b"incomplete,123");
+        assert!(worth_wrapping(&raw, raw.len()));
+        let data = encode(&raw).unwrap();
+        assert_eq!(decode(&data, raw.len())?, raw);
+        Ok(())
+    }
+
+    #[test]
+    fn recycled_rows_replace_the_previous_output() -> io::Result<()> {
+        let raw = b"sensor,00123\n".repeat(128);
+        let rows = encode(&raw).unwrap();
+        let mut out = vec![0xff; raw.len() * 2];
+        let ptr = out.as_ptr();
+        decode_into(&rows, raw.len(), &mut out)?;
+        assert_eq!(out.as_ptr(), ptr);
+        assert_eq!(out, raw);
+        assert!(decode_into(&rows, raw.len() - 1, &mut out).is_err());
+        decode_into(&rows, raw.len(), &mut out)?;
+        assert_eq!(out, raw);
+        Ok(())
+    }
+
     #[test]
     fn decimal_boundaries_and_padding() {
         for width in 0..=18 {

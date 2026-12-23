@@ -167,7 +167,7 @@ impl Block {
     ) -> io::Result<Self> {
         match self.kind {
             RAW => std::mem::swap(&mut self.bytes, &mut self.payload),
-            ROWS => self.bytes = rows::decode(&self.payload, self.len)?,
+            ROWS => rows::decode_into(&self.payload, self.len, &mut self.bytes)?,
             ZSTD | DELTA16 | SHUFFLE | super::hybrid::BRANCH => {
                 let payload = &self.payload[..self.packed];
                 let (stride, data) = if self.kind == SHUFFLE {
@@ -237,7 +237,7 @@ impl Block {
             }
             super::hybrid::FOUR => self.bytes = super::four::decode(&self.payload, self.len)?,
             super::hybrid::PACKED_ROWS => {
-                self.bytes = super::hybrid::decode_rows(&self.payload, self.len)?;
+                super::hybrid::decode_rows_into(&self.payload, self.len, &mut self.bytes)?;
             }
             _ => return Err(invalid()),
         }

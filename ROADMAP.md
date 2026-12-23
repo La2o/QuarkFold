@@ -11,12 +11,20 @@
 3. Require byte-exact restores and old-reader compatibility. For speed changes require unchanged archive bytes. For size changes report creation, extraction and memory costs. Repeat small or noisy timing leads on independent hardware before claiming them.
 4. Promote changes to the stable writer only after the broader checks pass. Keep v7 in the lab until it clears the existing gates.
 
-## Next update · Balanced on decimal data
+## Next update · Balanced creation and memory
+
+- [x] [Recheck the 934-file mix, CSV, Notes and Silesia](benchmarks/presets/reuse/README.md) against `1d4f272`. Compare existing backup, Notes and Silesia archives with 7-Zip Normal. A compressed row stream can now win even if the intermediate rows are large. Cache the first decimal trial, speed up eight-byte shuffling and reuse the row output buffer. Keep the existing v6 format.
+- [x] Reduce eight-worker backup creation peak from 199.24 to 185.78 MiB. Notes dropped from 99.98 to 77.55 MiB and single-worker Notes creation from 485.84 to 431.36 ms. The backup saved 460,088 bytes at both limits. All 800 frames in the 28 standalone category tests held size or shrank. Silesia stayed byte-identical.
+- [x] Pass 302 Windows workspace tests, 167 focused Linux tests and 84 generated checks. Verify selected CSV and Notes restores across both readers. Eight corrupt row-length restores left no output. Installed 0.13.0 read generated tables and fixed decimals in Balanced and Small.
+- [ ] Recover creation speed across workloads. Full backup medians were 2,891.79 vs 2,930.70 ms with one worker and 721.76 vs 685.18 ms with eight. Eight-worker Notes took 68.20 vs 65.24 ms. The ten-pair backup repeat measured 720.66 vs 689.19 ms at eight workers. Recover queue overlap without increasing peak memory and check single-worker CSV extraction. Keep the frame size check and recheck on an independent host.
+- [ ] Close the gap to 7-Zip Normal on this snapshot. It fell from 2.78% to 2.70% on one worker (15,989,901 bytes left) and 2.24% to 2.16% on eight (12,880,860 bytes left). The earlier 2.86% came from a slightly different sample. A wider search saved 1,076,512 bytes in a trial but cost about 12% in creation time. Test a cheaper way to recognize those long decimals before retrying that approach.
+
+## Previous Balanced pass · decimal data
 
 - [x] [Compare the existing v6 byte shuffle against the complete Balanced result](benchmarks/presets/decimal/README.md). Keep the original payload on ties and failed trials. Recheck 934 mixed files against 0.13.0 and 7-Zip Normal. Nine of 227 backup frames shrank at both worker limits. Savings were 3,164,971 bytes on one worker and 3,164,972 on eight. Silesia stayed byte-identical.
 - [x] Confirm 296 Windows workspace tests, 161 focused Linux tests, previous readers, selected extraction, four failed restores with no partial output and [84 repeat-distance tests](benchmarks/presets/decimal/stress.csv). The early shortcut lost on repeated data and was discarded.
-- [ ] Cut the extra memory and creation time before release. At eight workers, the Notes subset shrank 48.8% but took 72.34 vs 63.20 ms to create and peaked at 99.21 vs 73.11 MiB. Profile the transposition buffer, redundant decimal searches and the number of live output slots. Keep the full frame size comparison. Target the previous 201.17 MiB or less on the current mixed backup, down from 204.03 MiB.
-- [ ] Close the remaining gap to Normal on this snapshot. At one worker it fell from 3.40% to 2.86% (16,935,646 bytes). At eight it fell from 2.82% to 2.29% (13,642,721 bytes). Recheck timing on another host. The 915-file snapshot below has different contents.
+- Earlier creation targets carried forward above. At eight workers, the Notes subset shrank 48.8% but took 72.34 vs 63.20 ms to create and peaked at 99.21 vs 73.11 MiB. Profile the transposition buffer, redundant decimal searches and the number of live output slots. Keep the full frame size comparison. Target the previous 201.17 MiB or less on the current mixed backup, down from 204.03 MiB.
+- Earlier gap to Normal on the previous snapshot. At one worker it fell from 3.40% to 2.86% (16,935,646 bytes). At eight it fell from 2.82% to 2.29% (13,642,721 bytes). Recheck timing on another host. The 915-file snapshot below has different contents.
 
 ## 0.13.0 · Balanced, Small and folder trees
 

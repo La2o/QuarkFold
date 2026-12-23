@@ -1,0 +1,7 @@
+case,preset,frames,marked_before,marked_after,changed_payloads,smaller_frames,payload_savings,references_before,max_depth_before,copies_before,copied_bytes_before,references_after,max_depth_after,copies_after,copied_bytes_after,archive_savings
+mix-1,balanced,227,45,45,3,3,460088,68,7,772,38957623,68,7,772,38957623,460088
+notes-1,balanced,24,0,0,3,3,240222,0,0,0,0,0,0,0,0,240219
+silesia-1,balanced,68,1,1,0,0,0,1,1,2,31313,1,1,2,31313,0
+mix-8,balanced,227,38,38,3,3,460088,54,7,713,38045615,54,7,713,38045615,460088
+notes-8,balanced,24,0,0,3,3,316463,0,0,0,0,0,0,0,0,316464
+silesia-8,balanced,68,0,0,0,0,0,0,0,0,0,0,0,0,0,0

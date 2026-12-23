@@ -32,9 +32,35 @@ pub(super) fn forward(raw: &[u8], stride: usize) -> Vec<u8> {
 }
 
 pub(super) fn forward_into(raw: &[u8], stride: usize, out: &mut Vec<u8>) {
+    if stride == 8 {
+        out.resize(raw.len(), 0);
+        deinterleave8(raw, out);
+        return;
+    }
     out.clear();
     for i in 0..stride {
         out.extend(raw[i..].iter().step_by(stride).copied());
+    }
+}
+
+// Read each eight-byte record once. The first few lanes may have one
+// extra byte from an incomplete final record, handled outside the hot loop.
+fn deinterleave8(raw: &[u8], mut out: &mut [u8]) {
+    let (records, tail) = raw.as_chunks::<8>();
+    let rows = records.len();
+    let lanes: [&mut [u8]; 8] = std::array::from_fn(|field| {
+        let len = rows + usize::from(field < tail.len());
+        let (lane, rest) = std::mem::take(&mut out).split_at_mut(len);
+        out = rest;
+        if let Some(&byte) = tail.get(field) {
+            lane[rows] = byte;
+        }
+        &mut lane[..rows]
+    });
+    for (i, record) in records.iter().enumerate() {
+        for field in 0..8 {
+            lanes[field][i] = record[field];
+        }
     }
 }
 
@@ -115,6 +141,23 @@ fn unshuffle_across_tile_and_record_boundaries() {
         ] {
             let data = &input[..len];
             assert_eq!(inverse(&forward(data, stride), stride), data);
+        }
+    }
+}
+
+#[test]
+fn eight_byte_lanes_match_the_scalar_layout_with_every_tail() {
+    let input: Vec<_> = (0..4104usize).map(|i| (i ^ (i >> 8)) as u8).collect();
+    let mut out = vec![0xff; input.len()];
+    for rows in [0, 1, 7, 16, 511] {
+        for tail in 0..8 {
+            let raw = &input[..rows * 8 + tail];
+            let expected: Vec<_> = (0..8)
+                .flat_map(|i| raw.iter().skip(i).step_by(8).copied())
+                .collect();
+            forward_into(raw, 8, &mut out);
+            assert_eq!(out, expected);
+            assert_eq!(inverse(&out, 8), raw);
         }
     }
 }
