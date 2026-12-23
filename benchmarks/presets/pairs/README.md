@@ -19,6 +19,24 @@ The encoder counts adjacent pairs once and updates only affected counts after ea
 
 An [intermediate run](eager.csv) against the same baseline exposed a memory regression. Resizing a vector eagerly touched the full output allowance. The [final run](runs.csv) uses a zeroed allocation and shrinks the result after encoding. Median peak RSS through encoding fell by 4.4–6.2% on accepted frames. The allocator and OS can affect this result. Compare variants within each run because other work was active on the host.
 
+## Reproduce the trial
+
+Run [measure.py](measure.py) from a Git checkout containing `6f9d8d5`. Use Linux or WSL, Python 3.9+, Git and Rust with Cargo. Supply a directory containing the unpacked Silesia files `dickens`, `webster`, `samba` and `mozilla`. The script checks each 4 MiB prefix against its pinned SHA-256 before using it.
+
+```sh
+# Set this to the directory containing the original files.
+SILESIA=/path/to/silesia
+python3 benchmarks/presets/pairs/measure.py "$SILESIA" > repeat.csv
+
+# Short check on one frame with the Rust dependencies already cached.
+python3 benchmarks/presets/pairs/measure.py "$SILESIA" \
+    --samples dickens --rounds 2 --offline > smoke.csv
+```
+
+The script extracts the baseline with `git show` and builds it alongside the current working copy of `v7_pairs.rs`. It runs `cargo build --release --target-dir <temporary-directory>/target` in an isolated project and removes the temporary files on exit. Set `TMPDIR=/dev/shm` for memory-backed scratch if it permits execution. The default CPU is 4 when available, otherwise the lowest permitted CPU. Override it with `--cpu N`.
+
+Median encode times go to stderr. Compare the payload sizes and SHA-256 values in `repeat.csv` with [runs.csv](runs.csv). The script stops on any changed payload between variants or a failed restore. Timing and memory results depend on the machine.
+
 ## Checks and measurement procedure
 
 From the repository root, run the pair tests and then the wider lab tests.

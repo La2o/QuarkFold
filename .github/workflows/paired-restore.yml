@@ -3,6 +3,14 @@ on:
   workflow_dispatch:
   push:
     branches: [bench/paired-restore]
+    paths:
+      - 'crates/cli/**'
+      - 'crates/engine/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'benchmarks/paired-015/paired.py'
+      - 'benchmarks/v6-real/run.py'
+      - 'scripts/archive_trials.py'
 
 permissions:
   contents: read

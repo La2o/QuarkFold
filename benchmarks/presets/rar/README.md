@@ -2,6 +2,8 @@
 
 The [0.14.0 Windows CLI](https://github.com/La2o/QuarkFold/releases/tag/v0.14.0) and the RAR 7.23 x64 console program bundled with WinRAR were tested on the same files. The Windows host had other CPU-intensive work running. **Use sizes for direct comparisons and treat timings as preliminary.** Launch overhead and background load matter especially for the small Canterbury corpus. Do not combine these numbers with the Linux results.
 
+For a separate size comparison on 934 files, see the [mixed backup measurements](../../paired-015/RESULTS.md#full-extraction-from-fixed-archives).
+
 ## Canterbury · 0.14.0
 
 On this 11-file, 2,810,784-byte corpus, QFold Small made archives about 17.2% smaller than RAR Best, while RAR Best created and extracted faster. RAR Fast and Normal produced smaller archives than QFold Fast and Balanced. QFold Fast and Balanced had lower median creation and extraction times in these runs.

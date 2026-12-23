@@ -5,6 +5,7 @@
 ## Navigate QuarkFold
 
 - Use the globe beside the theme button to switch between English, Arabic, Spanish, French and German. The selection is saved on this device. [Translation coverage and contributions](../../crates/app/locales/README.md)
+- In the development build, Arabic places the navigation sidebar and the start of each row on the right. Filenames and paths keep their original order. See the [light](rtl-light.png) and [dark](rtl-dark.png) layouts at the minimum window size.
 - Click an ancestor folder in the path to go there. Click the final name or the copy icon to copy the full path.
 - Click **Name**, **Type** or **Size** to sort. Click the same heading to reverse the order. Folders stay first and selections follow the original entries. The × in the filter clears it.
 

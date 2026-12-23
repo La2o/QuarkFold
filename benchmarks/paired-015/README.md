@@ -1,6 +1,8 @@
 # Comparing v6 restores across hosts
 
-[Paired v6 restores](../../.github/workflows/paired-restore.yml) compares the public [0.14.0](https://github.com/La2o/QuarkFold/releases/tag/v0.14.0) CLI with the checked-out candidate on native Windows x64 and Ubuntu x64 runners. Choose **Actions → Paired v6 restores → Run workflow**. A push to the dedicated `bench/paired-restore` branch also starts the comparison. The jobs publish measurements and a report as Actions artifacts. They use read-only repository permissions.
+[Paired v6 restores](../../.github/workflows/paired-restore.yml) compares the public [0.14.0](https://github.com/La2o/QuarkFold/releases/tag/v0.14.0) CLI with the checked-out candidate on native Windows x64 and Ubuntu x64 runners. Choose **Actions → Paired v6 restores → Run workflow**. Changes to the engine, CLI or measurement scripts on the dedicated `bench/paired-restore` branch also start the comparison. The jobs publish measurements and a report as Actions artifacts. They use read-only repository permissions.
+
+[View the measured results and limitations](RESULTS.md)
 
 ## Reading the results
 

@@ -129,6 +129,10 @@ Across all four formats on that eight-thread test, **TAR + Zstd** created fastes
 
 ## Development
 
+[Unreleased Balanced benchmarks](benchmarks/paired-015/RESULTS.md) · [Arabic desktop preview](docs/desktop/rtl-dark.png)
+
+On the refreshed 934-file backup with eight workers, the development build trimmed another **2.56 MB** from QFold. It beat RAR Normal by **7.00 MB** and remained **2.70% larger** than type-sorted 7-Zip Normal. See the linked report for settings, timing variation and memory costs.
+
 [Engine coverage](https://app.codecov.io/gh/La2o/QuarkFold) is informational. [CodeQL scans](https://github.com/La2o/QuarkFold/actions/workflows/codeql.yml) and [fuzz tests](fuzz/README.md) check for defects. Maintainers can [rehearse desktop packaging](packaging/README.md) before a release.
 
 [Build from source](GUIDE.md#development) · [Roadmap](ROADMAP.md) · [Contribute](CONTRIBUTING.md) · [Report a bug](https://github.com/La2o/QuarkFold/issues/new?template=bug.yml) · [Report security issues privately](https://github.com/La2o/QuarkFold/security/advisories/new)

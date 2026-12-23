@@ -13,10 +13,23 @@
 
 ## Next measurements
 
-- [ ] Close the remaining **3.18% one-thread and 3.15% eight-thread gaps** to type-sorted 7-Zip Normal on the mixed backup. Measure additional shared ZIP members beyond the current best pair before expanding the scan budget. Keep the existing copy checks.
-- [ ] Recover Balanced creation speed without giving back size. Measure how often the deeper search wins and the decode cost of its shorter matches. Test splitting Zstandard blocks after match selection and compare against the current search on held-out inputs.
-- [ ] Repeat the paired restores on another host and on real storage. Check one and eight workers and separate decoding from writes. Treat a single run or a small change as inconclusive.
-- [ ] Reduce Small extraction time on Silesia and Canterbury while retaining the size wins. Keep v7 separate. Check on a physical ARM64 Android device when available.
+- [ ] Close the remaining gap to 7-Zip Normal with type sorting. The [fresh mixed comparison](benchmarks/paired-015/RESULTS.md) puts QFold Balanced **2.75% behind on size with one worker and 2.70% behind with eight**. Focus on short binary matches within a frame. Repeating the same wider scan is unlikely to help these inputs.
+- [ ] Recover creation speed. The current writer keeps more of the savings from the same expensive search. Try predicting when to stop that search early. Require equal or smaller archives across the backup and both public corpora before changing the default.
+- [ ] Reduce Small extraction time without trading size. PPMd accounted for about 91% of combined isolated verification CPU time on two public corpora. Test improvements inside the decoder on fixed streams. Keep the exact end-of-stream checks and the memory measurements.
+- [ ] Confirm memory and throughput on a quiet eight-core host. Existing-archive and immediately-after-creation results differ. Track one-worker and eight-worker cases separately. Continue to keep v7 in the lab.
+- [ ] Validate Windows signing and migration with a trusted certificate and an actual declined prompt. Finish translating engine errors and job history. Review Arabic mixed-script layout with native speakers. Physical Android testing is outside this pass.
+
+## Development after 0.14.0
+
+- [x] [Rerun Balanced at one and eight workers](benchmarks/paired-015/RESULTS.md) on a reconstructed 934-file backup in RAM. Save 2.56 MB at each worker limit using the existing v6 streams. Neither public corpus grew. Cross-restore both generations, including selective and checkpointed archives. Measure type-sorted 7-Zip 26.06 and [RAR 7.23](benchmarks/presets/rar/README.md) separately.
+- [x] Scan additional ZIP member pairs without expanding the 128 MiB budget. Check real bytes before making a reference. The [two-pair stress case](benchmarks/paired-015/bundles.py) dropped from 47.28 MB to 31.62 MB. Only one pair qualified on the separate mixed development sample.
+- [x] Reuse buffers for transform trials and unshared Small input where possible. Read literals directly for large queued and selected patches. Roll back the serial version after it increased peak memory by about 6 MiB. Keep the earlier history recycling behavior there.
+- [x] [Run independent Windows and Linux comparisons](benchmarks/paired-015/README.md) with the published CLI. Separate verification, cached filesystem restores and Linux RAM output. Hosted runners offered one or four logical CPUs.
+- [x] Reject [forced Zstandard splitting](benchmarks/presets/split/README.md) and a shallower search with public size regressions. Measure [video and binary reuse](benchmarks/presets/media/README.md) and profile [Small extraction](benchmarks/presets/ppmd/README.md). The timing evidence is mixed.
+- [x] Speed up the isolated [v7 pair encoder](benchmarks/presets/pairs/README.md) by 2.05–2.51× on three accepted prefixes with identical payloads and lower encoding RSS. Both implementations declined Mozilla. No v7 default or full-pipeline speed claim.
+- [x] Extend [reader mutation and rollback checks](fuzz/README.md). Exercise six additional readers and enforce byte limits across 15 formats. Run 365 Windows workspace tests, 115 follow-up engine tests and 275 focused Linux tests including the v7 research example. Check the release CLI against old fixtures on both platforms. On Linux run 100,000 parser cases per generated target and two batches of 256 mutations per additional reader.
+- [x] Add 111 desktop strings per translated language, reaching 455 entries each. Mirror Arabic controls while keeping filenames, paths and numbers intact. Check [both themes](docs/desktop/README.md#navigate-quarkfold) at 830 × 480.
+- [x] Prepare [Windows signing and preview migration](packaging/windows/README.md). Build the production-mode Windows app, Explorer package and unsigned Setup in isolation. Pass Explorer command checks, disposable installer tests and rejection of invalid signing credentials. The update signature and unsigned build path remain available.
 
 ## 0.14.0 · Balanced and backup tools
 
@@ -139,7 +152,7 @@
 - [x] Bundle the [Windows 11 menu](packaging/windows/README.md) in Setup. Require the matching package for installs and updates before copying the app. Keep classic commands independent. Built the installer and tested package recognition, version mismatch and valid and invalid hashes without changing the installed app.
 - [x] Exercise Windows 11 Setup with a separate package identity and isolated registration paths. Fixed the administrator prompt, checked a fresh test install, upgraded the test copy from 0.11.0 with the old menu DLL open, verified the relaunch and matching package, blocked removal with the desktop running and verified clean removal after closing it.
 - [x] Published 0.11.1 after the platform checks. Verified the installed Windows build and menu. The test installer simulated a rejected elevation request. Both live attempts registered the upgrade, so an actual declined Windows prompt remains unverified.
-- [ ] Exercise a real declined prompt on a suitable Windows configuration and plan trusted MSIX signing and migration from the unsigned preview.
+- [ ] Exercise a real declined prompt and test the signed MSIX migration on a suitable Windows configuration.
 
 ## 0.11.0 · released
 
@@ -201,7 +214,7 @@
 - [ ] Finish translating remaining English details, review translations with native speakers and add full bidirectional layout support.
 - [x] Publish 0.10.0 at `aa25068` after [desktop and Zarr checks](https://github.com/La2o/QuarkFold/actions/runs/49822159907), [release packaging](https://github.com/La2o/QuarkFold/actions/runs/49822573334) and [CodeQL](https://github.com/La2o/QuarkFold/actions/runs/49822159819). Verify all 12 public asset digests, signed Windows updater download, Windows upgrade from 0.9.0 and Android preview upgrade on an Android 15 x86-64 emulator. Physical ARM64 remains untested.
 - [x] Move all six packages and checksums on the [download site](https://quarkfold.la2o.chatgpt.site) to GitHub latest-release links. Verify the redirects after publication.
-- [ ] Expand fuzz coverage to more readers and test real backups on additional filesystems. Keep archive links and special entries outside the supported subset disabled.
+- [ ] Extend reader mutation coverage beyond the six added after 0.14.0 and test real backups on additional filesystems. Keep archive links and special entries outside the supported subset disabled.
 
 ### V7 readiness
 

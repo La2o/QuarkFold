@@ -1,0 +1,7 @@
+case,files,folders,bytes,threads,round,position,build,archive_bytes,same_archive,create_ms,create_peak_kib,extract_ms,extract_peak_kib,verified,create_cli_ms,extract_cli_ms,schedule
+mix,12,1,211938580,8,0,1,before,56411426,,2803.0596,133988,105.1747,47304,yes,2796,102,rotate
+mix,12,1,211938580,8,0,2,after,56069893,no,2854.7023,135432,105.8403,47120,yes,2848,103,rotate
+mix,12,1,211938580,8,1,1,after,56069893,no,2708.3714,135820,97.6272,47372,yes,2702,95,rotate
+mix,12,1,211938580,8,1,2,before,56411426,no,2622.2697,130080,107.5499,47152,yes,2613,104,rotate
+mix,12,1,211938580,8,2,1,before,56411426,no,3032.2927,131140,106.0124,47192,yes,3025,102,rotate
+mix,12,1,211938580,8,2,2,after,56069893,no,2753.0322,134708,102.5562,47356,yes,2746,100,rotate
