@@ -1,0 +1,101 @@
+name: Public preset benchmarks
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: ${{ matrix.dataset }} / ${{ matrix.preset }} / one CPU
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        dataset: [silesia]
+        preset: [fast, balanced, small]
+        include:
+          - dataset: canterbury
+            preset: all
+    env:
+      DATASET: ${{ matrix.dataset }}
+      PRESET: ${{ matrix.preset }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - if: matrix.dataset == 'silesia'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: MiloszKrajewski/SilesiaCorpus
+          ref: 3f3fa2cdbbb3795c903b74e774acb309e1360337
+          path: corpus
+          persist-credentials: false
+      - if: matrix.dataset == 'canterbury'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: nabcouwer/cantrbry
+          ref: 110a81a54fd74b66c74ce836e44d8ca70ed346ea
+          path: corpus
+          persist-credentials: false
+      - name: Verify 7-Zip 26.06 and build the release CLI
+        run: |
+          test -x /usr/bin/time
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' \
+            https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz -o 7z.tar.xz
+          echo '2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e  7z.tar.xz' | sha256sum -c -
+          tar -xJf 7z.tar.xz 7zz
+          rustc --version
+          cargo build --release --locked -p quarkfold
+          target/release/quarkfold --version
+      - name: Stage the public data in RAM and verify paths and content
+        run: |
+          scratch=$(mktemp -d /dev/shm/presets.XXXXXXXX)
+          echo "SCRATCH=$scratch" >> "$GITHUB_ENV"
+          mkdir "$scratch/work"
+          python -B - "$scratch/$DATASET" <<'PY'
+          from pathlib import Path
+          import shutil, sys, zipfile
+          sys.path.insert(0, "scripts")
+          from archive_trials import identity
+
+          source = Path("corpus")
+          root = Path(sys.argv[1])
+          root.mkdir()
+          if root.name == "silesia":
+              expected = (211938580, "04768cc4e377268514c9d1a67459ce57fb754c4e92b692b943e9ddb0f6bac825")
+              for path in sorted(source.glob("*.zip")):
+                  with zipfile.ZipFile(path) as archive:
+                      member, = archive.namelist()
+                      with archive.open(member) as src, (root / Path(member).name).open("xb") as dst:
+                          shutil.copyfileobj(src, dst)
+          else:
+              expected = (2810784, "39ea500140ee00502ea13d09a904e96ecaccab175b749350976cce69cd24625c")
+              for path in source.iterdir():
+                  if path.is_file() and path.name != "README.md":
+                      shutil.copyfile(path, root / path.name)
+          if identity(root) != expected:
+              raise ValueError(f"{root.name} input mismatch")
+          PY
+      - name: Measure creation and extraction, then compare restored bytes
+        run: |
+          export TMPDIR="$SCRATCH/work"
+          lscpu
+          cpu=$(python -c 'import os; print(min(os.sched_getaffinity(0)))')
+          presets=("$PRESET")
+          if [[ "$PRESET" == all ]]; then presets=(fast balanced small); fi
+          taskset -c "$cpu" python -B benchmarks/presets/release.py \
+            --source "$SCRATCH/$DATASET" --work "$SCRATCH/work" --dataset "$DATASET" \
+            --cli target/release/quarkfold --seven ./7zz --threads 1 --rounds 2 \
+            --methods qfold 7z tar.zst zip --presets "${presets[@]}" --csv "$DATASET-$PRESET.csv"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: preset-${{ matrix.dataset }}-${{ matrix.preset }}
+          path: ${{ matrix.dataset }}-${{ matrix.preset }}.csv
+          if-no-files-found: error
+          retention-days: 14
