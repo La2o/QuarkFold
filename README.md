@@ -109,7 +109,9 @@ QuarkFold creates [13 formats](GUIDE.md#formats), including ZIP, 7Z, compressed 
 
 **New QFold archives use v6.** The reader supports [v1 through v6](QFOLD.md#format-history-and-compatibility). V7 remains a research build.
 
-**New in 0.14.0** · [Pick files across folders](docs/desktop/README.md), find large files and identical copies, compare presets and save a job for next time. Track progress in a compact window and check the result against the estimate. Compare two archive listings and review the destination before restoring.
+**New in 0.15.0** · [Double-click a document or image](docs/desktop/README.md#open-a-file-inside-an-archive) to open a temporary copy in your default app. Use **Save As** to keep edits.
+
+**Also available** · [Pick files across folders](docs/desktop/README.md), find large files and identical copies, compare presets and save a job for next time. Track progress in a compact window and check the result against the estimate. Compare two archive listings and review the destination before restoring.
 
 QuarkFold carries Windows download marks to extracted files and can skip links with a report. Check the [limits on links, permissions and backup metadata](GUIDE.md#links-and-permissions) before archiving a project.
 
@@ -134,8 +136,6 @@ Across all four formats on that eight-thread test, **TAR + Zstd** created fastes
 **QFold Balanced created and extracted archives faster than type-sorted 7-Zip Normal in all 11 development comparisons.** On the 350-file backup with eight CPUs, QFold created the archive at **132 MiB/s** and extracted at **1,766 MiB/s**. That was 8.6× and 11.6× the speed of 7-Zip respectively. The new writer saved 1,331,298 bytes over the prior build and reduced the size gap from 9.48% to 8.51%.
 
 These Linux RAM tests covered ten datasets without duplicate files. Only the CSV set came out smaller than type-sorted 7-Zip. See the [isolated repeats](benchmarks/balanced-18/README.md#isolated-repeats) for the tradeoffs against the previous build. The [earlier 934-file backup](benchmarks/balanced-16/README.md) included overlapping files and ZIP archives.
-
-**Desktop preview** · [Double-click a document or image](docs/desktop/README.md#open-a-file-inside-an-archive) to open a temporary copy in your default app. Use **Save As** to keep edits.
 
 [Engine coverage](https://app.codecov.io/gh/La2o/QuarkFold) is informational. [CodeQL scans](https://github.com/La2o/QuarkFold/actions/workflows/codeql.yml) and [fuzz tests](fuzz/README.md) check for defects. Maintainers can [rehearse desktop packaging](packaging/README.md) before a release.
 

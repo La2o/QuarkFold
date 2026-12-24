@@ -1,6 +1,6 @@
 # QuarkFold roadmap
 
-**QuarkFold 0.14.0** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+**QuarkFold 0.15.0** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
 ## Primary goal
 
@@ -21,7 +21,7 @@
 - [ ] Confirm memory and throughput on a quiet eight-core host. Existing-archive and immediately-after-creation results differ. Track one-worker and eight-worker cases separately. Continue to keep v7 in the lab.
 - [ ] Validate Windows signing and migration with a trusted certificate and an actual declined prompt. Finish translating engine errors and job history. Review Arabic mixed-script layout with native speakers. Physical Android testing is outside this pass.
 
-## Development after 0.14.0
+## 0.15.0 · Open files from archives and improve Balanced
 
 - [x] [Study 7-Zip Normal and QFold Balanced on Silesia](benchmarks/why-7zip/README.md). The fast parser cost 7-Zip 3,907,181 bytes with BT4 held constant. Sorting changed nothing on that corpus. Linux execute bits changed automatic filter selection. All 79 archive restores and 408 candidate payload checks passed. The frame study estimates possible savings only.
 - [x] [Retest v6 Balanced](benchmarks/balanced-18/README.md) against the previous build, type-sorted 7-Zip and other settings on ten duplicate-free datasets. Compare numeric transforms with whole patches, refine video and structured text searches and reuse read buffers. The backup gap fell from 9.48% to 8.51%. All 738 local restores matched. Keep tracking throughput and memory separately.
