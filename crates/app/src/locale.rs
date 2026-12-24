@@ -107,6 +107,29 @@ pub fn tr<'a>(ctx: &Context, key: &'a str) -> &'a str {
         .unwrap_or(key)
 }
 
+// Only translate known application messages. A system error can include
+// filenames, localized OS diagnostics or a second error separated by ": ".
+const OPEN_ERRORS: &[&str] = &[
+    "Only supported documents can be opened directly",
+    "This file is too large to open directly",
+    "Unexpected archive contents",
+    "Cannot open this file with the default app",
+    "This file does not match its extension",
+    "Cannot prepare a private temporary folder",
+    crate::view::ARCHIVE_CHANGED,
+    "Cancelled",
+];
+
+pub fn open_error(ctx: &Context, message: &str) -> String {
+    let heading = message.split_once(": ").map_or(message, |(key, _)| key);
+    if !OPEN_ERRORS.contains(&heading) {
+        return message.to_owned();
+    }
+    let mut text = tr(ctx, heading).to_owned();
+    text.push_str(&message[heading.len()..]);
+    text
+}
+
 /// Substitute numbered fields after translation and Arabic shaping. Never parse
 /// inserted values again, even when a filename looks like a placeholder.
 pub fn render(ctx: &Context, key: &str, args: &[&str]) -> String {
@@ -193,6 +216,46 @@ mod tests {
         for catalog in LABELS.iter() {
             assert!(catalog.keys().eq(arabic.keys()));
             assert!(catalog.values().all(|s| !s.trim().is_empty()));
+        }
+    }
+
+    #[test]
+    fn open_member_messages_and_errors_preserve_system_details() {
+        let ctx = Context::default();
+        let labels = [
+            "Open file",
+            "Opening file…",
+            "Opened a temporary copy. Edits will not change the archive.",
+            "This file type cannot be opened directly. Extract it first.",
+            "This archive does not support opening a single file. Extract it first.",
+            "Files larger than 64 MiB must be extracted first.",
+            "Open with the default app?",
+            "Only open files you trust. Documents can contain active content.",
+            "A temporary copy stays on this computer until cleanup. Edits will not change the archive.",
+            "Wait for the current job to finish before opening a file.",
+        ];
+        for (lang, code, _) in LANGUAGES {
+            select(&ctx, lang);
+            for key in labels.iter().chain(OPEN_ERRORS) {
+                let translated = tr(&ctx, key);
+                assert_eq!(
+                    translated == *key,
+                    lang == Language::English,
+                    "{code} / {key}"
+                );
+            }
+            for key in OPEN_ERRORS {
+                let detail = r": C:\ملفات\Open file-{0}.pdf: Permission denied";
+                assert_eq!(
+                    open_error(&ctx, &format!("{key}{detail}")),
+                    format!("{}{detail}", tr(&ctx, key))
+                );
+                assert_eq!(open_error(&ctx, key), tr(&ctx, key));
+            }
+            // Valid catalog labels are not necessarily member errors.
+            for raw in ["Open file", "Open file: sample.pdf", "document.pdf"] {
+                assert_eq!(open_error(&ctx, raw), raw);
+            }
         }
     }
 

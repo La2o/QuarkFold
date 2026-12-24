@@ -25,8 +25,61 @@ struct Piece {
 }
 struct Markers {
     ordered: Vec<(u64, usize)>,
-    by_word: HashMap<u64, usize>,
+    slots: Vec<u16>,
+    overflow: HashMap<u64, usize>,
 }
+
+impl Markers {
+    // Most occupied buckets contain exactly one key. Its high bit
+    // records whether a failed comparison needs the overflow map.
+    const COLLISION: u16 = 1 << 15;
+    const INDEX: u16 = Self::COLLISION - 1;
+
+    // Mix once per anchor, then reuse the result for each prior frame.
+    // The low byte often contains the fixed marker, so mix in the high bits.
+    fn hash(key: u64) -> usize {
+        (key ^ (key >> 32))
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .rotate_right(32) as usize
+    }
+
+    fn new(ordered: Vec<(u64, usize)>) -> Self {
+        let size = (ordered.len() * 4).next_power_of_two();
+        let mut slots = vec![u16::MAX; size];
+        let mut overflow = HashMap::new();
+        for (index, &(key, pos)) in ordered.iter().enumerate() {
+            let slot = &mut slots[Self::hash(key) & (size - 1)];
+            if *slot == u16::MAX && index < Self::INDEX as usize {
+                *slot = index as u16;
+            } else if *slot == u16::MAX || ordered[(*slot & Self::INDEX) as usize].0 != key {
+                *slot |= Self::COLLISION;
+                overflow.entry(key).or_insert(pos);
+            }
+        }
+        Self {
+            ordered,
+            slots,
+            overflow,
+        }
+    }
+
+    fn lookup(&self, key: u64, hash: usize) -> Option<usize> {
+        let index = self.slots[hash & (self.slots.len() - 1)];
+        if index != u16::MAX {
+            let (word, pos) = self.ordered[(index & Self::INDEX) as usize];
+            if word == key {
+                return Some(pos);
+            }
+            if index & Self::COLLISION == 0 {
+                return None;
+            }
+        } else if self.ordered.len() <= Self::INDEX as usize {
+            return None;
+        }
+        self.overflow.get(&key).copied()
+    }
+}
+
 impl Piece {
     fn anchors(&self) -> &[(u64, usize)] {
         self.anchors.get_or_init(|| self.cuts(MIN * 4))
@@ -70,11 +123,7 @@ impl Piece {
             } else {
                 ordered.push((u64::from_le_bytes(bytes[end..].try_into().unwrap()), end));
             }
-            let mut by_word = HashMap::with_capacity(ordered.len());
-            for &(key, pos) in &ordered {
-                by_word.entry(key).or_insert(pos);
-            }
-            Markers { ordered, by_word }
+            Markers::new(ordered)
         })
     }
 }
@@ -251,10 +300,26 @@ fn extend(a: &[u8], b: &[u8], mut x: usize, mut y: usize, lower: usize, back: u8
     })
 }
 
+// Cap the trial ahead of the original patch. Allow for the stride
+// byte and require meaningful savings to cover the extra inverse pass.
+fn prefer_lanes(raw: &[u8], patch: &mut Vec<u8>) -> io::Result<bool> {
+    let cap = patch.len() - patch.len().div_ceil(50);
+    let mut coder = Compressor::new(3)?;
+    let lanes = super::shuffle::forward(raw, 8);
+    let mut bytes = vec![0; cap];
+    let Ok(n) = coder.compress_to_buffer(&lanes, &mut bytes[1..]) else {
+        return Ok(false);
+    };
+    bytes[0] = 8;
+    bytes.truncate(n + 1);
+    *patch = bytes;
+    Ok(true)
+}
+
 // MPEG-4 Part 2 video object planes contain short repeated bit patterns.
 // Check the start codes in separated regions so one header in an otherwise
 // unrelated block cannot select the video path. No media parsing is needed.
-fn video_packets(raw: &[u8]) -> bool {
+pub(super) fn video_packets(raw: &[u8]) -> bool {
     if raw.len() < 1 << 20 {
         return false;
     }
@@ -309,14 +374,15 @@ impl Task {
             let sources: Vec<_> = self
                 .prior
                 .iter()
-                .map(|(back, p)| (*back, &p.bytes, &p.markers().by_word))
+                .map(|(back, p)| (*back, &p.bytes, p.markers()))
                 .collect();
             for &(key, x) in anchors {
                 if x < lower {
                     continue;
                 }
+                let hash = Markers::hash(key);
                 for &(back, src, index) in &sources {
-                    if let Some(&y) = index.get(&key)
+                    if let Some(y) = index.lookup(key, hash)
                         && let Some(m) = extend(&here.bytes, src, x, y, lower, back)
                     {
                         lower = m.start + m.len;
@@ -457,6 +523,17 @@ impl Task {
             let hits = self.matches(here);
             if hits.iter().map(|m| m.len).sum::<usize>() >= raw.len() / 16 {
                 self.patch(raw, &hits, out)?;
+                // A short region copied from history can mask regular 64-bit
+                // fields in the remaining literals. Compare the whole field
+                // stream against the complete patch, including all commands.
+                if self.level == 3
+                    && raw.len() >= 1 << 20
+                    && out.len() * 5 >= raw.len() * 4
+                    && super::shuffle::detect(raw) == Some(8)
+                    && prefer_lanes(raw, out)?
+                {
+                    return Ok(Some(super::SHUFFLE));
+                }
                 return Ok(Some(PATCH));
             }
             // Sparse matches can still save tens of KiB in binary data.
@@ -504,15 +581,11 @@ impl Task {
     ) -> io::Result<Option<u8>> {
         if self.present.as_ref().is_some_and(|piece| !piece.source) {
             if self.level == 3 && video_packets(raw) {
-                // Use the existing Zstd wire format with a five-byte minimum
-                // and enough hash entries to catch distant packet fragments.
-                use zstd::zstd_safe::CParameter::{HashLog, MinMatch, WindowLog};
-                let mut fast = Compressor::new(1)?;
-                fast.set_parameter(WindowLog(22))?;
-                fast.set_parameter(HashLog(19))?;
-                fast.set_parameter(MinMatch(5))?;
+                // Take the full-window search directly. These streams already
+                // have distributed video markers and would otherwise run a
+                // redundant fast pass before reaching the same search.
                 out.reserve_exact(zstd::zstd_safe::compress_bound(raw.len()));
-                fast.compress_to_buffer(raw, out)?;
+                packet_encoder()?.compress_to_buffer(raw, out)?;
                 if out.len() * 100 < raw.len() * 99 {
                     return Ok(Some(super::ZSTD));
                 }
@@ -874,16 +947,35 @@ fn word_text(raw: &[u8]) -> bool {
         })
 }
 
+// Source and markup repeat long constructs interspersed with short names.
+// Keep five-byte matches, and use a smaller hash table for a deeper search.
+fn structured_text(raw: &[u8]) -> bool {
+    raw.len() >= 1 << 20
+        && [1, 3, 5, 7].iter().all(|i| {
+            let start = (raw.len() - 1024) * i / 8;
+            let mut letters = 0;
+            let mut syntax = 0;
+            let mut other = 0;
+            for &byte in &raw[start..start + 1024] {
+                match byte {
+                    0 => return false,
+                    b'a'..=b'z' | b'A'..=b'Z' => letters += 1,
+                    b'{' | b'}' | b';' | b'(' | b')' | b'[' | b']' | b':' | b'#' | b'=' | b'>'
+                    | b'<' | b'_' => syntax += 1,
+                    _ if byte.is_ascii_graphic() || byte.is_ascii_whitespace() => {}
+                    _ => other += 1,
+                }
+            }
+            letters >= 256 && syntax >= 12 && other <= 32
+        })
+}
+
 pub(super) fn deep_candidate(n: usize, best: usize) -> bool {
     n >= 256 << 10 && best * 100 > n && best * 2 <= n
 }
 
-// Some large binary frames contain distant short repeats. Give these a
-// full-frame window, with a short lazy search and a hard 1% savings floor.
-// Keep the original stream if the alternative misses or does not fit.
-pub(super) fn binary_trial(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<()> {
+fn packet_encoder() -> io::Result<Compressor<'static>> {
     use zstd::zstd_safe::{CParameter::*, Strategy as Mode};
-    let best = packed.len();
     let mut coder = Compressor::new(5)?;
     for p in [
         ContentSizeFlag(false),
@@ -897,33 +989,36 @@ pub(super) fn binary_trial(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<()> {
     ] {
         coder.set_parameter(p)?;
     }
-    bounded_trial(coder, raw, packed, best - best.div_ceil(100));
+    Ok(coder)
+}
+
+// Some large binary frames contain distant short repeats. Give these a
+// full-frame window, with a short lazy search and a hard 1% savings floor.
+// Keep the original stream if the alternative misses or does not fit.
+pub(super) fn binary_trial(raw: &[u8], packed: &mut Vec<u8>, parallel: bool) -> io::Result<()> {
+    let best = packed.len();
+    let coder = packet_encoder()?;
+    let recycle = parallel
+        && raw.len() == super::LARGE
+        && packed.capacity() >= zstd::zstd_safe::compress_bound(raw.len());
+    bounded_trial(coder, raw, packed, best - best.div_ceil(100), recycle);
     Ok(())
 }
 
-// Spend extra search time on compressible data. Near-raw frames
-// can shrink slightly while creating many more short matches to decode.
-// Require a material win before replacing the original Zstd stream.
-pub(super) fn refine(raw: &[u8], current: &mut Vec<u8>) -> io::Result<bool> {
+fn text_coder(
+    decimal: bool,
+    hash: u32,
+    search: u32,
+    min_match: u32,
+    target: u32,
+) -> io::Result<Compressor<'static>> {
     use zstd::zstd_safe::{CParameter::*, Strategy as Mode};
-    let best = current.len();
-    if !deep_candidate(raw.len(), best) {
-        return Ok(false);
-    }
-    let decimal = long_decimals(raw);
-    let (search, min_match, target) = if decimal {
-        (6, 5, 64)
-    } else if word_text(raw) {
-        (5, 6, 96)
-    } else {
-        (4, 5, 48)
-    };
     let mut deep = Compressor::new(9)?;
     for parameter in [
         ContentSizeFlag(false),
         WindowLog(22),
         ChainLog(if decimal { 15 } else { 20 }),
-        HashLog(if decimal { 12 } else { 19 }),
+        HashLog(hash),
         SearchLog(search),
         MinMatch(min_match),
         TargetLength(target),
@@ -931,15 +1026,94 @@ pub(super) fn refine(raw: &[u8], current: &mut Vec<u8>) -> io::Result<bool> {
     ] {
         deep.set_parameter(parameter)?;
     }
+    Ok(deep)
+}
+
+impl Task {
+    // Strong text evidence lets us skip the preliminary level-five
+    // encode. Keep references, numeric predictors and mixed data on
+    // their ordinary paths, as well as unusually dense or sparse text.
+    pub(super) fn direct_words(
+        &self,
+        raw: &[u8],
+        out: &mut Vec<u8>,
+        idle: &mut Option<Compressor<'static>>,
+    ) -> io::Result<bool> {
+        if self.level != 3
+            || raw.len() < 1 << 20
+            || self
+                .present
+                .as_ref()
+                .is_some_and(|p| !p.source || !self.prior.is_empty())
+        {
+            return Ok(false);
+        }
+        let word = word_text(raw);
+        if (!word && !structured_text(raw))
+            || rows::promising(raw, raw.len())
+            || !matches!(text_search(raw, true), Some(TextSearch::Prose))
+        {
+            return Ok(false);
+        }
+        // Release the idle per-worker dictionary before the larger
+        // search, just as the ordinary two-pass route does.
+        *idle = None;
+        let mut coder = if word {
+            text_coder(false, 19, 5, 6, 96)?
+        } else {
+            text_coder(false, 18, 4, 5, 64)?
+        };
+        out.clear();
+        out.reserve_exact(raw.len() / 2);
+        if let Ok(n) = coder.compress_to_buffer(raw, out)
+            && (raw.len() / 32..=raw.len() / 2).contains(&n)
+        {
+            return Ok(true);
+        }
+        out.clear();
+        Ok(false)
+    }
+}
+
+// Spend extra search time on compressible data. Near-raw frames
+// can shrink slightly while creating many more short matches to decode.
+// Require a material win before replacing the original Zstd stream.
+pub(super) fn refine(raw: &[u8], current: &mut Vec<u8>) -> io::Result<bool> {
+    let best = current.len();
+    if !deep_candidate(raw.len(), best) {
+        return Ok(false);
+    }
+    let decimal = long_decimals(raw);
+    let (hash, search, min_match, target) = if decimal {
+        (12, 6, 5, 64)
+    } else if word_text(raw) {
+        (19, 5, 6, 96)
+    } else if structured_text(raw) {
+        (18, 4, 5, 64)
+    } else {
+        (19, 4, 5, 48)
+    };
+    let deep = text_coder(decimal, hash, search, min_match, target)?;
     // We have already paid for the deep search. Keep improvements of at
     // least one percent on compressible frames, with no extra trial.
-    Ok(bounded_trial(deep, raw, current, best - best.div_ceil(100)))
+    Ok(bounded_trial(
+        deep,
+        raw,
+        current,
+        best - best.div_ceil(100),
+        false,
+    ))
 }
 
 // A short tail can fit beside the incumbent in a recycled full-size slot.
-// Otherwise move a successful trial into the slot without copying the
-// payload back. Keep the same output limit, including on failed trials.
-fn bounded_trial(mut coder: Compressor<'_>, raw: &[u8], current: &mut Vec<u8>, cap: usize) -> bool {
+// Keep the same output limit, including on failed trials.
+fn bounded_trial(
+    mut coder: Compressor<'_>,
+    raw: &[u8],
+    current: &mut Vec<u8>,
+    cap: usize,
+    recycle: bool,
+) -> bool {
     let best = current.len();
     if best + cap <= current.capacity() {
         current.resize(best + cap, 0);
@@ -954,7 +1128,16 @@ fn bounded_trial(mut coder: Compressor<'_>, raw: &[u8], current: &mut Vec<u8>, c
     } else {
         let mut scratch = Vec::with_capacity(cap);
         if coder.compress_to_buffer(raw, &mut scratch).is_ok() {
-            *current = scratch;
+            if recycle {
+                // Parallel 4 MiB slots repeatedly need a full output buffer.
+                // Release the coder and keep the existing allocation rather
+                // than replacing it with a short-lived undersized winner.
+                drop(coder);
+                current.clear();
+                current.extend_from_slice(&scratch);
+            } else {
+                *current = scratch;
+            }
             return true;
         }
     }
@@ -1226,6 +1409,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lanes_only_replace_a_larger_patch_and_keep_the_full_tail() -> io::Result<()> {
+        let input = b"abcdefg!".repeat(165_536);
+        let mut raw = input;
+        raw.extend_from_slice(b"odd");
+        let mut patch = vec![7; 100];
+        assert!(!prefer_lanes(&raw, &mut patch)?);
+        assert_eq!(patch, [7; 100]);
+        patch.resize(raw.len(), 7);
+        assert!(prefer_lanes(&raw, &mut patch)?);
+        assert_eq!(patch[0], 8);
+        let decoded = zstd::bulk::decompress(&patch[1..], raw.len())?;
+        assert!(super::super::shuffle::inverse(&decoded, 8) == raw);
+        Ok(())
+    }
+
+    #[test]
+    fn structured_search_requires_consistent_code_or_markup() {
+        let mut source = b"let result = parse(value); ".repeat(1 << 16);
+        assert!(structured_text(&source));
+        assert!(!structured_text(&source[..65536]));
+        let len = source.len();
+        source[len / 4..len / 2].fill(0);
+        assert!(!structured_text(&source));
+        assert!(structured_text(&b"<p>value</p>".repeat(1 << 17)));
+        assert!(!structured_text(&b"0.1234567890123456,".repeat(1 << 16)));
+        assert!(!structured_text(&b"some ordinary words ".repeat(1 << 16)));
+    }
+
+    #[test]
     fn word_search_requires_large_consistent_text() {
         let mut data = b"some ordinary words ".repeat(1 << 17);
         assert!(word_text(&data));
@@ -1250,6 +1462,21 @@ mod tests {
         assert!(!long_decimals(&data));
     }
     #[test]
+    fn parallel_binary_winner_keeps_the_full_slot_and_exact_payload() -> io::Result<()> {
+        let raw = b"aaBBccDD".repeat(super::super::LARGE / 8);
+        let mut slot = Vec::with_capacity(zstd::zstd_safe::compress_bound(raw.len()));
+        slot.resize(raw.len() * 3 / 4, 42);
+        let mut reference = slot.clone();
+        let storage = slot.as_ptr();
+        binary_trial(&raw, &mut reference, false)?;
+        binary_trial(&raw, &mut slot, true)?;
+        assert_eq!(storage, slot.as_ptr());
+        assert_eq!(slot, reference);
+        assert_eq!(zstd::bulk::decompress(&slot, raw.len())?, raw);
+        Ok(())
+    }
+
+    #[test]
     fn binary_trial_uses_tail_room_or_moves_identical_winner() -> io::Result<()> {
         let raw = b"aaBBccDD".repeat(1 << 18);
         let best = raw.len() * 3 / 4;
@@ -1258,8 +1485,8 @@ mod tests {
         recycled.extend_from_slice(&tight);
         let old_tight = tight.as_ptr();
         let old_recycled = recycled.as_ptr();
-        binary_trial(&raw, &mut tight)?;
-        binary_trial(&raw, &mut recycled)?;
+        binary_trial(&raw, &mut tight, false)?;
+        binary_trial(&raw, &mut recycled, false)?;
         assert_ne!(old_tight, tight.as_ptr());
         assert_eq!(old_recycled, recycled.as_ptr());
         assert_eq!(tight, recycled);
@@ -1267,7 +1494,7 @@ mod tests {
         // Even an unsuccessful attempt in a spare tail must restore length.
         recycled.clear();
         recycled.extend_from_slice(&[1, 2, 3]);
-        binary_trial(&raw, &mut recycled)?;
+        binary_trial(&raw, &mut recycled, false)?;
         assert_eq!(recycled, [1, 2, 3]);
         Ok(())
     }
@@ -1276,10 +1503,10 @@ mod tests {
     fn binary_trial_preserves_shorter_input_and_can_roundtrip() -> io::Result<()> {
         let data = b"a123bcde".repeat(1 << 17);
         let mut packed = vec![1, 2, 3];
-        binary_trial(&data, &mut packed)?;
+        binary_trial(&data, &mut packed, false)?;
         assert_eq!(packed, [1, 2, 3]);
         packed.resize(data.len(), 0);
-        binary_trial(&data, &mut packed)?;
+        binary_trial(&data, &mut packed, false)?;
         assert_eq!(zstd::bulk::decompress(&packed, data.len())?, data);
         Ok(())
     }
@@ -1570,6 +1797,26 @@ mod tests {
         assert!(encoded.len() < raw.len());
         assert_eq!(zstd::bulk::decompress(&encoded, raw.len())?, raw);
         Ok(())
+    }
+
+    #[test]
+    fn marker_index_keeps_first_offsets_even_on_collisions() {
+        // Sixteen anchors allocate 64 slots. Force eight distinct words
+        // and one miss into the same slot, with a duplicate of each hit.
+        let keys: Vec<_> = (0u64..)
+            .filter(|&key| Markers::hash(key) & 63 == 0)
+            .take(9)
+            .collect();
+        let mut ordered = Vec::new();
+        for (i, &key) in keys[..8].iter().enumerate() {
+            ordered.extend([(key, 2 * i), (key, 2 * i + 1)]);
+        }
+        let index = Markers::new(ordered);
+        assert_eq!(index.overflow.len(), 7);
+        for (i, &key) in keys.iter().enumerate() {
+            let expected = (i < 8).then_some(2 * i);
+            assert_eq!(index.lookup(key, Markers::hash(key)), expected);
+        }
     }
 
     #[test]

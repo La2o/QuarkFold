@@ -453,5 +453,21 @@
   "Choose the damaged file": "Beschädigte Datei wählen",
   "Recovery records": "Wiederherstellungsdaten",
   "Choose matching recovery records": "Passende Wiederherstellungsdaten wählen",
-  "Save the repaired file under a new name": "Reparierte Datei unter neuem Namen speichern"
+  "Save the repaired file under a new name": "Reparierte Datei unter neuem Namen speichern",
+  "Open file": "Datei öffnen",
+  "Opening file…": "Datei wird geöffnet…",
+  "This file type cannot be opened directly. Extract it first.": "Dieser Dateityp lässt sich nicht direkt öffnen. Entpacken Sie die Datei zuerst.",
+  "This archive does not support opening a single file. Extract it first.": "Einzelne Dateien lassen sich in diesem Archiv nicht direkt öffnen. Entpacken Sie zuerst das Archiv.",
+  "Files larger than 64 MiB must be extracted first.": "Dateien über 64 MiB müssen zuerst entpackt werden.",
+  "Only supported documents can be opened directly": "Nur unterstützte Dokumente lassen sich direkt öffnen",
+  "This file is too large to open directly": "Diese Datei ist zum direkten Öffnen zu groß",
+  "Unexpected archive contents": "Unerwarteter Archivinhalt",
+  "Cannot open this file with the default app": "Diese Datei lässt sich mit der Standard-App nicht öffnen",
+  "This file does not match its extension": "Der Dateiinhalt passt nicht zur Dateiendung",
+  "Cannot prepare a private temporary folder": "Ein privater temporärer Ordner konnte nicht eingerichtet werden",
+  "Open with the default app?": "Mit der Standard-App öffnen?",
+  "Only open files you trust. Documents can contain active content.": "Öffnen Sie nur Dateien, denen Sie vertrauen. Dokumente können aktive Inhalte enthalten.",
+  "A temporary copy stays on this computer until cleanup. Edits will not change the archive.": "Eine temporäre Kopie bleibt bis zur Bereinigung auf diesem Computer. Änderungen haben keinen Einfluss auf das Archiv.",
+  "Wait for the current job to finish before opening a file.": "Warten Sie, bis der laufende Auftrag abgeschlossen ist, bevor Sie eine Datei öffnen.",
+  "Opened a temporary copy. Edits will not change the archive.": "Temporäre Kopie geöffnet. Das Archiv bleibt unverändert."
 }

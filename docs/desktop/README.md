@@ -19,6 +19,14 @@ Sorting keeps children under their folder. Search shows full paths across the ar
 
 [Light theme](tree-light.png) · Development preview using example names and sizes
 
+### Open a file inside an archive
+
+Double-click a PDF, Word document (.docx), Excel workbook (.xlsx), PowerPoint presentation (.pptx), plain text file, or PNG, JPEG, GIF or WebP image. QuarkFold checks a single file and opens a temporary copy with the default app for that extension. Change the association in your operating system's default app settings. For downloaded or protected archives, confirm that you trust the file before opening it.
+
+Use **Save As** in the viewer to keep edits. Changes to the temporary copy do not update the archive. The temporary file is unencrypted even if the archive has a password. QuarkFold tries to remove it on startup once it is 24 hours old and retries locked files on later startups. The copy keeps the Windows download warning mark.
+
+ZIP and indexed QFold can go directly to a file. TAR and its compressed variants, 7z, RAR and CAB may need to read the entire archive. Only the selected file is saved. For older unindexed QFold archives, other file types or files larger than 64 MiB, extract first. Only open documents from sources you trust.
+
 ## Make your first archive
 
 1. Select files or folders in the main QuarkFold window, then click **Add**. Hold **Ctrl** while clicking to select several folders. You can also drag a folder into QuarkFold.

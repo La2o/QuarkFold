@@ -1,4 +1,6 @@
-use quarkfold_engine::{Job, PasswordRejected, PasswordRequired, create, extract, list, test};
+use quarkfold_engine::{
+    Job, PasswordRejected, PasswordRequired, create, extract, extract_member, list, test,
+};
 use std::{fs, process::Command};
 use zip::HasZipMetadata;
 
@@ -60,6 +62,14 @@ fn encrypted_formats_require_passwords_and_restore_files() -> anyhow::Result<()>
         assert!(!denied.is::<PasswordRejected>() && !denied.is::<PasswordRequired>());
         assert!(!out.exists());
         assert_eq!(test(&archive, &job)?, original);
+        let member = dir.path().join(format!("member-{ext}"));
+        let name = "sample/秘密.txt";
+        let size = data.len() as u64;
+        let error = extract_member(&archive, &member, name, size, &plain).unwrap_err();
+        assert!(error.is::<PasswordRequired>());
+        extract_member(&archive, &member, name, size, &job)?;
+        assert_eq!(fs::read_to_string(member.join(name))?, data);
+        assert_eq!(fs::read_dir(member.join("sample"))?.count(), 1);
         assert_eq!(extract(&archive, &out, &job)?, original);
         assert!(out.join("sample/empty").is_dir());
         assert_eq!(fs::read_to_string(out.join("sample/秘密.txt"))?, data);

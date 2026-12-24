@@ -453,5 +453,21 @@
   "Choose the damaged file": "Choisir le fichier endommagé",
   "Recovery records": "Données de récupération",
   "Choose matching recovery records": "Choisir les données de récupération correspondantes",
-  "Save the repaired file under a new name": "Enregistrer le fichier réparé sous un nouveau nom"
+  "Save the repaired file under a new name": "Enregistrer le fichier réparé sous un nouveau nom",
+  "Open file": "Ouvrir le fichier",
+  "Opening file…": "Ouverture du fichier…",
+  "This file type cannot be opened directly. Extract it first.": "Ce type de fichier ne peut pas être ouvert directement. Extrayez-le d’abord.",
+  "This archive does not support opening a single file. Extract it first.": "Cette archive ne permet pas d’ouvrir un fichier séparément. Extrayez d’abord l’archive.",
+  "Files larger than 64 MiB must be extracted first.": "Extrayez d’abord les fichiers de plus de 64 Mio.",
+  "Only supported documents can be opened directly": "Seuls les documents pris en charge peuvent être ouverts directement",
+  "This file is too large to open directly": "Ce fichier est trop volumineux pour être ouvert directement",
+  "Unexpected archive contents": "Contenu de l’archive inattendu",
+  "Cannot open this file with the default app": "Impossible d’ouvrir ce fichier avec l’application par défaut",
+  "This file does not match its extension": "Le contenu du fichier ne correspond pas à son extension",
+  "Cannot prepare a private temporary folder": "Impossible de préparer un dossier temporaire privé",
+  "Open with the default app?": "Ouvrir avec l’application par défaut ?",
+  "Only open files you trust. Documents can contain active content.": "N’ouvrez que des fichiers de confiance. Les documents peuvent comporter des éléments actifs.",
+  "A temporary copy stays on this computer until cleanup. Edits will not change the archive.": "Une copie temporaire reste sur cet ordinateur jusqu’au nettoyage. Les modifications n’affecteront pas l’archive.",
+  "Wait for the current job to finish before opening a file.": "Attendez la fin de la tâche en cours avant d’ouvrir un fichier.",
+  "Opened a temporary copy. Edits will not change the archive.": "Copie temporaire ouverte. L’archive reste intacte."
 }

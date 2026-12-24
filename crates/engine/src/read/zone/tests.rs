@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Job, create, extract, extract_selected, list};
+use crate::{Job, create, extract, extract_member, extract_selected, list};
 use std::fs;
 
 #[test]
@@ -47,6 +47,13 @@ fn staged_extraction_propagates_download_zones_only() -> Result<()> {
         }
         assert_eq!(fs::read(out.join("folder/notes.txt"))?, b"read me");
         assert_eq!(fs::read(stream(&archive))?, source);
+        let member = root.path().join(format!("member-{format}"));
+        extract_member(&archive, &member, "folder/notes.txt", 7, &job)?;
+        assert_eq!(
+            fs::read(stream(&member.join("folder/notes.txt")))?,
+            INTERNET
+        );
+        assert_eq!(fs::read_dir(member.join("folder"))?.count(), 1);
     }
     Ok(())
 }
@@ -86,6 +93,10 @@ fn encrypted_selection_keeps_the_restricted_zone() -> Result<()> {
     extract_selected(&archive, &output, &["notes.txt".into()], &job)?;
     assert_eq!(fs::read(stream(&output.join("notes.txt")))?, RESTRICTED);
     assert!(!output.join("other.txt").try_exists()?);
+    let member = root.path().join("member");
+    extract_member(&archive, &member, "notes.txt", 3, &job)?;
+    assert_eq!(fs::read(stream(&member.join("notes.txt")))?, RESTRICTED);
+    assert!(!member.join("other.txt").try_exists()?);
     Ok(())
 }
 

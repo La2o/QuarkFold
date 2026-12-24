@@ -44,6 +44,7 @@ impl PasswordPrompt {
             Task::Extract(path, _) => (path, "Extract archive"),
             Task::ExtractSelected(path, ..) => (path, "Extract selected items"),
             Task::Open(path) => (path, "Open archive"),
+            Task::OpenMember(member) => (&member.archive, "Open file"),
             Task::Test(path) => (path, "Test archive"),
             _ => return Decision::Cancel,
         };
@@ -54,6 +55,14 @@ impl PasswordPrompt {
             ui.set_width(454.);
             dialog_title(ui, Icon::Lock, if creating {"Set a password"} else {"Password required"}, c);
             selection(ui, std::slice::from_ref(path), c);
+            // Some encrypted ZIPs expose their names and only ask for a
+            // password during extraction. Explain the copy before submission.
+            if let Task::OpenMember(member) = &self.task {
+                if !member.confirmed {
+                    member_notice(ui, member, c);
+                }
+                ui.colored_label(c.amber, tr(ui.ctx(), "Saves a temporary copy without password protection."));
+            }
             if creating {
                 match Format::detect(path) {
                     Ok(Format::Zip) => {

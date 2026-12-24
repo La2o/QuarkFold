@@ -22,6 +22,29 @@ pub(super) fn detect(raw: &[u8]) -> Option<usize> {
             best = (matches, stride);
         }
     }
+    // One repeated exponent byte per 64-bit value gives only about
+    // 120 matches in 960 bytes. Check separated samples so a weak period
+    // at the midpoint alone cannot trigger a full shuffle trial.
+    if best.1 == 0 && raw.len() >= 1 << 20 && adjacent < 32 {
+        let mut votes = 0;
+        for i in [1, 3, 5, 7] {
+            let pos = (raw.len() - 1024) * i / 8;
+            let sample = &raw[pos..pos + 1024];
+            let matches = |stride| {
+                sample[..1016]
+                    .iter()
+                    .zip(&sample[stride..])
+                    .filter(|(x, y)| x == y)
+                    .count()
+            };
+            if matches(8) >= 112 && matches(4) < 32 && matches(1) < 32 {
+                votes += 1;
+                if votes == 3 {
+                    return Some(8);
+                }
+            }
+        }
+    }
     (best.1 != 0).then_some(best.1)
 }
 
@@ -154,6 +177,27 @@ pub(super) fn inverse_into(raw: &[u8], stride: usize, out: &mut [u8]) {
     for i in 0..tail {
         out[rows * stride + i] = raw[offset(i) + rows];
     }
+}
+
+#[test]
+fn repeated_byte_in_eight_lanes_needs_several_samples() {
+    let mut seed = 1u64;
+    let mut input: Vec<_> = (0..1 << 20)
+        .map(|_| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 56) as u8
+        })
+        .collect();
+    assert_eq!(detect(&input), None);
+    for i in [1, 3, 5] {
+        let pos = (input.len() - 1024) * i / 8;
+        for byte in input[pos..pos + 1024].iter_mut().step_by(8) {
+            *byte = 0x40;
+        }
+        assert_eq!(detect(&input), (i == 5).then_some(8));
+    }
+    let lanes = forward(&input, 8);
+    assert_eq!(inverse(&lanes, 8), input);
 }
 
 #[test]

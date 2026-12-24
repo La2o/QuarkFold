@@ -28,7 +28,7 @@ pub(super) use password::PasswordPrompt;
 pub(super) use picker::Picker;
 pub(super) use presets::PresetPreview;
 pub(super) use queue::Queue;
-pub(super) use restore::Restore;
+pub(super) use restore::{ARCHIVE_CHANGED, Restore};
 use rtl::Flow;
 pub(super) use saved::Saved;
 pub(super) use space::Space;
@@ -226,6 +226,33 @@ fn primary(ui: &mut Ui, text: &str) -> bool {
     .on_hover_cursor(CursorIcon::PointingHand)
     .clicked()
 }
+
+fn member_notice(ui: &mut Ui, member: &Member, c: Palette) {
+    ui.add(Label::new(RichText::new(&member.name).strong()).truncate())
+        .on_hover_text(&member.name);
+    ui.colored_label(
+        c.amber,
+        tr(
+            ui.ctx(),
+            "Only open files you trust. Documents can contain active content.",
+        ),
+    );
+    ui.label(tr(
+        ui.ctx(),
+        "A temporary copy stays on this computer until cleanup. Edits will not change the archive.",
+    ));
+}
+
+fn supports_member(archive: &Path, indexed: bool) -> bool {
+    // Detecting the ambiguous legacy .qf suffix probes the file itself.
+    // Its supported indexed variants are already identified by the listing.
+    indexed
+        || (archive
+            .extension()
+            .is_some_and(|ext| !ext.eq_ignore_ascii_case("qf"))
+            && Format::detect(archive).is_ok_and(|format| format != Format::Qf))
+}
+
 fn frame(fill: Color32, pad: i8, line: Color32) -> Frame {
     Frame::new()
         .fill(fill)
@@ -552,7 +579,7 @@ impl App {
                         ui.add(
                             Label::new(RichText::new(tr(ctx, &self.message)).size(13.)).truncate(),
                         )
-                        .on_hover_text(&self.message);
+                        .on_hover_text(tr(ctx, &self.message));
                     });
                     if let Some(p) = &self.destination
                         && ui.link(tr(ctx, "Show files")).clicked()
@@ -680,6 +707,84 @@ impl App {
             .show(ctx, |ui| self.table(ctx, ui));
     }
 
+    fn begin_member(&mut self, ctx: &Context, index: usize) {
+        if !self.browser_ready() || self.queue.showing() {
+            return;
+        }
+        let (Some(archive), Some(entry)) = (&self.archive, self.rows.get(index)) else {
+            return;
+        };
+        if entry.dir {
+            return;
+        }
+        let reason = if self.queue.busy() {
+            Some("Wait for the current job to finish before opening a file.")
+        } else if !open_member::supported(&entry.name) {
+            Some("This file type cannot be opened directly. Extract it first.")
+        } else if entry.size > open_member::MAX_BYTES {
+            Some("Files larger than 64 MiB must be extracted first.")
+        } else if !supports_member(archive, self.archive_indexed) {
+            Some("This archive does not support opening a single file. Extract it first.")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            self.error = Some(tr(ctx, reason).to_owned());
+            return;
+        }
+        let Some(stamp) = self.archive_stamp else {
+            self.error = Some(tr(ctx, ARCHIVE_CHANGED).to_owned());
+            return;
+        };
+        // Use the clicked row's full member path, never a displayed leaf,
+        // a previously selected sibling, or a path on the local filesystem.
+        let member = Member {
+            archive: archive.clone(),
+            name: entry.name.clone(),
+            size: entry.size,
+            stamp,
+            confirmed: false,
+        };
+        if self.archive_protected {
+            self.member_prompt = Some(member);
+        } else {
+            self.start(ctx, Task::OpenMember(member));
+        }
+    }
+
+    fn confirm_member(&mut self, ctx: &Context, c: Palette) {
+        let Some(mut member) = self.member_prompt.take() else {
+            return;
+        };
+        let mut launch = false;
+        let mut cancel = false;
+        let response = dialog(ctx, "open-member", c).show(ctx, |ui| {
+            ui.set_width(454.);
+            dialog_title(ui, Icon::File, "Open with the default app?", c);
+            member_notice(ui, &member, c);
+            action_row(ui, |ui| {
+                launch = primary(ui, "Open file");
+                cancel = ui.button(tr(ctx, "Cancel")).clicked();
+            });
+        });
+        if cancel || response.should_close() {
+            self.message = "Cancelled".into();
+        } else if launch {
+            if self.browser_ready()
+                && !self.queue.busy()
+                && self.archive.as_ref() == Some(&member.archive)
+                && self.archive_stamp == Some(member.stamp)
+            {
+                member.confirmed = true;
+                self.start(ctx, Task::OpenMember(member));
+            } else {
+                self.message = "Cancelled".into();
+            }
+        } else {
+            self.member_prompt = Some(member);
+        }
+    }
+
     fn table(&mut self, ctx: &Context, ui: &mut Ui) {
         let c = Palette::new(self.dark);
         let flow = Flow::new(ctx);
@@ -713,6 +818,7 @@ impl App {
             };
         }
         let mut open = None;
+        let mut member_to_open = None;
         let mut expand = None;
         ui.spacing_mut().item_spacing.y = 0.;
         ScrollArea::vertical()
@@ -931,12 +1037,36 @@ impl App {
                         && (e.dir || archive.is_some())
                     {
                         open = Some((self.folder.join(&e.name), e.dir));
+                    } else if res.double_clicked()
+                        && packed
+                        && member
+                        && !e.dir
+                        && ctx.input(|i| i.modifiers == Modifiers::NONE)
+                    {
+                        member_to_open = Some(idx);
                     }
-                    res.on_hover_text(&e.name);
+                    if packed
+                        && member
+                        && !e.dir
+                        && res.hovered()
+                        && e.size <= open_member::MAX_BYTES
+                        && open_member::supported(&e.name)
+                        && self.archive.as_deref().is_some_and(|p| supports_member(p, self.archive_indexed))
+                    {
+                        res.on_hover_ui(|ui| {
+                            ui.label(&e.name);
+                            ui.small(tr(ctx, "A temporary copy stays on this computer until cleanup. Edits will not change the archive."));
+                        });
+                    } else {
+                        res.on_hover_text(&e.name);
+                    }
                 }
             });
         if let Some(id) = expand {
             self.toggle_branch(id);
+        }
+        if let Some(index) = member_to_open {
+            self.begin_member(ctx, index);
         }
         if let Some((path, dir)) = open {
             if dir {
@@ -962,6 +1092,8 @@ impl App {
             }
         } else if self.password_prompt.is_some() {
             self.password_dialog(ctx, c);
+        } else if self.member_prompt.is_some() {
+            self.confirm_member(ctx, c);
         } else if let Some(message) = self.error.clone() {
             let response = dialog(ctx, "error", c).show(ctx, |ui| {
                 ui.set_width(390.);
@@ -1369,6 +1501,57 @@ fn creation_actions_fit_the_minimum_window_in_both_themes() {
 }
 
 #[test]
+fn open_member_targets_only_the_clicked_row_and_respects_busy_state() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let ctx = Context::default();
+    let mut app = App::with_args(&ctx, std::iter::once(tmp.path().to_owned()));
+    let archive = tmp.path().join("sample.zip");
+    fs::write(&archive, [])?;
+    app.archive_stamp = App::archive_stamp(&archive);
+    app.archive = Some(archive.clone());
+    app.archive_protected = true;
+    app.rows = vec![
+        Entry {
+            name: "a".into(),
+            dir: true,
+            size: 0,
+        },
+        Entry {
+            name: "a/note.txt".into(),
+            dir: false,
+            size: 7,
+        },
+        Entry {
+            name: "b/note.txt".into(),
+            dir: false,
+            size: 9,
+        },
+    ];
+    app.selected.insert(1);
+    app.begin_member(&ctx, 0);
+    app.begin_member(&ctx, app.rows.len());
+    assert!(app.member_prompt.is_none() && app.running.is_none());
+    app.begin_member(&ctx, 2);
+    let target = app.member_prompt.take().unwrap();
+    assert_eq!(target.archive, archive);
+    assert_eq!(target.name, "b/note.txt");
+    assert_eq!(target.size, 9);
+    assert!(!target.confirmed);
+    app.queue.prompting = true;
+    app.begin_member(&ctx, 1);
+    assert!(app.error.take().is_some());
+    app.queue.prompting = false;
+    app.rows[1].size = open_member::MAX_BYTES + 1;
+    app.begin_member(&ctx, 1);
+    assert!(app.error.take().is_some());
+    app.archive = Some(tmp.path().join("unsupported.tar"));
+    app.begin_member(&ctx, 2);
+    assert!(app.error.is_some());
+    assert!(app.member_prompt.is_none() && app.running.is_none());
+    Ok(())
+}
+
+#[test]
 fn clearing_browser_selection_reopens_add_picker() {
     for keyboard in [true, false] {
         let ctx = Context::default();
@@ -1512,3 +1695,6 @@ fn logo_opens_creator_credit_at_compact_and_normal_widths() {
         assert!(app.about);
     }
 }
+
+#[cfg(test)]
+mod member_ui;

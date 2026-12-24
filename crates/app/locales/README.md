@@ -10,7 +10,7 @@ Choose the globe beside the theme button to switch languages immediately. Englis
 | Français | [French](fr.json) |
 | Deutsch | [German](de.json) |
 
-The badge counts selectable desktop languages. Coverage is partial. The browser, archive editor, progress estimates, queue controls, comparison tools and file tools include translations. Some engine messages, error details and job history still use English. Arabic mirrors the toolbar, navigation, file picker, dialog headers and action rows. Paths, filenames and measurements keep their original text. The CLI and Android preview have separate interfaces.
+The badge counts selectable desktop languages. Coverage is partial. The browser, archive editor, prompts for opening files in another app, progress estimates, queue controls, comparison tools and file tools include translations. Some engine messages, error details and job history still use English. Arabic mirrors the toolbar, navigation, file picker, dialog headers and action rows. Paths, filenames and measurements keep their original text. The CLI and Android preview have separate interfaces.
 
 ## Improve a translation
 

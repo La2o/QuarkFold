@@ -372,18 +372,21 @@ impl Scan<'_> {
         Ok(())
     }
 
-    pub(super) fn selected(&mut self, path: &Path, names: &[String]) -> Result<Summary> {
+    pub(super) fn selected(&mut self, path: &Path, selection: Selection<'_>) -> Result<Summary> {
         let file = self.open_archive(path)?;
         let packed = file.metadata()?.len();
         let mut file = protection::reader(BufReader::with_capacity(128 << 10, file), self.job)?;
         let dir = Directory::load(&mut file, self.job)?;
-        let wanted: HashSet<_> = names.iter().map(|s| s.trim_end_matches('/')).collect();
+        let wanted: HashSet<_> = match selection {
+            Selection::Paths(names) => names.iter().map(|s| s.trim_end_matches('/')).collect(),
+            Selection::Member { name, .. } => HashSet::from([name]),
+        };
         let mut roots = HashSet::new();
         let mut found = 0;
         for r in &dir.records {
             if wanted.contains(r.entry.name.as_str()) {
                 found += 1;
-                if r.entry.dir {
+                if r.entry.dir && matches!(selection, Selection::Paths(_)) {
                     roots.insert(r.entry.name.as_str());
                 }
             }
@@ -405,6 +408,16 @@ impl Scan<'_> {
             })
             .collect();
         let count = chosen.len();
+        if let Selection::Member { name, size } = selection {
+            // Copies and recipes reconstruct regular files. Never allow a
+            // directory, a future link kind or a different member to be staged.
+            ensure!(
+                matches!(chosen.as_slice(), [(_, r)]
+                    if !r.entry.dir && r.entry.name == name && r.entry.size == size
+                        && matches!(r.kind, Kind::File | Kind::Copy(_) | Kind::Recipe(_))),
+                "Expected one regular file with the selected name and size"
+            );
+        }
         // Directory::load checked the sum over all records. This subset can
         // only be smaller because each record occurs at most once.
         let bytes = chosen.iter().map(|(_, r)| r.entry.size).sum();
@@ -900,6 +913,51 @@ mod tests {
     }
 
     #[test]
+    fn member_requires_exact_file_and_size_before_staging() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("test.qfold");
+        let job = Job::default();
+        for signature in [indexed::MAGIC, indexed::V6] {
+            fs::write(&path, archive(signature, "nested/copy")?)?;
+            let stage = tempfile::tempdir_in(root.path())?;
+            for (name, size) in [
+                ("folder", 0),
+                ("folder/item/", 3),
+                ("folder/ITEM", 3),
+                ("missing", 3),
+                ("folder/item", 2),
+                ("folder/item", 4),
+            ] {
+                let mut scan = Scan::new(&job, Some(stage.path()), false);
+                let result = scan.selected(&path, Selection::Member { name, size });
+                assert!(result.is_err());
+                assert_eq!(fs::read_dir(stage.path())?.count(), 0);
+            }
+            let dest = stage.path().join("selected");
+            let summary = extract_member(&path, &dest, "nested/copy", 3, &job)?;
+            assert_eq!((summary.count, summary.bytes), (1, 3));
+            assert_eq!(fs::read(dest.join("nested/copy"))?, b"abc");
+            assert!(!dest.join("folder").exists());
+            assert!(extract_member(&path, &dest, "folder/item", 3, &job).is_err());
+            assert!(!dest.join("folder").exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn member_rolls_back_on_corrupt_payload() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("test.qfold");
+        let mut bytes = archive(indexed::V6, "other")?;
+        bytes[8 + 13] ^= 1;
+        fs::write(&path, bytes)?;
+        let dest = root.path().join("selected");
+        assert!(extract_member(&path, &dest, "other", 3, &Job::default()).is_err());
+        assert_eq!(fs::read_dir(root.path())?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
     fn indexed_visits_reuse_validated_records_and_count_selected_copies() -> Result<()> {
         let root = tempfile::tempdir()?;
         let path = root.path().join("test.qfold");
@@ -911,7 +969,7 @@ mod tests {
                 let stage = tempfile::tempdir_in(root.path())?;
                 let mut scan = Scan::new(&job, Some(stage.path()), false);
                 let result = if selected {
-                    scan.selected(&path, &["other".into()])?
+                    scan.selected(&path, Selection::Paths(&["other".into()]))?
                 } else {
                     scan.run(&path)?
                 };
@@ -963,6 +1021,7 @@ mod tests {
             }
             assert!(extract(&path, &dest, &job).is_err());
             assert!(extract_selected(&path, &dest, &["folder".into()], &job).is_err());
+            assert!(extract_member(&path, &dest, "folder/item", 3, &job).is_err());
             assert_eq!(fs::read_dir(root.path())?.count(), 1);
         }
         let job = Job::default();
