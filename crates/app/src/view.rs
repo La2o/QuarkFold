@@ -1544,7 +1544,14 @@ fn open_member_targets_only_the_clicked_row_and_respects_busy_state() -> anyhow:
     app.rows[1].size = open_member::MAX_BYTES + 1;
     app.begin_member(&ctx, 1);
     assert!(app.error.take().is_some());
-    app.archive = Some(tmp.path().join("unsupported.tar"));
+    for ext in ["tar", "tar.gz", "7z", "rar", "cab"] {
+        app.archive = Some(tmp.path().join(format!("supported.{ext}")));
+        app.begin_member(&ctx, 2);
+        assert_eq!(app.member_prompt.take().unwrap().name, "b/note.txt");
+        assert!(app.error.is_none());
+    }
+    app.archive_indexed = false;
+    app.archive = Some(tmp.path().join("legacy.qfold"));
     app.begin_member(&ctx, 2);
     assert!(app.error.is_some());
     assert!(app.member_prompt.is_none() && app.running.is_none());
