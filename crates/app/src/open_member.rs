@@ -45,6 +45,33 @@ pub(super) fn supported(name: &str) -> bool {
     extension(name).is_some()
 }
 
+// A browser row may include its expanded parent folders. Check the final
+// component only. Archive member names still go through extension in full.
+pub(super) fn local_supported(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(supported)
+}
+
+pub(super) fn open_local(path: &Path, job: &Job) -> Result<()> {
+    let ext = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(extension)
+        .context("QuarkFold cannot open this file type directly.")?;
+    let path = std::path::absolute(path)?;
+    let meta = fs::symlink_metadata(&path)?;
+    ensure!(
+        ordinary(&meta) && meta.is_file(),
+        "Only regular files can be opened directly."
+    );
+    check_header(&path, ext)?;
+    ensure!(!job.cancelled.load(Ordering::Acquire), "Cancelled");
+    // Use the original local file, retaining its OS download warning and
+    // associations. The archive-only extraction size limit does not apply.
+    launch(&path).context("Cannot open this file with the default app")
+}
+
 // Run only on a worker. Any zone stream (even malformed) warrants a
 // warning. Actual mark propagation happens inside the extraction engine.
 #[cfg(windows)]
@@ -410,6 +437,51 @@ mod tests {
         ] {
             assert!(!supported(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn local_documents_are_checked_before_launch() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let parent = root.path().join("folder with spaces");
+        fs::create_dir(&parent)?;
+        let file = parent.join("report.PDF");
+        let job = Job::default();
+        assert!(local_supported(&file));
+        assert_eq!(
+            open_local(&parent.join("report.pdf.exe"), &job)
+                .unwrap_err()
+                .to_string(),
+            "QuarkFold cannot open this file type directly."
+        );
+        let folder = parent.join("folder.pdf");
+        fs::create_dir(&folder)?;
+        assert_eq!(
+            open_local(&folder, &job).unwrap_err().to_string(),
+            "Only regular files can be opened directly."
+        );
+        fs::write(&file, b"MZtest")?;
+        assert_eq!(
+            open_local(&file, &job).unwrap_err().to_string(),
+            "This file does not match its extension"
+        );
+        let pdf = b"%PDF-1.4\nexample\n";
+        fs::write(&file, pdf)?;
+        #[cfg(unix)]
+        {
+            let link = parent.join("link.pdf");
+            std::os::unix::fs::symlink(&file, &link)?;
+            assert_eq!(
+                open_local(&link, &job).unwrap_err().to_string(),
+                "Only regular files can be opened directly."
+            );
+        }
+        job.cancel();
+        assert_eq!(
+            open_local(&file, &job).unwrap_err().to_string(),
+            "Cancelled"
+        );
+        assert_eq!(fs::read(&file)?, pdf);
+        Ok(())
     }
 
     #[test]

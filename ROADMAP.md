@@ -21,6 +21,10 @@
 - [ ] Confirm memory and throughput on a quiet eight-core host. Existing-archive and immediately-after-creation results differ. Track one-worker and eight-worker cases separately. Continue to keep v7 in the lab.
 - [ ] Validate Windows signing and migration with a trusted certificate and an actual declined prompt. Finish translating engine errors and job history. Review Arabic mixed-script layout with native speakers. Physical Android testing is outside this pass.
 
+## Desktop fixes since 0.15.0 (unreleased)
+
+- [x] [Open local documents](docs/desktop/README.md#open-a-local-document-development-build) in the system's default app. On Windows the development build opened a PDF from Downloads. The desktop tests cover a folder containing just one PDF, selection across rows, unsupported files and opening an archive member in both themes at minimum size. The local file stays in place. Archive members still use temporary copies.
+
 ## 0.15.0 · Open files from archives and improve Balanced
 
 - [x] [Study 7-Zip Normal and QFold Balanced on Silesia](benchmarks/why-7zip/README.md). The fast parser cost 7-Zip 3,907,181 bytes with BT4 held constant. Sorting changed nothing on that corpus. Linux execute bits changed automatic filter selection. All 79 archive restores and 408 candidate payload checks passed. The frame study estimates possible savings only.

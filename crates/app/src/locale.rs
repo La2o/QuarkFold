@@ -110,6 +110,8 @@ pub fn tr<'a>(ctx: &Context, key: &'a str) -> &'a str {
 // Only translate known application messages. A system error can include
 // filenames, localized OS diagnostics or a second error separated by ": ".
 const OPEN_ERRORS: &[&str] = &[
+    "QuarkFold cannot open this file type directly.",
+    "Only regular files can be opened directly.",
     "Only supported documents can be opened directly",
     "This file is too large to open directly",
     "Unexpected archive contents",
@@ -220,11 +222,13 @@ mod tests {
     }
 
     #[test]
-    fn open_member_messages_and_errors_preserve_system_details() {
+    fn open_file_messages_and_errors_preserve_system_details() {
         let ctx = Context::default();
         let labels = [
             "Open file",
             "Opening file…",
+            "File opened in the default app.",
+            "Double-click to open the original file in your default app.",
             "Opened a temporary copy. Edits will not change the archive.",
             "This file type cannot be opened directly. Extract it first.",
             "This archive does not support opening a single file. Extract it first.",
@@ -252,7 +256,7 @@ mod tests {
                 );
                 assert_eq!(open_error(&ctx, key), tr(&ctx, key));
             }
-            // Valid catalog labels are not necessarily member errors.
+            // Valid catalog labels are not necessarily file opening errors.
             for raw in ["Open file", "Open file: sample.pdf", "document.pdf"] {
                 assert_eq!(open_error(&ctx, raw), raw);
             }
