@@ -1,0 +1,7 @@
+execute_bits,input,input_bytes,cpus,setting,archive_bytes,codec,blocks,header_bytes,sha256,verified
+1,silesia,211938580,8,normal,49267036,LZMA2:25 BCJ,2,418,f695ab9d5047a35490431d6fd6bbd02951bc3db665fe55dfdc884cc0b024f281,yes
+1,silesia,211938580,8,no-filter,49597382,LZMA2:25,1,406,162b4d7f0472d675400180a6060f9cc32410630185cbd5da908bcd2e553c642b,yes
+1,silesia,211938580,8,qfold,55848519,v6,,,9f79201b1c7807a823de5f707d8daba92413bbdb6ac3b47ac7f1abd65c4a93cb,yes
+0,silesia,211938580,8,normal,49597382,LZMA2:25,1,406,8d03de1c1aabdeefed648539fcd437e45fe69eb793f9cd13835ab540eb105a3c,yes
+0,silesia,211938580,8,no-filter,49597382,LZMA2:25,1,406,8d03de1c1aabdeefed648539fcd437e45fe69eb793f9cd13835ab540eb105a3c,yes
+0,silesia,211938580,8,qfold,55848519,v6,,,9f79201b1c7807a823de5f707d8daba92413bbdb6ac3b47ac7f1abd65c4a93cb,yes
