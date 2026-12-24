@@ -3,12 +3,22 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from audit import inspect
-from run_unique import commands, inventory, METHODS
+from run_unique import commands, inventory, METHODS, seven_method
 
 
 class UniqueInputs(unittest.TestCase):
+    @patch("run_unique.subprocess.run")
+    def test_archive_method_excludes_member_details(self, run):
+        members = b"----------\nPath = sample\nMethod = LZMA2:22\n"
+        run.return_value.stdout = b"Method = LZMA2:25 BCJ\r\n" + members
+        self.assertEqual(seven_method("sample.7z"), "LZMA2:25 BCJ")
+        run.return_value.stdout = members
+        with self.assertRaises(ValueError):
+            seven_method("sample.7z")
+
     def test_no_repeated_data(self):
         with tempfile.TemporaryDirectory() as tmp:
             a, b = (Path(tmp, x) for x in ("first", "next"))
