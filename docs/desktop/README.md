@@ -19,9 +19,9 @@ Sorting keeps children under their folder. Search shows full paths across the ar
 
 [Light theme](tree-light.png) · Development preview using example names and sizes
 
-### Open a local document (development build)
+### Open a local document
 
-Double-click a PDF or another [supported document or image](#open-a-file-inside-an-archive) in the folder browser to open the **original file** with your system's default app. This works in an expanded folder and in search results. Saving changes in the viewer can change the original. QuarkFold 0.15.0 only opens these documents from inside archives.
+Double-click a PDF or another [supported document or image](#open-a-file-inside-an-archive) in the folder browser to open the **original file** with your system's default app. This works in an expanded folder and in search results. Saving changes in the viewer can change the original. On Windows, QuarkFold follows your double-click speed setting.
 
 ### Open a file inside an archive
 
