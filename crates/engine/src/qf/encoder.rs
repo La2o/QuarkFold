@@ -966,7 +966,17 @@ mod tests {
                 format!("A letter from street number {i}, received today.\n").into_bytes()
             })
             .collect();
-        let parts = [&binary, &edited, &text, &binary];
+        // Exercise the same large-frame choices in the Balanced trial
+        // inside Small, including the transition back from a binary frame.
+        let mixed = binary
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|b| [0, b[0], b[1], 0xfe])
+            .collect::<Vec<_>>()
+            .repeat(4);
+        let markup = b"<li>word</li> ".repeat(BLOCK.div_ceil(14));
+        let parts: [&[u8]; 6] = [&binary, &edited, &text, &binary, &mixed, &markup[..BLOCK]];
         let expected: Vec<_> = parts.iter().flat_map(|p| p.iter().copied()).collect();
         let write = |level, threads| -> anyhow::Result<Vec<_>> {
             let mut encoded = vec![];
