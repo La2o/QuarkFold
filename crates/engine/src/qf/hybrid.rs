@@ -993,7 +993,7 @@ fn packet_encoder() -> io::Result<Compressor<'static>> {
 }
 
 // Some large binary frames contain distant short repeats. Give these a
-// full-frame window, with a short lazy search and a hard 1% savings floor.
+// full-frame window, with a short lazy search and a 0.5% savings floor.
 // Keep the original stream if the alternative misses or does not fit.
 pub(super) fn binary_trial(raw: &[u8], packed: &mut Vec<u8>, parallel: bool) -> io::Result<()> {
     let best = packed.len();
@@ -1001,12 +1001,12 @@ pub(super) fn binary_trial(raw: &[u8], packed: &mut Vec<u8>, parallel: bool) -> 
     let recycle = parallel
         && raw.len() == super::LARGE
         && packed.capacity() >= zstd::zstd_safe::compress_bound(raw.len());
-    bounded_trial(coder, raw, packed, best - best.div_ceil(100), recycle);
+    bounded_trial(coder, raw, packed, best - best.div_ceil(200), recycle);
     Ok(())
 }
 
 fn text_coder(
-    decimal: bool,
+    chain: u32,
     hash: u32,
     search: u32,
     min_match: u32,
@@ -1017,7 +1017,7 @@ fn text_coder(
     for parameter in [
         ContentSizeFlag(false),
         WindowLog(22),
-        ChainLog(if decimal { 15 } else { 20 }),
+        ChainLog(chain),
         HashLog(hash),
         SearchLog(search),
         MinMatch(min_match),
@@ -1027,6 +1027,37 @@ fn text_coder(
         deep.set_parameter(parameter)?;
     }
     Ok(deep)
+}
+
+// A longer match table doubles the encoder's chain storage from 4 to 8 MiB.
+// Require consistent evidence before spending that memory or changing how
+// we parse numbers. The decoder window and frame boundaries stay the same.
+fn consistent_samples(raw: &[u8], matches: impl Fn(&[u8]) -> bool) -> bool {
+    raw.len() >= 2 << 20
+        && [1, 3, 5, 7].iter().all(|i| {
+            let start = (raw.len() - 1024) * i / 8;
+            matches(&raw[start..start + 1024])
+        })
+}
+
+fn word_coder(raw: &[u8]) -> io::Result<Compressor<'static>> {
+    let markup = consistent_samples(raw, |s| {
+        memchr::memmem::find_iter(s, b"</").nth(7).is_some()
+    });
+    text_coder(if markup { 21 } else { 20 }, 19, 5, 6, 96)
+}
+
+fn mixed_binary(raw: &[u8]) -> bool {
+    consistent_samples(raw, |s| {
+        memchr::memchr_iter(0, s).nth(31).is_some()
+            && s.iter().filter(|b| !b.is_ascii()).nth(31).is_some()
+    })
+}
+
+fn numeric_fields(raw: &[u8]) -> bool {
+    consistent_samples(raw, |s| {
+        s.is_ascii() && !s.contains(&0) && s.iter().filter(|b| b.is_ascii_digit()).count() >= 768
+    })
 }
 
 impl Task {
@@ -1059,9 +1090,9 @@ impl Task {
         // search, just as the ordinary two-pass route does.
         *idle = None;
         let mut coder = if word {
-            text_coder(false, 19, 5, 6, 96)?
+            word_coder(raw)?
         } else {
-            text_coder(false, 18, 4, 5, 64)?
+            text_coder(20, 18, 4, 5, 64)?
         };
         out.clear();
         out.reserve_exact(raw.len() / 2);
@@ -1083,17 +1114,24 @@ pub(super) fn refine(raw: &[u8], current: &mut Vec<u8>) -> io::Result<bool> {
     if !deep_candidate(raw.len(), best) {
         return Ok(false);
     }
-    let decimal = long_decimals(raw);
-    let (hash, search, min_match, target) = if decimal {
-        (12, 6, 5, 64)
+    let deep = if long_decimals(raw) {
+        text_coder(15, 12, 6, 5, 64)?
     } else if word_text(raw) {
-        (19, 5, 6, 96)
+        word_coder(raw)?
     } else if structured_text(raw) {
-        (18, 4, 5, 64)
+        text_coder(20, 18, 4, 5, 64)?
+    } else if mixed_binary(raw) {
+        // Keep five-byte matches. Shorter matches shrink many executables
+        // but leave the reader with substantially more copies to perform.
+        text_coder(21, 19, 4, 5, 256)?
+    } else if numeric_fields(raw) {
+        use zstd::zstd_safe::{CParameter::Strategy, Strategy::ZSTD_btultra};
+        let mut coder = text_coder(20, 19, 4, 6, 256)?;
+        coder.set_parameter(Strategy(ZSTD_btultra))?;
+        coder
     } else {
-        (19, 4, 5, 48)
+        text_coder(20, 19, 4, 5, 48)?
     };
-    let deep = text_coder(decimal, hash, search, min_match, target)?;
     // We have already paid for the deep search. Keep improvements of at
     // least one percent on compressible frames, with no extra trial.
     Ok(bounded_trial(
@@ -1448,6 +1486,21 @@ mod tests {
         assert!(word_text(&b"<li>text</li>".repeat(1 << 18)));
         assert!(!word_text(&b"let id = f(a, b); ".repeat(1 << 17)));
         assert!(!word_text(&b"0.1234567890123456,".repeat(1 << 17)));
+    }
+
+    #[test]
+    fn large_frame_probes_require_consistent_data() {
+        let mut binary = [0, 128, 10, 32].repeat(1 << 19);
+        assert!(mixed_binary(&binary));
+        assert!(!mixed_binary(&binary[..1 << 20]));
+        assert!(!numeric_fields(&binary));
+        binary[1 << 19..1 << 20].fill(0);
+        assert!(!mixed_binary(&binary));
+        let mut digits = b"1234567,".repeat(1 << 18);
+        assert!(numeric_fields(&digits));
+        assert!(!mixed_binary(&digits));
+        digits[1 << 19..1 << 20].fill(0);
+        assert!(!numeric_fields(&digits));
     }
 
     #[test]

@@ -72,7 +72,7 @@ impl Cache {
         use std::fmt::Write;
         let mut name = format!("v6-{level}-");
         if matches!(level, 3..=5 | 12) {
-            name.push_str("search6-");
+            name.push_str("search7-");
         }
         // Older Small records did not compare the Balanced payload.
         if level == 12 {

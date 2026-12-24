@@ -6,6 +6,21 @@ use crate::protection::ReadSeek;
 use io::{Seek, SeekFrom};
 use std::{cell::RefCell, rc::Rc};
 
+fn payload_buffer_capacity(dir: &Directory) -> usize {
+    // The underlying reader already buffers small reads. If every packed
+    // frame fills a refill, reading ahead for a short header just adds a
+    // large copy. Keep the existing average-size cutoff for mixed frames.
+    const READ_AHEAD: usize = 256 << 10;
+    let bulk = dir.hybrid
+        && (dir.end >= (dir.frames.len() as u64) * (512 << 10)
+            || dir.frames.iter().all(|f| f.packed as usize >= READ_AHEAD));
+    if dir.frames.len() <= 1 || bulk {
+        8 << 10
+    } else {
+        READ_AHEAD
+    }
+}
+
 #[cfg(windows)]
 const WIDE_TREE: usize = 1024;
 
@@ -200,16 +215,7 @@ impl Scan<'_> {
         }
         self.job.total.store(total, Relaxed);
         self.read_totals(dir.records.len(), || Some(total));
-        // The underlying reader already buffers small reads. For large
-        // payloads, a 256 KiB refill for each short frame header would copy
-        // most of that refill into a second buffer. Keep read-ahead for
-        // small packed frames where one refill covers multiple entries.
-        let bulk = dir.hybrid && dir.end >= (dir.frames.len() as u64) * (512 << 10);
-        let capacity = if dir.frames.len() <= 1 || bulk {
-            8 << 10
-        } else {
-            256 << 10
-        };
+        let capacity = payload_buffer_capacity(&dir);
         let workers = self.job.options.qfold_workers(true);
         #[cfg(windows)]
         let parallel_dirs = self.stage.filter(|_| {
@@ -602,6 +608,30 @@ impl Read for Ranges<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn payload_read_ahead_depends_on_packed_frame_sizes() {
+        let frame = Frame {
+            raw: 1 << 20,
+            packed: 256 << 10,
+            crc: 0,
+        };
+        let mut dir = Directory {
+            hybrid: true,
+            records: Vec::new(),
+            frames: vec![frame; 2],
+            end: 512 << 10,
+        };
+        assert_eq!(payload_buffer_capacity(&dir), 8 << 10);
+        dir.hybrid = false;
+        assert_eq!(payload_buffer_capacity(&dir), 256 << 10);
+        dir.hybrid = true;
+        dir.frames[0].packed -= 1;
+        assert_eq!(payload_buffer_capacity(&dir), 256 << 10);
+        dir.frames[1].packed += (512 << 10) + 1;
+        dir.end = 1 << 20;
+        assert_eq!(payload_buffer_capacity(&dir), 8 << 10);
+    }
 
     // Used by benchmarks/v6-real/low_write.py with a locally generated
     // archive. Read the input once outside the timer. No files are staged.

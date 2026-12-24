@@ -242,10 +242,10 @@ impl Write for Target<'_> {
         if data.len() as u64 > self.remaining {
             return Err(io::Error::other("Entry is larger than declared"));
         }
-        // A short indexed file normally arrives in one verified slice.
-        // Allocate its buffer only for split entries, before the first
-        // fragment, so even one-byte frames still coalesce into one write.
-        if data.len() as u64 != self.remaining
+        // Large writes already bypass an empty BufWriter. Allocate only
+        // when a small fragment can be combined with a later write.
+        if data.len() < TARGET_BUFFER
+            && data.len() as u64 != self.remaining
             && !data.is_empty()
             && self.file.as_ref().is_some_and(|f| f.capacity() == 0)
             && let Some(empty) = self.file.take()
@@ -463,14 +463,9 @@ impl<'a> Scan<'a> {
             .as_deref()
             .map(create)
             .transpose()?
-            // A complete short entry bypasses BufWriter's copy. Start
-            // with no allocation and let Target buffer fragmented writes.
+            // Let Target allocate only when indexed writes need coalescing.
             .map(|f| {
-                let capacity = if self.indexed && size <= TARGET_BUFFER as u64 {
-                    0
-                } else {
-                    TARGET_BUFFER
-                };
+                let capacity = if self.indexed { 0 } else { TARGET_BUFFER };
                 BufWriter::with_capacity(capacity, f)
             });
         let mut target = Target {
@@ -925,9 +920,37 @@ fn short_indexed_files_buffer_only_split_writes() -> Result<()> {
         assert!(to.write_all(b"!").is_err());
         Ok(())
     })?;
+    let large = (2 * TARGET_BUFFER + 4) as u64;
+    scan.visit("large", large, false, None, |to| {
+        to.write_all(&bytes)?;
+        to.write_all(&bytes)?;
+        assert_eq!(capacity(to), 0);
+        to.write_all(b"tail")?;
+        assert_eq!(capacity(to), 0);
+        Ok(())
+    })?;
+    scan.visit("mixed", large, false, None, |to| {
+        to.write_all(&bytes)?;
+        assert_eq!(capacity(to), 0);
+        to.write_all(b"part")?;
+        assert_eq!(capacity(to), TARGET_BUFFER);
+        to.write_all(&bytes)?;
+        Ok(())
+    })?;
+    assert_eq!(
+        fs::read(root.path().join("large"))?,
+        [&bytes[..], &bytes, b"tail"].concat()
+    );
+    assert_eq!(
+        fs::read(root.path().join("mixed"))?,
+        [&bytes[..], b"part", &bytes].concat()
+    );
     assert_eq!(fs::read(root.path().join("whole"))?, bytes);
     assert_eq!(fs::read(root.path().join("split"))?, b"data");
-    assert_eq!(job.done.load(Relaxed), (TARGET_BUFFER + 4) as u64);
+    assert_eq!(
+        job.done.load(Relaxed),
+        (TARGET_BUFFER + 4) as u64 + 2 * large
+    );
     Ok(())
 }
 
