@@ -1,6 +1,6 @@
 # QuarkFold benchmarks
 
-[**Development** · Balanced on 751 distinct files](unique-v6/README.md) · [All creation and extraction speeds](unique-v6/RESULTS.md)
+[**Development** · Balanced on 751 distinct files](balanced-18/README.md) · [All creation and extraction speeds](balanced-18/RESULTS.md) · [Previous comparison](unique-v6/README.md)
 
 [**0.14.0 benchmarks** · Mixed backup, Silesia and Canterbury](presets/0140/README.md)
 

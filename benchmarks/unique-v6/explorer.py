@@ -83,7 +83,7 @@ details{border-top:1px solid var(--line);margin-top:18px;padding:15px 0}summary{
 <p class="hint">Green checks mark the best visible result in each category. Select any column to sort. Lower times and smaller archives are better. Higher rates are faster.</p>
 <p class="hint">* Peak RSS is the median process peak. For TAR with external filters, GNU time reports a per-process peak, so memory across processes can be higher. TAR.Snappy runs in QuarkFold.</p>
 <details open><summary>How to read these results</summary><div class="notes">
-<p><b>Matched settings.</b> Development build 282a419 uses QFold v6 Balanced. Its prior build is f19dd20. Balanced, 7-Zip Normal and RAR Normal target general use. Normal 7-Zip uses solid LZMA2 with type sorting off. The sorted variant turns it on. ZIP uses 7-Zip Deflate. PPMd is a separate solid 7-Zip method.</p>
+<p><b>Matched settings.</b> Development build @@CANDIDATE@@ uses QFold v6 Balanced. Its prior build is @@PRIOR@@. Balanced, 7-Zip Normal and RAR Normal target general use. Normal 7-Zip uses solid LZMA2 with type sorting off. The sorted variant turns it on. ZIP uses 7-Zip Deflate. PPMd is a separate solid 7-Zip method.</p>
 <p><b>Stronger settings.</b> 7-Zip Ultra, RAR Best and XZ Extreme spend more effort on size. Use the stronger modes checkbox to exclude them. Presets and CPU use differ across tools. Only methods measured for this selection appear.</p>
 <p><b>Full extraction.</b> Commands ran under Linux in WSL on a Ryzen 7 9800X3D with RAM-backed storage. The CPU limit is an affinity cap. 7-Zip 26.06 and the Linux RAR 7.30 CLI were used. Each restore was checked byte for byte outside the timer.</p>
 <p><b>Timing.</b> One warmup per method is excluded. Timed pairs reverse the order. Medians include CLI startup. Each rate uses input MiB divided by median wall seconds. The main one-CPU tests shared the host with other datasets. The six repeats compare both builds with TAR.Snappy, one dataset at a time. The eight-CPU tests ran one dataset at a time. Small differences can reflect run-to-run variation.</p>
@@ -200,10 +200,15 @@ def main():
     parser.add_argument("summary", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--repeats", type=Path)
+    parser.add_argument("--candidate", default="282a419", help="candidate commit ID")
+    parser.add_argument("--prior", default="f19dd20", help="prior commit ID")
     args = parser.parse_args()
+    if not all(re.fullmatch(r"[0-9a-f]{7,40}", v) for v in (args.candidate, args.prior)):
+        parser.error("provide hexadecimal commit IDs")
     if args.output.resolve() in {p.resolve() for p in (args.summary, args.repeats) if p}:
         parser.error("choose a separate output path")
     page = HTML.replace("@@LOGO@@", LOGO).replace("@@METHODS@@", json.dumps(METHODS))
+    page = page.replace("@@CANDIDATE@@", args.candidate).replace("@@PRIOR@@", args.prior)
     for key, path in (("@@DATA@@", args.summary), ("@@CHECK@@", args.repeats)):
         rows = read_rows(path, parser) if path else []
         page = page.replace(key, json.dumps(rows, allow_nan=False).replace("<", "\\u003c"))
