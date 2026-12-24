@@ -975,8 +975,22 @@ mod tests {
             .flat_map(|b| [0, b[0], b[1], 0xfe])
             .collect::<Vec<_>>()
             .repeat(4);
-        let markup = b"<li>word</li> ".repeat(BLOCK.div_ceil(14));
-        let parts: [&[u8]; 6] = [&binary, &edited, &text, &binary, &mixed, &markup[..BLOCK]];
+        // Vary the words so this is inside the direct encoder's acceptance
+        // range, rather than a degenerate run that goes to the fallback.
+        let mut markup = b"<li>word</li> ".repeat(BLOCK.div_ceil(14));
+        for word in markup.as_chunks_mut::<14>().0 {
+            for letter in &mut word[4..8] {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                *letter = b'a' + (seed % 26) as u8;
+            }
+        }
+        let markup = &markup[..BLOCK];
+        let task =
+            super::super::hybrid::History::default().prepare_shared(&Arc::new(markup.to_vec()), 3);
+        assert!(task.direct_words(markup, &mut Vec::new(), &mut None)?);
+        let parts: [&[u8]; 6] = [&binary, &edited, &text, &binary, &mixed, markup];
         let expected: Vec<_> = parts.iter().flat_map(|p| p.iter().copied()).collect();
         let write = |level, threads| -> anyhow::Result<Vec<_>> {
             let mut encoded = vec![];

@@ -1,0 +1,17 @@
+dataset,cpus,7z,7z-type
+backup,1,LZMA2:25 BCJ,LZMA2:25 BCJ
+backup,8,LZMA2:25 BCJ,LZMA2:25 BCJ
+binaries,1,LZMA2:6m BCJ,LZMA2:6m BCJ
+calgary,1,LZMA2:3m,LZMA2:3m
+canterbury,1,LZMA2:3m,LZMA2:3m
+documents,1,LZMA2:24,LZMA2:24
+holdout,8,LZMA2:25,LZMA2:25
+mixed,1,LZMA2:25,LZMA2:25
+mixed,8,LZMA2:25,LZMA2:25
+mozilla,1,LZMA2:25,LZMA2:25
+photos,1,LZMA2:24,LZMA2:24
+silesia,1,LZMA2:25,LZMA2:25
+silesia,8,LZMA2:25,LZMA2:25
+source,1,LZMA2:24,LZMA2:24
+tables,1,LZMA2:24,LZMA2:24
+webster,1,LZMA2:25,LZMA2:25

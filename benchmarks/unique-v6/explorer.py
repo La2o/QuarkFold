@@ -47,7 +47,9 @@ header div,.line,.settings,.brand,.check{display:flex;align-items:center;gap:10p
 header div{min-height:62px;justify-content:space-between}.brand{font-size:18px;letter-spacing:-.5px;font-weight:650}.brand svg{width:34px;height:34px}.brand small{font-size:13px;letter-spacing:0;font-weight:400;border-left:1px solid var(--line);padding-left:14px;margin-left:5px}
 main{padding:24px 0 46px}h1{font-size:clamp(23px,3vw,30px);line-height:1.25;margin:0;letter-spacing:-.8px}p{margin:5px 0}small,.muted,p,summary+div{color:var(--muted)}.line{justify-content:space-between}.settings{gap:16px;align-items:flex-end}.settings label:not(.check){display:grid;gap:3px}.settings label{font-weight:550;font-size:13px}
 #dataset{min-width:155px}.check{margin-bottom:8px;cursor:pointer;gap:6px}input{width:17px;height:17px;accent-color:var(--accent);margin:0}
+[hidden]{display:none!important}
 #cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:21px 0 16px}
+#restore{padding:12px 16px;border-left:3px solid var(--accent);border-radius:5px;background:var(--tint);margin:0 0 16px;line-height:1.6}
 #cards button{padding:14px 17px;text-align:left;background:var(--paper);border:1px solid var(--line);border-radius:13px;min-width:0}
 #cards button:hover,#cards button[aria-pressed="true"]{border-color:var(--accent)}
 #cards span,#cards b{display:block}#cards b{font-weight:650;font-size:clamp(17px,1.8vw,23px);letter-spacing:-.7px;margin:4px 0}
@@ -77,6 +79,7 @@ details{border-top:1px solid var(--line);margin-top:18px;padding:15px 0}summary{
 <label class="check"><input type="checkbox" id="strong" checked>Include stronger modes</label>
 <label class="check"><input type="checkbox" id="prior">Compare prior QFold</label></div></div>
 <section id="cards" aria-label="Best results for the visible methods"></section>
+<p id="restore" aria-live="polite" hidden></p>
 <section class="sheet" aria-label="Measurements"><div class="line"><span class="badge" id="verified"></span><span id="sort" class="muted" aria-live="polite"></span></div>
 <div class="scroll" tabindex="0" role="region" aria-label="Measurements. Scroll horizontally for all columns."><table aria-label="Archive results. Use column headers to sort.">
 <thead><tr id="heads"></tr></thead><tbody id="rows"></tbody></table></div></section>
@@ -84,22 +87,22 @@ details{border-top:1px solid var(--line);margin-top:18px;padding:15px 0}summary{
 <p class="hint">* Peak RSS is the median process peak. For TAR with external filters, GNU time reports a per-process peak, so memory across processes can be higher. TAR.Snappy runs in QuarkFold.</p>
 <details open><summary>How to read these results</summary><div class="notes">
 <p><b>Matched settings.</b> Development build @@CANDIDATE@@ uses QFold v6 Balanced. Its prior build is @@PRIOR@@. Balanced, 7-Zip Normal and RAR Normal target general use. Normal 7-Zip uses solid LZMA2 with type sorting off. The sorted variant turns it on. ZIP uses 7-Zip Deflate. PPMd is a separate solid 7-Zip method.</p>
-<p><b>Stronger settings.</b> 7-Zip Ultra, RAR Best and XZ Extreme spend more effort on size. Use the stronger modes checkbox to exclude them. Presets and CPU use differ across tools. Only methods measured for this selection appear.</p>
+<p id="strongNotes"><b>Stronger settings.</b> 7-Zip Ultra, RAR Best and XZ Extreme spend more effort on size. Use the stronger modes checkbox to exclude them. Presets and CPU use differ across tools. Only methods measured for this selection appear.</p>
 <p><b>Full extraction.</b> Commands ran under Linux in WSL on a Ryzen 7 9800X3D with RAM-backed storage. The CPU limit is an affinity cap. 7-Zip 26.06 and the Linux RAR 7.30 CLI were used. Each restore was checked byte for byte outside the timer.</p>
 <p><b>Timing.</b> One warmup per method is excluded. Timed pairs reverse the order. Medians include CLI startup. Each rate uses input MiB divided by median wall seconds. The main one-CPU tests shared the host with other datasets. The six repeats compare both builds with TAR.Snappy, one dataset at a time. The eight-CPU tests ran one dataset at a time. Small differences can reflect run-to-run variation.</p>
 <p><b>Space saved per second.</b> For each run, subtract the archive size from the input size in MiB and divide by creation seconds. The table reports the median. Negative results mean the archive grew.</p>
-<p><b>Archive size.</b> Size is the measured median. A byte range appears when sizes varied. Bars show the percentage of input size saved, with no bar when an archive grows. All 751 files have distinct SHA-256 hashes across the ten datasets. Results describe this workload and machine.</p>
+<p><b>Archive size.</b> Size is the measured median. A byte range appears when sizes varied. Bars show the percentage of input size saved, with no bar when an archive grows. The main datasets use distinct files. Single-file tests of Mozilla and Webster reuse members of Silesia. Results describe this workload and machine.</p>
 </div></details>
 <noscript>This offline report needs JavaScript to select datasets and sort results.</noscript></main>
 <script>
 'use strict';
-const main=@@DATA@@, check=@@CHECK@@, names=@@METHODS@@;
+const main=@@DATA@@, check=@@CHECK@@, names=@@METHODS@@, restores=@@RESTORES@@;
 let data=main;
 const $=id=>document.getElementById(id), fmt=(n,d=2)=>n.toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
 const signed=n=>n<0?'−'+fmt(-n):fmt(n);
 const unit=n=>n>=1048576?fmt(n/1048576)+' MiB':fmt(n/1024)+' KiB';
 const bytes=n=>fmt(n,Number.isInteger(n)?0:1);
-const labels={mixed:'Mixed files',backup:'Backup',silesia:'Silesia',source:'Source and markup',calgary:'Calgary subset',canterbury:'Canterbury',photos:'Photos',tables:'CSV tables',documents:'PDFs',binaries:'Binaries'};
+const labels={mixed:'Mixed files',backup:'Backup',silesia:'Silesia',source:'Source and markup',calgary:'Calgary subset',canterbury:'Canterbury',photos:'Photos',tables:'CSV tables',documents:'PDFs',binaries:'Binaries',mozilla:'Mozilla (Silesia)',webster:'Webster (Silesia)',holdout:'Held-out data'};
 const stronger=['7z-ultra','rar-best','xz-extreme'];
 const dataset=$('dataset'),cpu=$('cpus'),prior=$('prior'),strong=$('strong');
 const cols=[['method','Method'],['archive_bytes','Archive size'],['packed_pct','Space saved'],['create_mib_s','Create'],['extract_mib_s','Extract'],['median_saved_mib_s','Saved / s'],['create_kib','Create peak'],['extract_kib','Extract peak']];
@@ -134,12 +137,19 @@ for(const [k,title] of cards){
 }
 function render(){
  const all=data.filter(r=>r.dataset===dataset.value&&r.cpus===+cpu.value);
+ const fixed=restores.filter(r=>r.dataset===dataset.value&&r.cpus===+cpu.value);
+ const a=fixed.find(r=>r.method==='qfold-old'), b=fixed.find(r=>r.method==='qfold');
+ $('restore').hidden=!(a&&b);
+ if(a&&b){
+  const change=100*(a.restore_ms/b.restore_ms-1);
+  $('restore').textContent='Separate restore test · '+b.runs+' timed runs each  |  '+names['qfold-old'][0]+' '+fmt(a.restore_ms)+' ms → '+names.qfold[0]+' '+fmt(b.restore_ms)+' ms  |  Throughput '+(change>0?'+':'')+signed(change)+'%';
+ }
  prior.disabled=!all.some(r=>r.method==='qfold-old');strong.disabled=!all.some(r=>stronger.includes(r.method));
  const visible=all.filter(r=>(prior.checked||r.method!=='qfold-old')&&(strong.checked||!stronger.includes(r.method)));
  if(!visible.length){$('rows').replaceChildren();$('meta').textContent='No results for these filters';$('verified').textContent='';$('sort').textContent='';$('cards').hidden=true;$('cards').style.display='none';return}
  $('cards').hidden=false;$('cards').style.display='';
  const base=visible[0],runs=[...new Set(visible.map(r=>r.runs))].sort((a,b)=>a-b);
- $('meta').textContent=fmt(base.files,0)+' files  ·  '+unit(base.input_bytes)+' input  ·  '+runs.join(' or ')+' timed runs per method';
+ $('meta').textContent=fmt(base.files,0)+(base.files===1?' file':' files')+'  ·  '+unit(base.input_bytes)+' input  ·  '+runs.join(' or ')+' timed runs per method';
  $('verified').textContent='✓  '+visible.length+' methods shown · all restores verified';
  for(const [k,title] of cols){
   const th=$('col-'+k),active=key===k;
@@ -184,11 +194,12 @@ function loadBatch(){
  const repeat=$('batch').value==='check';
  data=repeat?check:main;
  const values=[...new Set(data.map(r=>r.dataset))].sort();
- options(dataset,values,dataset.value||'mixed',n=>Object.hasOwn(labels,n)?labels[n]:n);
+ options(dataset,values,dataset.value||(restores.length?'backup':'mixed'),n=>Object.hasOwn(labels,n)?labels[n]:n);
  prior.checked=repeat;
  switchSet();
 }
 $('batch').onchange=loadBatch;
+$('strongNotes').hidden=strong.parentElement.hidden=![...main,...check].some(r=>stronger.includes(r.method));
 dataset.onchange=switchSet;cpu.onchange=prior.onchange=strong.onchange=render;loadBatch();
 </script>
 </body></html>
@@ -200,17 +211,24 @@ def main():
     parser.add_argument("summary", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--repeats", type=Path)
+    parser.add_argument("--restores", type=Path, help="Optional fixed-archive restore medians")
     parser.add_argument("--candidate", default="282a419", help="candidate commit ID")
     parser.add_argument("--prior", default="f19dd20", help="prior commit ID")
     args = parser.parse_args()
     if not all(re.fullmatch(r"[0-9a-f]{7,40}", v) for v in (args.candidate, args.prior)):
         parser.error("provide hexadecimal commit IDs")
-    if args.output.resolve() in {p.resolve() for p in (args.summary, args.repeats) if p}:
+    if args.output.resolve() in {p.resolve() for p in (args.summary, args.repeats, args.restores) if p}:
         parser.error("choose a separate output path")
     page = HTML.replace("@@LOGO@@", LOGO).replace("@@METHODS@@", json.dumps(METHODS))
     page = page.replace("@@CANDIDATE@@", args.candidate).replace("@@PRIOR@@", args.prior)
-    for key, path in (("@@DATA@@", args.summary), ("@@CHECK@@", args.repeats)):
+    for key, path in (("@@DATA@@", args.summary), ("@@CHECK@@", args.repeats),
+                      ("@@RESTORES@@", args.restores)):
         rows = read_rows(path, parser) if path else []
+        if key == "@@RESTORES@@" and any(
+            row["method"] not in ("qfold", "qfold-old") or row.get("restore_ms", 0) <= 0 or
+            row.get("runs", 0) <= 0 for row in rows
+        ):
+            parser.error("invalid fixed-archive restore summary")
         page = page.replace(key, json.dumps(rows, allow_nan=False).replace("<", "\\u003c"))
     args.output.write_text(page, encoding="utf-8")
 

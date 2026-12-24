@@ -79,6 +79,9 @@ def measure(args):
             candidate = path
         cases[f"{preset}-old"] = (before, path)
         cases[f"{preset}-new"] = (after, candidate)
+        if args.time_cross_reads:
+            cases[f"{preset}-old-on-new"] = (before, candidate)
+            cases[f"{preset}-new-on-old"] = (after, path)
     if not args.pair:
         cases[f"7z-{args.seven_preset}"] = (seven, archives / f"{src.name}.7z")
     saved = {path: digest(path) for _, path in cases.values()}
@@ -148,6 +151,8 @@ if __name__ == "__main__":
                         help="Repeat only the two QFold readers in alternating order")
     parser.add_argument("--cpu-time", action="store_true",
                         help="Also record aggregate child CPU milliseconds, excluding verification")
+    parser.add_argument("--time-cross-reads", action="store_true",
+                        help="Also time each reader on the opposite writer's Balanced archive")
     parser.add_argument("--balanced-only", action="store_true",
                         help="Compare two Balanced generations and 7-Zip, cross-restoring both")
     parser.add_argument("--release", type=Path,
@@ -155,6 +160,8 @@ if __name__ == "__main__":
     parser.add_argument("--small-budget", type=int, metavar="PCT",
                         help="Compare NAME-small-PCTpct.qfold with 7-Zip and check the older reader")
     args = parser.parse_args()
+    if args.time_cross_reads and not (args.pair == "balanced" and args.compare_balanced):
+        parser.error("--time-cross-reads requires --pair balanced --compare-balanced")
     if args.small_budget is not None:
         if not 1 <= args.small_budget <= 100:
             parser.error("--small-budget requires a percentage from 1 to 100")

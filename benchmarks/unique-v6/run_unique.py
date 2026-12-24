@@ -3,6 +3,8 @@ import argparse
 import csv
 import hashlib
 import os
+import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -81,6 +83,17 @@ def commands(method, a, scratch):
     return create, extract, archive, out
 
 
+def seven_method(archive):
+    """Read the archive-level filter chain without logging any member names."""
+    result = subprocess.run(["7zz", "l", "-slt", "--", archive],
+                            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    header = result.stdout.split(b"----------", 1)[0]
+    match = re.search(rb"(?m)^Method = ([a-zA-Z0-9:+ ._-]+)\r?$", header)
+    if not match:
+        raise ValueError("Missing 7-Zip archive method")
+    return match[1].decode("ascii")
+
+
 def measure(a):
     if len(os.sched_getaffinity(0)) != a.cpus:
         raise ValueError("Use taskset to match the requested CPU limit")
@@ -115,6 +128,8 @@ def measure(a):
                     ct, cr = timed(create, a.source.parent)
                     et, er = timed(extract, scratch)
                     verify(a.source, out, snapshot)
+                    if a.record_methods and trial == 0 and method in ("7z", "7z-type"):
+                        print(f"Method {method} {seven_method(archive)}", flush=True)
                     if method.startswith("qfold"):
                         with archive.open("rb") as arc:
                             if arc.read(8) != b"QFAR\r\n\x1a\x06":
@@ -138,5 +153,7 @@ if __name__ == "__main__":
     parser.add_argument("--cpus", type=int, required=True)
     parser.add_argument("--rounds", type=int, default=2)
     parser.add_argument("--offset", type=int, default=0)
+    parser.add_argument("--record-methods", action="store_true",
+                        help="Log the 7-Zip filter chain after each Normal warmup")
     parser.add_argument("--methods", nargs="+", choices=METHODS, default=list(METHODS))
     measure(parser.parse_args())
