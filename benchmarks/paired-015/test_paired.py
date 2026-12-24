@@ -77,6 +77,12 @@ class PairedChecks(unittest.TestCase):
             programs = paired.programs_for(paired.arguments(args + ["--package", "archive"]), self.root)
         self.assertEqual(programs, {"0.14.0": release, "candidate": candidate.resolve()})
 
+    def test_workflow_uses_the_same_pinned_baseline(self):
+        workflow = Path(__file__).resolve().parents[2] / ".github/workflows/paired-restore.yml"
+        lines = [line.strip() for line in workflow.read_text(encoding="utf-8").splitlines()]
+        self.assertIn("ref: " + paired.PINNED, lines)
+        self.assertLess(lines.index("ref: " + paired.PINNED), lines.index("path: baseline"))
+
     def test_pinned_build_needs_a_clean_checkout_and_distinct_executable(self):
         base = self.root / "baseline"
         binary = "quarkfold.exe" if paired.sys.platform == "win32" else "quarkfold"
@@ -90,7 +96,7 @@ class PairedChecks(unittest.TestCase):
         clean = [paired.PINNED + "\n", b""]
         with patch("subprocess.check_output", side_effect=clean):
             programs = paired.programs_for(args, self.root)
-        self.assertEqual(programs, {"f19dd20": cli.resolve(), "candidate": candidate.resolve()})
+        self.assertEqual(programs, {paired.PINNED[:7]: cli.resolve(), "candidate": candidate.resolve()})
         for responses, msg in [(["0" * 40], "commit"), ([paired.PINNED, b" M Cargo.toml"], "changes")]:
             with patch("subprocess.check_output", side_effect=responses), self.assertRaisesRegex(ValueError, msg):
                 paired.programs_for(args, self.root)
