@@ -125,6 +125,7 @@ struct App {
     member_prompt: Option<Member>,
     editor: Option<view::Editor>,
     rows: Vec<Entry>,
+    last_row_click: Option<(usize, Pos2, f64)>,
     tree: view::Tree,
     selected: BTreeSet<usize>,
     search: String,
@@ -209,6 +210,7 @@ impl App {
             member_prompt: None,
             editor: None,
             rows: vec![],
+            last_row_click: None,
             tree: Default::default(),
             selected: BTreeSet::new(),
             search: String::new(),
@@ -262,6 +264,7 @@ impl App {
         app
     }
     fn reset(&mut self) {
+        self.last_row_click = None;
         self.member_prompt = None;
         self.selected.clear();
         self.search.clear();
@@ -376,7 +379,10 @@ impl App {
             return;
         }
         let mut job = self.job_for(&task);
-        if matches!(task, Task::Preview(..) | Task::ComparePresets(..)) {
+        if matches!(
+            task,
+            Task::Preview(..) | Task::ComparePresets(..) | Task::OpenLocal(_)
+        ) {
             if matches!(task, Task::Preview(..)) {
                 self.preview = None;
             }
@@ -494,6 +500,9 @@ impl App {
             }
             Ok(Done::OpenedMember) => {
                 self.message = "Opened a temporary copy. Edits will not change the archive.".into();
+            }
+            Ok(Done::OpenedLocal) => {
+                self.message = "File opened in the default app.".into();
             }
             Ok(Done::Open(p, rows, indexed)) => {
                 self.reset();

@@ -25,6 +25,7 @@ pub enum Task {
     Preview(Vec<PathBuf>, engine::Format),
     ComparePresets(Vec<PathBuf>, engine::Format),
     Open(PathBuf),
+    OpenLocal(PathBuf),
     OpenMember(Member),
     Create(Vec<PathBuf>, PathBuf),
     Edit(PathBuf, PathBuf, engine::Edits),
@@ -46,6 +47,7 @@ pub enum Done {
     Open(PathBuf, Vec<Entry>, bool),
     ConfirmMember(Member),
     OpenedMember,
+    OpenedLocal,
     Created(PathBuf, Summary),
     Extracted(PathBuf, Summary),
     Tested(PathBuf, Summary),
@@ -101,7 +103,7 @@ impl Running {
 
     pub fn start(ctx: &egui::Context, task: Task, job: Job) -> Self {
         let creating = matches!(task, Task::Create(..));
-        let opening_member = matches!(task, Task::OpenMember(_));
+        let opening_member = matches!(task, Task::OpenMember(_) | Task::OpenLocal(_));
         let creation_inputs = match &task {
             Task::Create(inputs, _) => inputs.clone(),
             _ => Vec::new(),
@@ -119,6 +121,7 @@ impl Running {
         };
         let archive = match &task {
             Task::OpenMember(member) => Some(member.archive.clone()),
+            Task::OpenLocal(path) => Some(path.clone()),
             Task::Open(path)
             | Task::Test(path)
             | Task::Split(path, ..)
@@ -139,7 +142,7 @@ impl Running {
             Task::ComparePresets(..) => "Comparing presets",
             Task::Analyze(_) => "QuarkFold Auto · Analyzing files",
             Task::Open(_) => "Reading archive",
-            Task::OpenMember(_) => "Opening file…",
+            Task::OpenMember(_) | Task::OpenLocal(_) => "Opening file…",
             Task::Create(..) => "Creating archive",
             Task::Edit(..) => "Saving edited archive",
             Task::Extract(..) => "Extracting",
@@ -169,6 +172,10 @@ impl Running {
                     Task::Open(path) => {
                         let (rows, indexed) = engine::list_with_index(path, &active)?;
                         Done::Open(path.clone(), rows, indexed)
+                    }
+                    Task::OpenLocal(path) => {
+                        crate::open_member::open_local(path, &active)?;
+                        Done::OpenedLocal
                     }
                     Task::OpenMember(member) => {
                         // Recheck on every attempt, including after confirmation or a

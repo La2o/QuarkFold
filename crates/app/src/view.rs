@@ -243,6 +243,18 @@ fn member_notice(ui: &mut Ui, member: &Member, c: Palette) {
     ));
 }
 
+fn double_click_delay(ctx: &Context) -> f64 {
+    #[cfg(windows)]
+    {
+        // SAFETY: This read-only system query takes no arguments.
+        let ms = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+        if ms > 0 {
+            return f64::from(ms) / 1000.;
+        }
+    }
+    ctx.options(|o| o.input_options.max_double_click_delay)
+}
+
 fn supports_member(archive: &Path, indexed: bool) -> bool {
     // Detecting the ambiguous legacy .qf suffix probes the file itself.
     // Its supported indexed variants are already identified by the listing.
@@ -786,6 +798,13 @@ impl App {
     }
 
     fn table(&mut self, ctx: &Context, ui: &mut Ui) {
+        // egui counts consecutive clicks across widgets. Never launch a file
+        // when the first click landed on a different row or another control.
+        let previous = if ctx.input(|i| i.pointer.any_released()) {
+            self.last_row_click.take()
+        } else {
+            None
+        };
         let c = Palette::new(self.dark);
         let flow = Flow::new(ctx);
         let type_x = self.header(ui, c);
@@ -818,6 +837,7 @@ impl App {
             };
         }
         let mut open = None;
+        let mut local_to_open = None;
         let mut member_to_open = None;
         let mut expand = None;
         ui.spacing_mut().item_spacing.y = 0.;
@@ -1005,9 +1025,23 @@ impl App {
                             c.muted,
                         );
                     }
+                    let mut activate = false;
+                    if member && res.clicked_by(PointerButton::Primary)
+                        && ctx.input(|i| i.modifiers == Modifiers::NONE)
+                        && let Some(pos) = res.interact_pointer_pos()
+                    {
+                        let now = ctx.input(|i| i.time);
+                        activate = previous.is_some_and(|(row, first, time)| {
+                            row == idx
+                                && (0.0..=double_click_delay(ctx)).contains(&(now - time))
+                                && first.distance(pos) <= ctx.options(|o| o.input_options.max_click_dist)
+                        });
+                        if !activate {
+                            self.last_row_click = Some((idx, pos, now));
+                        }
+                    }
                     if branch
-                        && ((!member && res.clicked())
-                            || (member && packed && res.double_clicked()))
+                        && ((!member && res.clicked()) || (packed && activate))
                     {
                         expand = Some(idx);
                     }
@@ -1032,18 +1066,16 @@ impl App {
                             self.anchor = Some(visible);
                         }
                     }
-                    if res.double_clicked()
-                        && self.archive.is_none()
-                        && (e.dir || archive.is_some())
-                    {
-                        open = Some((self.folder.join(&e.name), e.dir));
-                    } else if res.double_clicked()
-                        && packed
-                        && member
-                        && !e.dir
-                        && ctx.input(|i| i.modifiers == Modifiers::NONE)
-                    {
-                        member_to_open = Some(idx);
+                    if activate {
+                        if packed {
+                            if !e.dir {
+                                member_to_open = Some(idx);
+                            }
+                        } else if e.dir || archive.is_some() {
+                            open = Some((self.folder.join(&e.name), e.dir));
+                        } else {
+                            local_to_open = Some(self.folder.join(&e.name));
+                        }
                     }
                     if packed
                         && member
@@ -1057,6 +1089,13 @@ impl App {
                             ui.label(&e.name);
                             ui.small(tr(ctx, "A temporary copy stays on this computer until cleanup. Edits will not change the archive."));
                         });
+                    } else if !packed && member && !e.dir && res.hovered()
+                        && open_member::local_supported(path)
+                    {
+                        res.on_hover_ui(|ui| {
+                            ui.label(&e.name);
+                            ui.small(tr(ctx, "Double-click to open the original file in your default app."));
+                        });
                     } else {
                         res.on_hover_text(&e.name);
                     }
@@ -1067,6 +1106,16 @@ impl App {
         }
         if let Some(index) = member_to_open {
             self.begin_member(ctx, index);
+        }
+        if let Some(path) = local_to_open
+            && self.browser_ready()
+            && !self.queue.showing()
+        {
+            if !open_member::local_supported(&path) {
+                self.error = Some(tr(ctx, "QuarkFold cannot open this file type directly.").into());
+            } else {
+                self.start(ctx, Task::OpenLocal(path));
+            }
         }
         if let Some((path, dir)) = open {
             if dir {
