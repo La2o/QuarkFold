@@ -9,6 +9,44 @@ fn run(app: &App, ctx: &Context, task: Task) -> anyhow::Result<Done> {
 }
 
 #[test]
+fn open_member_rechecks_the_archive_during_password_retry() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let ctx = Context::default();
+    let app = App::with_args(&ctx, std::iter::once(tmp.path().to_owned()));
+    let file = tmp.path().join("notes.txt");
+    let archive = tmp.path().join("private.qfold");
+    fs::write(&file, b"private")?;
+    let mut settings = Job::default();
+    settings.set_password(filename(tmp.path()))?;
+    quarkfold_engine::create(&archive, &[file], &settings)?;
+    let request = Member {
+        archive: archive.clone(),
+        name: "notes.txt".to_owned(),
+        size: 7,
+        stamp: App::archive_stamp(&archive).unwrap(),
+        confirmed: true,
+    };
+    let Done::PasswordNeeded(task, false) = run(&app, &ctx, Task::OpenMember(request))? else {
+        panic!("Expected a fresh password prompt");
+    };
+    let mut wrong = app.job_for(&task);
+    wrong.set_password(format!("wrong-{}", filename(tmp.path())))?;
+    let Done::PasswordNeeded(task, true) = Running::start(&ctx, task, wrong)
+        .rx
+        .recv_timeout(Duration::from_secs(60))??
+    else {
+        panic!("Expected the same member to be retried");
+    };
+    assert!(matches!(&task, Task::OpenMember(m) if m.name == "notes.txt" && m.confirmed));
+    fs::write(archive, b"replaced")?;
+    let Err(error) = run(&app, &ctx, task) else {
+        panic!("A changed archive must stop before opening");
+    };
+    assert_eq!(error.to_string(), view::ARCHIVE_CHANGED);
+    Ok(())
+}
+
+#[test]
 fn indexed_is_default_and_waits_for_password_confirmation() {
     let ctx = Context::default();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

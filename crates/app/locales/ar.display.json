@@ -453,5 +453,21 @@
   "Choose the damaged file": "ﻒﻟﺎﺘﻟﺍ ﻒﻠﻤﻟﺍ ﺭﺎﻴﺘﺧﺍ",
   "Recovery records": "ﺩﺍﺩﺮﺘﺳﻻﺍ ﺕﻼﺠﺳ",
   "Choose matching recovery records": "ﺔﻘﺑﺎﻄﻤﻟﺍ ﺩﺍﺩﺮﺘﺳﻻﺍ ﺕﻼﺠﺳ ﺭﺎﻴﺘﺧﺍ",
-  "Save the repaired file under a new name": "ﺪﻳﺪﺟ ﻢﺳﺎﺑ ﻪﺣﻼﺻﺇ ﻢﺗ ﻱﺬﻟﺍ ﻒﻠﻤﻟﺍ ﻆﻔﺣ"
+  "Save the repaired file under a new name": "ﺪﻳﺪﺟ ﻢﺳﺎﺑ ﻪﺣﻼﺻﺇ ﻢﺗ ﻱﺬﻟﺍ ﻒﻠﻤﻟﺍ ﻆﻔﺣ",
+  "Open file": "ﻒﻠﻤﻟﺍ ﺢﺘﻓ",
+  "Opening file…": "…ﻒﻠﻤﻟﺍ ﺢﺘﻓ ﺭﺎﺟ",
+  "This file type cannot be opened directly. Extract it first.": ".ﻻﻭﺃ ﻒﻠﻤﻟﺍ ﺝﺮﺨﺘﺳﺍ .ﺓﺮﺷﺎﺒﻣ ﺕﺎﻔﻠﻤﻟﺍ ﻦﻣ ﻉﻮﻨﻟﺍ ﺍﺬﻫ ﺢﺘﻓ ﻦﻜﻤﻳ ﻻ",
+  "This archive does not support opening a single file. Extract it first.": ".ﻻﻭﺃ ﻒﻴﺷﺭﻷﺍ ﺝﺮﺨﺘﺳﺍ .ﻒﻴﺷﺭﻷﺍ ﺍﺬﻫ ﻦﻣ ﺩﺮﻔﻨﻣ ﻒﻠﻣ ﺢﺘﻓ ﻦﻜﻤﻳ ﻻ",
+  "Files larger than 64 MiB must be extracted first.": ".ﻻﻭﺃ MiB 64 ﺎﻬﻤﺠﺣ ﺯﻭﺎﺠﺘﻳ ﻲﺘﻟﺍ ﺕﺎﻔﻠﻤﻟﺍ ﺝﺍﺮﺨﺘﺳﺍ ﺐﺠﻳ",
+  "Only supported documents can be opened directly": "ﺮﺷﺎﺒﻣ ﻞﻜﺸﺑ ﻂﻘﻓ ﺔﻣﻮﻋﺪﻤﻟﺍ ﺕﺍﺪﻨﺘﺴﻤﻟﺍ ﺢﺘﻓ ﻦﻜﻤﻳ",
+  "This file is too large to open directly": "ﺓﺮﺷﺎﺒﻣ ﻪﺤﺘﻓ ﻦﻜﻤﻳ ﻻ ﺚﻴﺤﺑ ﺍﺪﺟ ﺮﻴﺒﻛ ﻒﻠﻤﻟﺍ",
+  "Unexpected archive contents": "ﺔﻌﻗﻮﺘﻣ ﺮﻴﻏ ﻒﻴﺷﺭﻷﺍ ﺕﺎﻳﻮﺘﺤﻣ",
+  "Cannot open this file with the default app": "ﻲﺿﺍﺮﺘﻓﻻﺍ ﻖﻴﺒﻄﺘﻟﺎﺑ ﻒﻠﻤﻟﺍ ﺢﺘﻓ ﺭﺬﻌﺗ",
+  "This file does not match its extension": "ﻩﺩﺍﺪﺘﻣﺍ ﻖﺑﺎﻄﻳ ﻻ ﻒﻠﻤﻟﺍ ﻯﻮﺘﺤﻣ",
+  "Cannot prepare a private temporary folder": "ﺹﺎﺧ ﺖﻗﺆﻣ ﺪﻠﺠﻣ ﺩﺍﺪﻋﺇ ﺭﺬﻌﺗ",
+  "Open with the default app?": "؟ﻲﺿﺍﺮﺘﻓﻻﺍ ﻖﻴﺒﻄﺘﻟﺎﺑ ﺢﺘﻓ",
+  "Only open files you trust. Documents can contain active content.": ".ﻂﺸﻧ ﻯﻮﺘﺤﻣ ﻰﻠﻋ ﺕﺍﺪﻨﺘﺴﻤﻟﺍ ﻱﻮﺘﺤﺗ ﺪﻗ .ﺎﻬﺑ ﻖﺜﺗ ﻲﺘﻟﺍ ﺕﺎﻔﻠﻤﻟﺍ ﻂﻘﻓ ﺢﺘﻓﺍ",
+  "A temporary copy stays on this computer until cleanup. Edits will not change the archive.": ".ﻒﻴﺷﺭﻷﺍ ﻰﻠﻋ ﺕﻼﻳﺪﻌﺘﻟﺍ ﺮﺛﺆﺗ ﻦﻟ .ﻒﻴﻈﻨﺘﻟﺍ ﻰﺘﺣ ﺯﺎﻬﺠﻟﺍ ﺍﺬﻫ ﻰﻠﻋ ﺔﺘﻗﺆﻣ ﺔﺨﺴﻧ ﻰﻘﺒﺗ",
+  "Wait for the current job to finish before opening a file.": ".ﻒﻠﻤﻟﺍ ﺢﺘﻓ ﻞﺒﻗ ﺔﻴﻟﺎﺤﻟﺍ ﺔﻤﻬﻤﻟﺍ ﻝﺎﻤﺘﻛﺍ ﺮﻈﺘﻧﺍ",
+  "Opened a temporary copy. Edits will not change the archive.": ".ﻒﻴﺷﺭﻷﺍ ﺮﻴﻐﺘﻳ ﻦﻟ .ﺔﺘﻗﺆﻣ ﺔﺨﺴﻧ ﺢﺘﻓ ﻢﺗ"
 }

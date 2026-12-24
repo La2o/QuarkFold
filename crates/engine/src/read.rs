@@ -7,6 +7,7 @@ mod recipe;
 #[path = "read/links.rs"]
 mod tar_links;
 mod v5;
+mod zip_member;
 #[cfg(windows)]
 mod zone;
 
@@ -120,6 +121,61 @@ pub fn extract_v6_file_to(path: &Path, output: &mut impl Write, job: &Job) -> Re
     })
 }
 
+enum Selection<'a> {
+    Paths(&'a [String]),
+    Member { name: &'a str, size: u64 },
+}
+
+/// Restore one regular file into a new directory, keeping its archive path.
+/// Indexed QFold and ZIP can seek to a member. The other readers scan the
+/// archive and discard unrelated data. Legacy QFold requires full extraction.
+/// The name and byte count must match before any file is written. Matching
+/// sizes do not establish that the content is unchanged since a prior listing.
+pub fn extract_member(
+    path: &Path,
+    output: &Path,
+    name: &str,
+    expected_size: u64,
+    job: &Job,
+) -> Result<Summary> {
+    job.check()?;
+    let format = Format::detect(path)?;
+    ensure!((1..=4096).contains(&name.len()), "Invalid member name");
+    job.begin("Extracting selection", format);
+    staged(output, job, |scan| match format {
+        Zip => {
+            let file = scan.open_archive(path)?;
+            scan.zip_member(file, name, expected_size)
+        }
+        Qf => scan.selected(
+            path,
+            Selection::Member {
+                name,
+                size: expected_size,
+            },
+        ),
+        // Only opt in readers that send every file through write_validated.
+        Tar | Zstd | Lz4 | Gzip | Brotli | Bzip2 | Lzma | Lzip | Xz | Snappy | Seven | Rar
+        | Cab => {
+            scan.member = Some(StreamMember {
+                name: name.to_owned(),
+                size: expected_size,
+                found: false,
+            });
+            let all = scan.run_format(path, format)?;
+            ensure!(
+                scan.member.as_ref().is_some_and(|m| m.found),
+                "Member not found"
+            );
+            Ok(Summary {
+                bytes: expected_size,
+                count: 1,
+                packed: all.packed,
+            })
+        }
+    })
+}
+
 pub fn extract_selected(
     path: &Path,
     output: &Path,
@@ -128,7 +184,9 @@ pub fn extract_selected(
 ) -> Result<Summary> {
     ensure!(!names.is_empty(), "Select at least one archive entry");
     job.begin("Extracting selection", Qf);
-    staged(output, job, |scan| scan.selected(path, names))
+    staged(output, job, |scan| {
+        scan.selected(path, Selection::Paths(names))
+    })
 }
 
 fn staged(
@@ -229,12 +287,19 @@ impl Read for StreamInput<'_> {
     }
 }
 
+struct StreamMember {
+    name: String,
+    size: u64,
+    found: bool,
+}
+
 struct Scan<'a> {
     job: &'a Job,
     stage: Option<&'a Path>,
     #[cfg(windows)]
     zone: zone::Origin,
     listing: bool,
+    member: Option<StreamMember>,
     entries: Vec<Entry>,
     directories: Vec<(PathBuf, Option<FileTime>, Option<u32>)>,
     skipped: usize,
@@ -249,6 +314,7 @@ impl<'a> Scan<'a> {
             #[cfg(windows)]
             zone: zone::Origin::Local,
             listing,
+            member: None,
             entries: vec![],
             directories: vec![],
             skipped: 0,
@@ -339,7 +405,21 @@ impl<'a> Scan<'a> {
         (mtime, _mode): (Option<FileTime>, Option<u32>),
         write: impl FnOnce(&mut Target) -> Result<()>,
     ) -> Result<()> {
-        let path = self.stage.map(|base| base.join(clean));
+        // All entries still pass through Index, byte limits and their decoder
+        // checks. Only the exact file may create a path in the staging tree.
+        let stage = match &mut self.member {
+            Some(member) if member.name == clean => {
+                ensure!(
+                    !member.found && !dir && member.size == size,
+                    "Expected one regular file with the selected name and size"
+                );
+                member.found = true;
+                self.stage
+            }
+            Some(_) => None,
+            None => self.stage,
+        };
+        let path = stage.map(|base| base.join(clean));
         if let Some(p) = &path {
             if dir {
                 fs::create_dir_all(p)?;
@@ -446,6 +526,10 @@ impl<'a> Scan<'a> {
             },
             format,
         );
+        self.run_format(path, format)
+    }
+
+    fn run_format(&mut self, path: &Path, format: Format) -> Result<Summary> {
         let file = self.open_archive(path)?;
         let packed = file.metadata()?.len();
         let buffered = |file| BufReader::with_capacity(128 << 10, file);
@@ -517,6 +601,15 @@ impl<'a> Scan<'a> {
                         .try_fold(0u64, |sum, e| sum.checked_add(e.size))
                 });
                 let mut visit = |e: &ArchiveEntry, reader: &mut dyn Read| -> Result<()> {
+                    if self.member.is_some() {
+                        let kind = (e.windows_attributes >> 16) & 0o170000;
+                        ensure!(
+                            (kind == 0 || kind == if e.is_directory { 0o040000 } else { 0o100000 })
+                                && (e.is_directory || e.windows_attributes & 0x10 == 0),
+                            "Unsupported 7Z entry {:?}",
+                            e.name
+                        );
+                    }
                     ensure!(
                         !e.is_anti_item && e.windows_attributes & 0x400 == 0,
                         "Unsupported 7Z link or anti-item {:?}",
@@ -565,6 +658,16 @@ impl<'a> Scan<'a> {
                 });
                 for i in 0..rar.entries().len() {
                     let item = &rar.entries()[i];
+                    if self.member.is_some() {
+                        let attributes = item.attributes;
+                        let regular = if item.host_os == rar_reader::HostOs::Unix {
+                            let kind = attributes & 0o170000;
+                            kind == 0 || kind == if item.is_dir() { 0o040000 } else { 0o100000 }
+                        } else {
+                            attributes & 0x400 == 0 && (item.is_dir() || attributes & 0x10 == 0)
+                        };
+                        ensure!(regular, "Unsupported RAR entry {:?}", item.name);
+                    }
                     ensure!(
                         !item.is_link() && !item.encrypted,
                         "Unsupported RAR link or encryption {:?}",
@@ -652,6 +755,8 @@ impl<'a> Scan<'a> {
             let recipe = version == 4 && kind.as_byte() == b'R';
             let path = String::from_utf8(item.path_bytes().into_owned())?;
             if version == 0 && (kind.is_symlink() || kind.is_hard_link()) {
+                // TAR link creation bypasses the ordinary file writer.
+                ensure!(self.member.is_none(), "Unsupported TAR link {path:?}");
                 ensure!(item.size() == 0, "Unexpected data for TAR link {path:?}");
                 if self.omit_link(&path)? {
                     continue;

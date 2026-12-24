@@ -453,5 +453,21 @@
   "Choose the damaged file": "Elegir el archivo dañado",
   "Recovery records": "Registros de recuperación",
   "Choose matching recovery records": "Elegir los registros de recuperación correspondientes",
-  "Save the repaired file under a new name": "Guardar el archivo reparado con un nombre nuevo"
+  "Save the repaired file under a new name": "Guardar el archivo reparado con un nombre nuevo",
+  "Open file": "Abrir archivo",
+  "Opening file…": "Abriendo archivo…",
+  "This file type cannot be opened directly. Extract it first.": "Este tipo de archivo no se puede abrir directamente. Extráelo primero.",
+  "This archive does not support opening a single file. Extract it first.": "No se puede abrir un elemento de este archivo por separado. Extrae el archivo primero.",
+  "Files larger than 64 MiB must be extracted first.": "Extrae primero los archivos de más de 64 MiB.",
+  "Only supported documents can be opened directly": "Solo puedes abrir directamente documentos compatibles",
+  "This file is too large to open directly": "El archivo es demasiado grande para abrirlo directamente",
+  "Unexpected archive contents": "El contenido del archivo no es el esperado",
+  "Cannot open this file with the default app": "No se puede abrir este archivo con la aplicación predeterminada",
+  "This file does not match its extension": "El contenido del archivo no coincide con su extensión",
+  "Cannot prepare a private temporary folder": "No se puede preparar una carpeta temporal privada",
+  "Open with the default app?": "¿Usar la aplicación predeterminada?",
+  "Only open files you trust. Documents can contain active content.": "Abre solo archivos de confianza. Los documentos pueden incluir contenido activo.",
+  "A temporary copy stays on this computer until cleanup. Edits will not change the archive.": "Una copia temporal permanecerá en este equipo hasta la limpieza. Los cambios no modificarán el archivo comprimido.",
+  "Wait for the current job to finish before opening a file.": "Espera a que termine la tarea actual antes de abrir un archivo.",
+  "Opened a temporary copy. Edits will not change the archive.": "Copia temporal abierta. El archivo original no cambia."
 }

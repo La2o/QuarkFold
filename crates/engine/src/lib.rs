@@ -30,7 +30,7 @@ pub use indexed::is_indexed;
 pub use qf::v7_lab;
 #[cfg(feature = "v7-lab")]
 pub mod v7_bundle;
-pub use read::{extract_selected, extract_v6_file_to};
+pub use read::{extract_member, extract_selected, extract_v6_file_to};
 mod read;
 pub mod recovery;
 pub mod volumes;

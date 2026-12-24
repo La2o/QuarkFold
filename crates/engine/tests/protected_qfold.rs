@@ -1,5 +1,7 @@
 use anyhow::Result;
-use quarkfold_engine::{Job, PasswordRejected, PasswordRequired, create, extract, list, test};
+use quarkfold_engine::{
+    Job, PasswordRejected, PasswordRequired, create, extract, extract_member, list, test,
+};
 use std::fs;
 
 fn protected(secret: &str) -> Result<Job> {
@@ -22,6 +24,12 @@ fn password_never_falls_back_to_plaintext() -> Result<()> {
     create(&out, std::slice::from_ref(&input), &job)?;
     assert!(fs::read(&out)?.starts_with(b"age-encryption.org/v1\n"));
     assert_eq!(list(&out, &job)?[0].name, "private.txt");
+    let member = root.path().join("member");
+    let err = extract_member(&out, &member, "private.txt", 12, &Job::default()).unwrap_err();
+    assert!(err.is::<PasswordRequired>());
+    assert!(!member.exists());
+    extract_member(&out, &member, "private.txt", 12, &job)?;
+    assert_eq!(fs::read(member.join("private.txt"))?, b"file content");
     let other = input.with_extension("other.qfold");
     create(&other, &[input], &job)?;
     assert_ne!(fs::read(other)?, fs::read(out)?);

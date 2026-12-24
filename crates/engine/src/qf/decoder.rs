@@ -133,19 +133,29 @@ impl Block {
             if self.payload.capacity() > self.bytes.capacity() {
                 std::mem::swap(&mut self.payload, &mut self.bytes);
             }
-            if self.payload.capacity() >= LARGE * 3 / 4 {
-                self.payload = Vec::new();
+            // Decide whether to release the input only after reading the
+            // literal tag. Compressed patches still need the full buffer.
+            if self.payload.len() < header {
+                self.payload.resize(header, 0);
             }
-            self.payload.resize(header, 0);
             self.payload[..2].copy_from_slice(&count);
-            input.read_exact(&mut self.payload[2..])?;
+            input.read_exact(&mut self.payload[2..header])?;
             self.packed = packed;
             if self.payload[header - 1] == 0 {
+                self.payload.truncate(header);
+                if self.payload.capacity() >= LARGE * 3 / 4 {
+                    self.payload = self.payload.to_vec();
+                }
                 self.literal_tail = Some(packed - header);
             } else {
-                self.payload.reserve_exact(packed - header);
-                self.payload.resize(packed, 0);
-                input.read_exact(&mut self.payload[header..])?;
+                if self.payload.capacity() < packed {
+                    let mut fresh = vec![0; packed];
+                    fresh[..header].copy_from_slice(&self.payload[..header]);
+                    self.payload = fresh;
+                } else if self.payload.len() < packed {
+                    self.payload.resize(packed, 0);
+                }
+                input.read_exact(&mut self.payload[header..packed])?;
             }
             return Ok(());
         }
@@ -200,7 +210,13 @@ impl Block {
             // particular, retained raw blocks need not dirty every new
             // page just before the archive read fills it.
             self.payload = vec![0; reserve.next_multiple_of(64 << 10)];
-            self.payload.truncate(packed);
+            // When the index predicts a larger input for this slot, the
+            // reserved tail is already initialized. Keep it available so
+            // the next read need not zero it again before overwriting it.
+            // Only sliced codecs use lookahead; packed bounds every read.
+            if reserve == packed {
+                self.payload.truncate(packed);
+            }
         }
         // Keep the initialized tail of recycled Zstd and patch inputs. Shrinking the
         // vector would zero that tail on the next grow just before read_exact
@@ -1314,7 +1330,27 @@ fn indexed_slot_lookahead_is_bounded_and_never_reads_future_bytes() -> io::Resul
     assert!(block.matches(&now));
     assert_eq!(input, &[42]);
     assert_eq!(block.payload.capacity(), 512 << 10);
-    assert_eq!(block.payload.len(), now.packed as usize);
+    assert_eq!(block.payload.len(), 512 << 10);
+    assert_eq!(block.packed, now.packed as usize);
+    assert!(block.payload[block.packed..].iter().all(|&b| b == 0));
+    // Refill the next slot from the stream, even though its storage
+    // already contains enough initialized bytes to satisfy the request.
+    let ptr = block.payload.as_ptr();
+    block.payload[block.packed..].fill(0xaa);
+    let bigger = future[2];
+    let mut next = Vec::new();
+    for n in [bigger.raw, bigger.packed, bigger.crc] {
+        next.extend(n.to_le_bytes());
+    }
+    next.extend(vec![39; bigger.packed as usize]);
+    next.push(99);
+    let mut rest = next.as_slice();
+    block.load_for_slot(&mut rest, ZSTD, false, true, Some((&future[2..], 2)))?;
+    assert_eq!(rest, &[99]);
+    assert!(block.matches(&bigger));
+    assert_eq!(block.payload.as_ptr(), ptr);
+    assert!(block.payload[..block.packed].iter().all(|&b| b == 39));
+    assert_eq!(block.payload[block.packed], 0xaa);
 
     let mut short = &wire[..wire.len() - 2];
     assert!(
@@ -1423,6 +1459,54 @@ fn recycled_patch_buffers_reject_stale_command_and_literal_bytes() -> io::Result
             assert!(result.is_err());
         }
     }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn queued_compressed_patch_reuses_both_buffers_and_requires_the_full_body() -> io::Result<()> {
+    let source = vec![0x7b; LARGE / 8];
+    let mut expected = vec![0x7b; LARGE];
+    let mut state = 42u64;
+    for word in expected[source.len()..].as_chunks_mut::<8>().0 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        *word = state.to_le_bytes();
+    }
+    let mut body = vec![1, 0, 1];
+    body.extend([0; 8]);
+    body.extend((source.len() as u32).to_le_bytes());
+    body.push(1);
+    body.extend(zstd::bulk::compress(&expected[source.len()..], 1)?);
+    assert!((LARGE * 3 / 4..LARGE).contains(&body.len()));
+    let mut wire = Vec::new();
+    for n in [LARGE as u32, body.len() as u32, crc32fast::hash(&expected)] {
+        wire.extend(n.to_le_bytes());
+    }
+    wire.extend(body);
+    let mut block = Block::new()?;
+    block.payload = vec![0x55; LARGE];
+    block.bytes = vec![0; LARGE];
+    let previous = (block.payload.as_ptr(), block.bytes.as_ptr());
+    let load = |block: &mut Block, mut input: &[u8]| {
+        block.load_for_slot(
+            &mut input,
+            super::hybrid::PATCH,
+            false,
+            true,
+            Some((&[], 4)),
+        )
+    };
+    load(&mut block, &wire)?;
+    assert_eq!(block.literal_tail, None);
+    assert_eq!(block.references()?, 1);
+    assert_eq!(block.payload[block.packed], 0x55);
+    block.restore_patch(|i| (i == 0).then_some(source.as_slice()))?;
+    assert!(block.bytes == expected);
+    assert_eq!((block.payload.as_ptr(), block.bytes.as_ptr()), previous);
+    // The previous frame's last byte is still available in memory.
+    assert!(load(&mut block, &wire[..wire.len() - 1]).is_err());
     Ok(())
 }
 

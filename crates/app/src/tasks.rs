@@ -11,11 +11,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone)]
+pub struct Member {
+    pub archive: PathBuf,
+    pub name: String,
+    pub size: u64,
+    pub stamp: (u64, std::time::SystemTime),
+    pub confirmed: bool,
+}
+
 pub enum Task {
     Analyze(Vec<PathBuf>),
     Preview(Vec<PathBuf>, engine::Format),
     ComparePresets(Vec<PathBuf>, engine::Format),
     Open(PathBuf),
+    OpenMember(Member),
     Create(Vec<PathBuf>, PathBuf),
     Edit(PathBuf, PathBuf, engine::Edits),
     Extract(PathBuf, PathBuf),
@@ -34,6 +44,8 @@ pub enum Done {
     Previewed(engine::Preview),
     Presets(crate::view::PresetPreview),
     Open(PathBuf, Vec<Entry>, bool),
+    ConfirmMember(Member),
+    OpenedMember,
     Created(PathBuf, Summary),
     Extracted(PathBuf, Summary),
     Tested(PathBuf, Summary),
@@ -50,6 +62,7 @@ pub struct Running {
     paused_at: Option<Instant>,
     paused_for: Duration,
     pub creating: bool,
+    pub opening_member: bool,
     pub compact: bool,
     pub estimate: crate::estimate::Estimate,
     pub activity: crate::estimate::Activity,
@@ -88,6 +101,7 @@ impl Running {
 
     pub fn start(ctx: &egui::Context, task: Task, job: Job) -> Self {
         let creating = matches!(task, Task::Create(..));
+        let opening_member = matches!(task, Task::OpenMember(_));
         let creation_inputs = match &task {
             Task::Create(inputs, _) => inputs.clone(),
             _ => Vec::new(),
@@ -104,6 +118,7 @@ impl Running {
             _ => HashMap::new(),
         };
         let archive = match &task {
+            Task::OpenMember(member) => Some(member.archive.clone()),
             Task::Open(path)
             | Task::Test(path)
             | Task::Split(path, ..)
@@ -124,6 +139,7 @@ impl Running {
             Task::ComparePresets(..) => "Comparing presets",
             Task::Analyze(_) => "QuarkFold Auto · Analyzing files",
             Task::Open(_) => "Reading archive",
+            Task::OpenMember(_) => "Opening file…",
             Task::Create(..) => "Creating archive",
             Task::Edit(..) => "Saving edited archive",
             Task::Extract(..) => "Extracting",
@@ -153,6 +169,25 @@ impl Running {
                     Task::Open(path) => {
                         let (rows, indexed) = engine::list_with_index(path, &active)?;
                         Done::Open(path.clone(), rows, indexed)
+                    }
+                    Task::OpenMember(member) => {
+                        // Recheck on every attempt, including after confirmation or a
+                        // password prompt. Filesystem and origin probes stay off the UI.
+                        anyhow::ensure!(
+                            crate::App::archive_stamp(&member.archive) == Some(member.stamp),
+                            crate::view::ARCHIVE_CHANGED
+                        );
+                        if !member.confirmed && crate::open_member::web_origin(&member.archive) {
+                            Done::ConfirmMember(member.clone())
+                        } else {
+                            crate::open_member::open(
+                                &member.archive,
+                                &member.name,
+                                member.size,
+                                &active,
+                            )?;
+                            Done::OpenedMember
+                        }
                     }
                     Task::Create(paths, out) => {
                         let s = engine::create(out, paths, &active)?;
@@ -212,6 +247,7 @@ impl Running {
                         && matches!(
                             task,
                             Task::Open(_)
+                                | Task::OpenMember(_)
                                 | Task::Test(_)
                                 | Task::Extract(..)
                                 | Task::ExtractSelected(..)
@@ -233,6 +269,7 @@ impl Running {
             paused_at: None,
             paused_for: Duration::ZERO,
             creating,
+            opening_member,
             compact: false,
             estimate: Default::default(),
             activity: Default::default(),

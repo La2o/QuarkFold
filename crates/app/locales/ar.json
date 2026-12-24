@@ -453,5 +453,21 @@
   "Choose the damaged file": "اختيار الملف التالف",
   "Recovery records": "سجلات الاسترداد",
   "Choose matching recovery records": "اختيار سجلات الاسترداد المطابقة",
-  "Save the repaired file under a new name": "حفظ الملف الذي تم إصلاحه باسم جديد"
+  "Save the repaired file under a new name": "حفظ الملف الذي تم إصلاحه باسم جديد",
+  "Open file": "فتح الملف",
+  "Opening file…": "جار فتح الملف…",
+  "This file type cannot be opened directly. Extract it first.": "لا يمكن فتح هذا النوع من الملفات مباشرة. استخرج الملف أولا.",
+  "This archive does not support opening a single file. Extract it first.": "لا يمكن فتح ملف منفرد من هذا الأرشيف. استخرج الأرشيف أولا.",
+  "Files larger than 64 MiB must be extracted first.": "يجب استخراج الملفات التي يتجاوز حجمها 64 MiB أولا.",
+  "Only supported documents can be opened directly": "يمكن فتح المستندات المدعومة فقط بشكل مباشر",
+  "This file is too large to open directly": "الملف كبير جدا بحيث لا يمكن فتحه مباشرة",
+  "Unexpected archive contents": "محتويات الأرشيف غير متوقعة",
+  "Cannot open this file with the default app": "تعذر فتح الملف بالتطبيق الافتراضي",
+  "This file does not match its extension": "محتوى الملف لا يطابق امتداده",
+  "Cannot prepare a private temporary folder": "تعذر إعداد مجلد مؤقت خاص",
+  "Open with the default app?": "فتح بالتطبيق الافتراضي؟",
+  "Only open files you trust. Documents can contain active content.": "افتح فقط الملفات التي تثق بها. قد تحتوي المستندات على محتوى نشط.",
+  "A temporary copy stays on this computer until cleanup. Edits will not change the archive.": "تبقى نسخة مؤقتة على هذا الجهاز حتى التنظيف. لن تؤثر التعديلات على الأرشيف.",
+  "Wait for the current job to finish before opening a file.": "انتظر اكتمال المهمة الحالية قبل فتح الملف.",
+  "Opened a temporary copy. Edits will not change the archive.": "تم فتح نسخة مؤقتة. لن يتغير الأرشيف."
 }

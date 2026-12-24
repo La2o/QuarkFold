@@ -6,6 +6,7 @@ mod icons;
 mod indexed_tests;
 mod launch;
 mod locale;
+mod open_member;
 use locale::tr;
 #[cfg(windows)]
 mod placement;
@@ -121,6 +122,7 @@ struct App {
     archive_stamp: Option<(u64, std::time::SystemTime)>,
     archive_indexed: bool,
     archive_protected: bool,
+    member_prompt: Option<Member>,
     editor: Option<view::Editor>,
     rows: Vec<Entry>,
     tree: view::Tree,
@@ -178,6 +180,7 @@ impl App {
     fn new(ctx: &Context) -> Self {
         let mut app = Self::with_args(ctx, std::env::args_os().skip(1).map(PathBuf::from));
         app.updates.start(ctx, false);
+        std::thread::spawn(open_member::cleanup);
         app
     }
     fn with_args(ctx: &Context, args: impl Iterator<Item = PathBuf>) -> Self {
@@ -203,6 +206,7 @@ impl App {
             archive_stamp: None,
             archive_indexed: false,
             archive_protected: false,
+            member_prompt: None,
             editor: None,
             rows: vec![],
             tree: Default::default(),
@@ -258,6 +262,7 @@ impl App {
         app
     }
     fn reset(&mut self) {
+        self.member_prompt = None;
         self.selected.clear();
         self.search.clear();
         self.cached_query = None;
@@ -366,7 +371,8 @@ impl App {
         job
     }
     fn start(&mut self, ctx: &Context, task: Task) {
-        if self.running.is_some() || self.password_prompt.is_some() {
+        if self.running.is_some() || self.password_prompt.is_some() || self.member_prompt.is_some()
+        {
             return;
         }
         let mut job = self.job_for(&task);
@@ -413,7 +419,7 @@ impl App {
         if let Task::Test(path) = &task {
             self.queue.testing(path);
         }
-        if self.protect {
+        if self.protect || (self.archive_protected && matches!(task, Task::OpenMember(_))) {
             self.password_prompt = Some(view::PasswordPrompt::new(task, job, false));
             return;
         }
@@ -432,6 +438,7 @@ impl App {
         };
         let duration = format!("{:.2} s", r.elapsed().as_secs_f32());
         let protected = r.job.has_password();
+        let opening_member = r.opening_member;
         let cancelled = r.job.cancelled.load(std::sync::atomic::Ordering::Relaxed);
         let links = r.job.options.links;
         if matches!(
@@ -471,7 +478,22 @@ impl App {
             }
             Err(e) => {
                 self.message = "Stopped".into();
-                self.error = Some(format!("{e:#}"));
+                let message = format!("{e:#}");
+                self.error = Some(if opening_member {
+                    locale::open_error(ctx, &message)
+                } else {
+                    message
+                });
+            }
+            Ok(Done::ConfirmMember(member)) => {
+                if cancelled {
+                    self.message = "Cancelled".into();
+                } else {
+                    self.member_prompt = Some(member);
+                }
+            }
+            Ok(Done::OpenedMember) => {
+                self.message = "Opened a temporary copy. Edits will not change the archive.".into();
             }
             Ok(Done::Open(p, rows, indexed)) => {
                 self.reset();
@@ -631,6 +653,7 @@ impl App {
     fn browser_ready(&self) -> bool {
         self.running.is_none()
             && self.password_prompt.is_none()
+            && self.member_prompt.is_none()
             && self.editor.is_none()
             && self.picker.is_none()
             && self.saved.is_none()

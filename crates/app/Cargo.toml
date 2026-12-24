@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 quarkfold-engine.workspace = true
+tempfile.workspace = true
 eframe = { version = "0.33.3", default-features = false, features = ["glow", "persistence", "default_fonts", "x11", "wayland"] }
 rfd = "0.16"
 anyhow.workspace = true
@@ -19,13 +20,11 @@ preview = ["eframe/__screenshot"]
 
 [target.'cfg(windows)'.dependencies]
 ring = "0.17"
-tempfile.workspace = true
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Com"] }
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3.0.12"
 
 [dev-dependencies]
 ring = "0.17"
-tempfile.workspace = true

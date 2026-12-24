@@ -3,7 +3,7 @@
 use super::*;
 use std::{collections::HashSet, sync::mpsc};
 
-const ARCHIVE_CHANGED: &str =
+pub(crate) const ARCHIVE_CHANGED: &str =
     "The archive changed or is unavailable. Open it again before extracting.";
 
 pub(crate) struct Restore {

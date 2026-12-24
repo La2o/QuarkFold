@@ -215,7 +215,14 @@ impl Slot {
         self.standard()
     }
 
-    fn standard(self) -> io::Result<Self> {
+    fn standard(mut self) -> io::Result<Self> {
+        if let Some(task) = &self.hybrid
+            && task.direct_words(&self.raw, &mut self.packed, &mut self.encoder)?
+        {
+            self.hybrid = None;
+            self.kind = ZSTD;
+            return Ok(self);
+        }
         let tune = self.hybrid.is_some() && matches!(self.level, 3..=5);
         let mut done = self.standard_inner()?;
         if tune && done.kind == ZSTD {
@@ -224,13 +231,16 @@ impl Slot {
             // skip that search. Mixed-level plans keep their level-5 slots.
             let n = done.raw.len();
             let best = done.packed.len();
-            let binary =
-                done.level == 3 && n >= 2 << 20 && best * 10 >= n * 7 && best * 100 < n * 96;
+            let binary = done.level == 3
+                && n >= 2 << 20
+                && best * 10 >= n * 7
+                && best * 100 < n * 96
+                && !super::hybrid::video_packets(&done.raw);
             if binary || (done.level == 3 && super::hybrid::deep_candidate(n, best)) {
                 done.encoder = None;
             }
             if binary {
-                super::hybrid::binary_trial(&done.raw, &mut done.packed)?;
+                super::hybrid::binary_trial(&done.raw, &mut done.packed, !done.serial)?;
             } else {
                 super::hybrid::refine(&done.raw, &mut done.packed)?;
             }
@@ -736,6 +746,17 @@ impl Encoder<'_> {
             }
             return self.limit - if self.plan.workers >= 8 { 2 } else { 1 };
         }
+        // Two retained 4 MiB frames already consume one full slot's buffer
+        // budget. Ease into the stricter limits above as history fills, and
+        // restore the full queue when only one reference remains.
+        if self.plan.size == super::LARGE
+            && self.plan.first_level == 3
+            && self.plan.later_level == 3
+            && self.plan.workers >= super::hybrid::WINDOW
+            && self.retained_mask.count_ones() >= 2
+        {
+            return self.limit - 1;
+        }
         // Pay for retained inputs by trimming spare slots when at least
         // half the history is populated. Never change mixed-level rotation.
         if (BLOCK..super::LARGE).contains(&self.plan.size)
@@ -1128,6 +1149,42 @@ mod tests {
             assert_eq!(frames.len(), 18);
             assert!(frames.iter().all(|f| f.crc == crc32fast::hash(b"text")));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn partial_binary_history_trims_one_large_slot_without_changing_frames() -> anyhow::Result<()> {
+        let binary: Vec<u8> = (0..=255).cycle().take(8192).collect();
+        let run = |adaptive: bool| -> anyhow::Result<Vec<u8>> {
+            let mut out = Vec::new();
+            encode(&mut out, 3, 8, 256 << 20, 6, |writer| {
+                for i in 0..18 {
+                    // Keep the reference queue full without changing actual
+                    // history or any compression parameters.
+                    if !adaptive {
+                        writer.retained_mask = 0;
+                    }
+                    writer.write_all(if (8..10).contains(&i) {
+                        &binary
+                    } else {
+                        b"text"
+                    })?;
+                    writer.submit()?;
+                    if adaptive {
+                        assert_eq!(
+                            writer.queue_limit(),
+                            if (9..16).contains(&i) { 7 } else { 8 }
+                        );
+                        if i == 10 || i == 17 {
+                            assert_eq!(writer.pending.len(), writer.queue_limit());
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+            Ok(out)
+        };
+        assert_eq!(run(true)?, run(false)?);
         Ok(())
     }
 

@@ -2,7 +2,9 @@
 use anyhow::{Context, Result, ensure};
 use cabinet::{CabinetBuilder, WriteCompression};
 use flate2::{Compression, write::GzEncoder};
-use quarkfold_engine::{Format, Job, Preset, create, extract, list, test};
+use quarkfold_engine::{
+    Format, Job, LinkPolicy, Preset, create, extract, extract_member, list, test,
+};
 use std::{
     env, fs,
     io::{Cursor, Write},
@@ -44,7 +46,17 @@ fn check_limits_and_retry(archive: &Path, output: &Path) -> Result<()> {
     let limited = job(TOTAL - 1);
     ensure!(list(archive, &limited).is_err(), "list ignored byte limit");
     reject(archive, output, &limited).context("one byte over budget")?;
+    let member = output.with_file_name("member");
+    let (name, data) = FILES[1];
+    let size = data.len() as u64;
+    ensure!(extract_member(archive, &member, name, size, &limited).is_err());
     let job = job(TOTAL);
+    ensure!(extract_member(archive, &member, name, size + 1, &job).is_err());
+    ensure!(extract_member(archive, &member, "missing", size, &job).is_err());
+    ensure!(!member.try_exists()?);
+    let one = extract_member(archive, &member, name, size, &job)?;
+    ensure!(one.count == 1 && one.bytes == size && one.packed == archive.metadata()?.len());
+    ensure!(fs::read_dir(&member)?.count() == 1 && fs::read(member.join(name))? == data);
     ensure!(list(archive, &job)?.len() == FILES.len());
     let summary = test(archive, &job)?;
     ensure!(summary.count == FILES.len() && summary.bytes == TOTAL);
@@ -82,6 +94,14 @@ fn campaign(format: Format, clean: &[u8], mutate: impl Fn(u64) -> Result<Vec<u8>
                 job.done.load(Relaxed) >= FIRST.len() as u64,
                 "{format:?} seed {seed} failed before the first file"
             );
+        }
+        // Streaming readers must discard the first file on a later error.
+        // ZIP intentionally seeks to just the selected entry.
+        if format != Format::Zip {
+            ensure!(
+                extract_member(&archive, &output, FILES[0].0, FIRST.len() as u64, &job).is_err()
+            );
+            ensure!(fs::read_dir(output.parent().unwrap())?.next().is_none());
         }
     }
     fs::write(&archive, clean)?;
@@ -191,6 +211,39 @@ fn late_tar_errors_discard_earlier_files() -> Result<()> {
             // Keep the outer codec stream valid so its reader reaches the TAR failure.
             wrap(format, &bytes)
         })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn member_never_creates_tar_links_or_unselected_directories() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let archive = dir.path().join("members.tar");
+    let output = dir.path().join("out");
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Directory);
+    header.set_size(0);
+    header.set_mode(0o755);
+    builder.append_data(&mut header, "unused", std::io::empty())?;
+    header.set_entry_type(tar::EntryType::Regular);
+    header.set_size(FIRST.len() as u64);
+    builder.append_data(&mut header, "nested/file", FIRST)?;
+    header.set_entry_type(tar::EntryType::Symlink);
+    header.set_size(0);
+    builder.append_link(&mut header, "link", "nested/file")?;
+    fs::write(&archive, builder.into_inner()?)?;
+    let mut job = Job::default();
+    for policy in [LinkPolicy::Reject, LinkPolicy::Skip, LinkPolicy::Preserve] {
+        job.options.links = policy;
+        for (name, size) in [
+            ("nested/file", FIRST.len() as u64),
+            ("link", 0),
+            ("unused", 0),
+        ] {
+            ensure!(extract_member(&archive, &output, name, size, &job).is_err());
+            ensure!(fs::read_dir(dir.path())?.count() == 1);
+        }
     }
     Ok(())
 }
