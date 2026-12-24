@@ -1,6 +1,6 @@
 # QuarkFold roadmap
 
-**QuarkFold 0.15.0** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+**QuarkFold 0.15.1** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
 ## Primary goal
 
@@ -21,9 +21,9 @@
 - [ ] Confirm memory and throughput on a quiet eight-core host. Existing-archive and immediately-after-creation results differ. Track one-worker and eight-worker cases separately. Continue to keep v7 in the lab.
 - [ ] Validate Windows signing and migration with a trusted certificate and an actual declined prompt. Finish translating engine errors and job history. Review Arabic mixed-script layout with native speakers. Physical Android testing is outside this pass.
 
-## Desktop fixes since 0.15.0 (unreleased)
+## 0.15.1 · Open documents from the folder browser
 
-- [x] [Open local documents](docs/desktop/README.md#open-a-local-document-development-build) in the system's default app. On Windows the development build opened a PDF from Downloads. The desktop tests cover a folder containing just one PDF, selection across rows, unsupported files and opening an archive member in both themes at minimum size. The local file stays in place. Archive members still use temporary copies.
+- [x] [Open local documents](docs/desktop/README.md#open-a-local-document) in the system's default app. On Windows the development build opened a PDF from Downloads. The desktop tests cover a folder containing just one PDF, selection across rows, unsupported files and opening an archive member in both themes at minimum size. The local file stays in place. Archive members still use temporary copies.
 
 ## 0.15.0 · Open files from archives and improve Balanced
 

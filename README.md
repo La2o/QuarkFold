@@ -109,7 +109,7 @@ QuarkFold creates [13 formats](GUIDE.md#formats), including ZIP, 7Z, compressed 
 
 **New QFold archives use v6.** The reader supports [v1 through v6](QFOLD.md#format-history-and-compatibility). V7 remains a research build.
 
-**New in 0.15.0** · [Double-click a document or image](docs/desktop/README.md#open-a-file-inside-an-archive) to open a temporary copy in your default app. Use **Save As** to keep edits.
+**New in 0.15.1** · [Double-click a PDF or other supported file](docs/desktop/README.md#open-a-local-document) in the folder browser to open it in your default app. Files on disk open directly. [Files inside an archive](docs/desktop/README.md#open-a-file-inside-an-archive) open as temporary copies.
 
 **Also available** · [Pick files across folders](docs/desktop/README.md), find large files and identical copies, compare presets and save a job for next time. Track progress in a compact window and check the result against the estimate. Compare two archive listings and review the destination before restoring.
 
