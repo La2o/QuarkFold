@@ -13,7 +13,8 @@
 
 ## Next measurements
 
-- [ ] Close the remaining 11,749,552-byte gap to type-sorted 7-Zip Normal on the 350-file backup. Compare managed binaries, compressed media and cross-file ordering independently on a second collection. Preserve the 1,331,298-byte improvement and check file types that only saved a few KiB.
+- [ ] [Freeze the next Balanced comparison](benchmarks/why-7zip/README.md#implementation-plan). Rerun the 350-file backup and 127-file mix against both 7-Zip Normal orders with fixed timestamps, permissions and recorded filters. Reserve a second collection for validation. Target the first 1,380,255 bytes of the remaining 11,749,552-byte gap without losing extraction speed.
+- [ ] Measure missed compression choices per frame. Start with Mozilla and Webster, then test a bounded search on the backup. Compare plain bytes, executable transforms and compressed patches. Preserve the CSV, MR and X-ray wins. Test file grouping and frame boundaries separately after the search trial.
 - [ ] Reduce the 5.1% rise in backup creation memory and 4.2% loss in single-CPU creation throughput on the 127-file mix. Measure the structured text search and video window separately. Keep the 16.2% reduction in backup extraction memory. Repeat four-CPU Silesia restores on Windows with the same two archives to separate reader cost from input layout.
 - [ ] Reduce the extra memory used during creation and single-worker restore. Measure the lazy binary search separately from reordered ZIPs. Keep the size gains on Silesia and the backup, and keep Canterbury from growing.
 - [ ] Reduce Small extraction time without trading size. PPMd accounted for about 91% of combined isolated verification CPU time on two public corpora. Test improvements inside the decoder on fixed streams. Keep the exact end-of-stream checks and the memory measurements.
@@ -22,6 +23,7 @@
 
 ## Development after 0.14.0
 
+- [x] [Study 7-Zip Normal and QFold Balanced on Silesia](benchmarks/why-7zip/README.md). The fast parser cost 7-Zip 3,907,181 bytes with BT4 held constant. Sorting changed nothing on that corpus. Linux execute bits changed automatic filter selection. All 79 archive restores and 408 candidate payload checks passed. The frame study estimates possible savings only.
 - [x] [Retest v6 Balanced](benchmarks/balanced-18/README.md) against the previous build, type-sorted 7-Zip and other settings on ten duplicate-free datasets. Compare numeric transforms with whole patches, refine video and structured text searches and reuse read buffers. The backup gap fell from 9.48% to 8.51%. All 738 local restores matched. Keep tracking throughput and memory separately.
 - [x] [Open a selected document or image](docs/desktop/README.md#open-a-file-inside-an-archive) in the system default app. Limit it to 64 MiB, preserve download warnings and confirm protected files. Test simulated launches in both themes and check the Windows file associations. A real viewer session still needs a manual check.
 - [x] [Rerun Balanced without exact duplicate files](benchmarks/unique-v6/README.md). Hash all 751 files across ten datasets. Include creation, full extraction, archive bytes, space saved per second and peak memory. Compare against 15 other settings on nine cases and a smaller set on the two largest inputs. Repeat the close single-CPU races in isolation. Only CSV beat type-sorted 7-Zip Normal on size. All 738 local restores passed, and independent Windows and Ubuntu tests confirmed the Silesia size saving.
