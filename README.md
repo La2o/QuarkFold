@@ -129,11 +129,13 @@ Across all four formats on that eight-thread test, **TAR + Zstd** created fastes
 
 ## Development
 
-[Balanced on 751 distinct files](benchmarks/unique-v6/README.md) · [All timings and memory results](benchmarks/unique-v6/RESULTS.md) · [Arabic desktop preview](docs/desktop/rtl-dark.png)
+[Balanced on 751 distinct files](benchmarks/balanced-18/README.md) · [All timings and memory results](benchmarks/balanced-18/RESULTS.md) · [Arabic desktop preview](docs/desktop/rtl-dark.png)
 
-**The development build of QFold Balanced created and extracted archives faster than type-sorted 7-Zip Normal in all 11 comparisons.** On the 350-file backup with eight CPUs, it created the archive at **131 MiB/s** and extracted at **1,875 MiB/s**. That was 8.7× and 12.0× the speed of 7-Zip respectively. The QFold archive was 9.5% larger.
+**QFold Balanced created and extracted archives faster than type-sorted 7-Zip Normal in all 11 development comparisons.** On the 350-file backup with eight CPUs, QFold created the archive at **132 MiB/s** and extracted at **1,766 MiB/s**. That was 8.6× and 11.6× the speed of 7-Zip respectively. The new writer saved 1,331,298 bytes over the prior build and reduced the size gap from 9.48% to 8.51%.
 
-These Linux RAM tests covered ten datasets without duplicate files. Only the CSV set came out smaller than type-sorted 7-Zip. The [earlier 934-file test](benchmarks/balanced-16/README.md) included ZIPs and overlapping files, which helped QFold win on size there.
+These Linux RAM tests covered ten datasets without duplicate files. Only the CSV set came out smaller than type-sorted 7-Zip. See the [isolated repeats](benchmarks/balanced-18/README.md#isolated-repeats) for the tradeoffs against the previous build. The [earlier 934-file backup](benchmarks/balanced-16/README.md) included overlapping files and ZIP archives.
+
+**Desktop preview** · [Double-click a document or image](docs/desktop/README.md#open-a-file-inside-an-archive) to open a temporary copy in your default app. Use **Save As** to keep edits.
 
 [Engine coverage](https://app.codecov.io/gh/La2o/QuarkFold) is informational. [CodeQL scans](https://github.com/La2o/QuarkFold/actions/workflows/codeql.yml) and [fuzz tests](fuzz/README.md) check for defects. Maintainers can [rehearse desktop packaging](packaging/README.md) before a release.
 
