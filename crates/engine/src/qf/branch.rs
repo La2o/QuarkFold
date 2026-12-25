@@ -119,44 +119,9 @@ fn normalized(raw: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
     Ok(())
 }
 
-/// Leave the normalized bytes in raw and their compressed form in out, or
-/// restore the input if they do not shrink. A deep search first releases the
-/// worker's idle encoder, since it brings its own, larger workspace.
-pub(super) fn encode(
-    raw: &mut [u8],
-    out: &mut Vec<u8>,
-    idle: &mut Option<zstd::bulk::Compressor<'static>>,
-) -> io::Result<bool> {
-    transform(raw, false);
-    // The deep search beat both quick ones on every frame from real programs.
-    // Start with it when four short samples already shrink enough.
-    if raw.len() >= 256 << 10 {
-        let sample: Vec<_> = [1, 3, 5, 7]
-            .iter()
-            .flat_map(|i| &raw[(raw.len() - 16384) * i / 8..][..16384])
-            .copied()
-            .collect();
-        if zstd::bulk::compress(&sample, 3)?.len() * 10 <= sample.len() * 7 {
-            *idle = None;
-            super::hybrid::search_code(raw, out)?;
-            if out.len() < raw.len() {
-                return Ok(true);
-            }
-        }
-    }
-    if quick(raw, out)? {
-        if super::hybrid::deep_candidate(raw.len(), out.len()) {
-            *idle = None;
-            super::hybrid::refine(raw, out)?;
-        }
-        return Ok(true);
-    }
-    transform(raw, true);
-    out.clear();
-    Ok(false)
-}
-
-fn quick(raw: &[u8], out: &mut Vec<u8>) -> io::Result<bool> {
+/// Compress normalized code with two quick searches. Return false when
+/// neither makes it smaller.
+pub(super) fn quick(raw: &[u8], out: &mut Vec<u8>) -> io::Result<bool> {
     use zstd::zstd_safe::CParameter::{ContentSizeFlag, HashLog, MinMatch};
     let mut candidate = 0;
     if raw.len() >= 256 << 10 {
@@ -194,78 +159,6 @@ fn quick(raw: &[u8], out: &mut Vec<u8>) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn normalized_search_restores_the_input_on_a_miss() -> io::Result<()> {
-        let mut state = 42u32;
-        let mut raw: Vec<_> = (0..256 << 10)
-            .map(|_| {
-                state ^= state << 13;
-                state ^= state >> 17;
-                state ^= state << 5;
-                state as u8
-            })
-            .collect();
-        let original = raw.clone();
-        let mut out = Vec::with_capacity(zstd::zstd_safe::compress_bound(raw.len()));
-        assert!(!encode(&mut raw, &mut out, &mut None)?);
-        assert!(out.is_empty());
-        assert_eq!(raw, original);
-        raw.fill(0xe8);
-        assert!(encode(&mut raw, &mut out, &mut None)?);
-        let mut restored = zstd::bulk::decompress(&out, raw.len())?;
-        transform(&mut restored, true);
-        assert!(restored.iter().all(|&v| v == 0xe8));
-        Ok(())
-    }
-
-    #[test]
-    fn one_search_matches_the_former_three_on_code() -> io::Result<()> {
-        const N: usize = 1 << 20;
-        let mut state = 7u32;
-        let mut random = |n: u32| {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            (state >> 7) % n
-        };
-        // Calls to a few fixed targets between short groups of known bytes.
-        let groups: Vec<[u8; 6]> = (0..60).map(|_| [0; 6].map(|_| random(256) as u8)).collect();
-        let mut code = Vec::with_capacity(N + 64);
-        while code.len() < N {
-            let target = (random(40) * 4096).wrapping_sub(code.len() as u32 + 5);
-            code.push(0xe8);
-            code.extend_from_slice(&target.to_le_bytes());
-            for _ in 0..random(5) {
-                code.extend_from_slice(&groups[random(60) as usize]);
-                code.push(random(16) as u8);
-            }
-        }
-        // Noise at the four sample positions hides the code around it.
-        let mut hidden = code.clone();
-        for i in [1, 3, 5, 7] {
-            let pos = (hidden.len() - 16384) * i / 8;
-            hidden[pos..pos + 16384].fill_with(|| random(256) as u8);
-        }
-        for original in [code, hidden] {
-            let mut raw = original.clone();
-            transform(&mut raw, false);
-            let bound = zstd::zstd_safe::compress_bound(raw.len());
-            let mut former = Vec::with_capacity(bound);
-            assert!(quick(&raw, &mut former)?);
-            let first = former.len();
-            assert!(super::super::hybrid::refine(&raw, &mut former)?);
-            assert!(former.len() < first);
-            let mut input = original.clone();
-            let mut out = Vec::with_capacity(bound);
-            assert!(encode(&mut input, &mut out, &mut None)?);
-            assert!(out == former && input == raw);
-            let mut restored = zstd::bulk::decompress(&out, raw.len())?;
-            transform(&mut restored, true);
-            assert!(restored == original);
-        }
-        Ok(())
-    }
 
     #[test]
     fn binary_search_skips_fixed_lanes_and_resets_for_text() -> io::Result<()> {
