@@ -119,8 +119,11 @@ def main():
     reader = args.v6_reader.resolve(strict=True) if args.v6_reader else cli
     shared = hashlib.shake_256(b"QuarkFold").digest(131072)
     member = "sample/copy.bin"
+    # Small can put the first text into the frame of the random bytes, which is
+    # never saved for a restart. The numbers get a frame of their own.
+    numbers = "".join(f"{i * i * 7919 % 1000003}\n" for i in range(20000)).encode()
     files = {"sample/base.bin": shared, member: shared, "sample/empty": b"",
-             "sample/data.txt": b"ACGTTACA" * 16384}
+             "sample/data.txt": b"ACGTTACA" * 16384, "sample/numbers.txt": numbers}
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         (work / "sample").mkdir()
