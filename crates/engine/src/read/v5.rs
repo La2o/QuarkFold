@@ -60,9 +60,9 @@ fn recipe_source(earlier: &[Record], id: u64) -> Option<&Record> {
 /// need is decoded only once. Folders come first.
 fn by_content(chosen: &mut [(usize, &Record)], records: &[Record]) {
     chosen.sort_by_key(|(_, r)| match r.kind {
-        Kind::Directory => 0,
-        Kind::Copy(source) => records[source].offset,
-        Kind::File | Kind::Recipe(_) => r.offset,
+        Kind::Directory => None,
+        Kind::Copy(source) => Some(records[source].offset),
+        Kind::File | Kind::Recipe(_) => Some(r.offset),
     });
 }
 
@@ -586,7 +586,7 @@ impl<'a> Ranges<'a> {
                 let frames = next
                     .clone()
                     .map(|i| (self.map[i].physical, self.map[i].frame));
-                let batch = selection.dense_batch(&mut *self.file.borrow_mut(), i, frames, job)?;
+                let batch = selection.dense_batch(&mut *self.file.borrow_mut(), frames, job)?;
                 self.ahead = next.zip(batch).collect();
             }
         }
@@ -701,10 +701,15 @@ mod tests {
             record(Kind::Copy(0), 32),
             record(Kind::File, 32),
         ];
-        let mut chosen: Vec<_> = records.iter().enumerate().skip(1).collect();
-        by_content(&mut chosen, &records);
-        let order: Vec<_> = chosen.iter().map(|(i, _)| *i).collect();
-        assert_eq!(order, [5, 6, 1, 4, 2, 3, 7]);
+        for (skip, expected) in [
+            (1, vec![5, 6, 1, 4, 2, 3, 7]),
+            (0, vec![5, 0, 6, 1, 4, 2, 3, 7]),
+        ] {
+            let mut chosen: Vec<_> = records.iter().enumerate().skip(skip).collect();
+            by_content(&mut chosen, &records);
+            let order: Vec<_> = chosen.iter().map(|(i, _)| *i).collect();
+            assert_eq!(order, expected);
+        }
     }
 
     #[test]
