@@ -316,7 +316,7 @@ fn build(
         } else {
             None
         };
-    if v6 && edits.is_none() && job.options.preset == Preset::Small {
+    if v6 && job.options.preset == Preset::Small {
         similar::reorder(&mut sources, job)?;
     }
     if let Some(cache) = &job.checkpoint {

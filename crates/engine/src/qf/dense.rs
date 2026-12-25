@@ -246,6 +246,37 @@ fn text_like(raw: &[u8]) -> bool {
     printable >= 3 * SAMPLE && letters * 5 >= 4 * SAMPLE
 }
 
+/// How far apart the bytes are that belong together, if this holds numbers.
+pub(super) fn layout(raw: &[u8]) -> Option<usize> {
+    if branch::promising(raw) {
+        None
+    } else if delta::promising(raw) {
+        Some(0)
+    } else {
+        shuffle::detect(raw)
+    }
+}
+
+/// Whether a fast pass finds nothing in any single step.
+fn noisy(raw: &[u8]) -> io::Result<bool> {
+    let mut encoder = zstd::bulk::Compressor::new(1)?;
+    for step in raw.chunks(STEP) {
+        if encoder.compress(step)?.len() < step.len() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// A fast pass that finds long repeats at any distance, even in noise.
+fn repeats(raw: &[u8]) -> io::Result<Vec<u8>> {
+    use zstd::zstd_safe::CParameter;
+    let mut encoder = zstd::bulk::Compressor::new(3)?;
+    encoder.set_parameter(CParameter::WindowLog(22))?;
+    encoder.set_parameter(CParameter::EnableLongDistanceMatching(true))?;
+    encoder.compress(raw)
+}
+
 pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>, restore_overhead: u8) -> io::Result<u8> {
     if raw.is_empty() {
         return Ok(RAW);
@@ -257,8 +288,14 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>, restore_overhead: u8) -> io:
             .chunks(65536)
             .all(|s| s.len() < 1024 || super::hybrid::diverse(&s[..1024]))
         && shuffle::random(raw)
-        && zstd::bulk::compress(raw, 1)?.len() >= raw.len()
+        && noisy(raw)?
     {
+        // Files that share a frame can still have long parts in common.
+        let fast = repeats(raw)?;
+        if fast.len() < raw.len() {
+            *out = fast;
+            return Ok(super::ZSTD);
+        }
         return Ok(RAW);
     }
     // Specialized encodings give us a cheap upper bound for the more
@@ -718,6 +755,33 @@ mod tests {
         assert_eq!(encode(&photo, &mut out, 0)?, LZMA);
         assert!(out.len() < photo.len() * 97 / 100);
         assert_eq!(encode(&noise, &mut out, 0)?, RAW);
+        Ok(())
+    }
+
+    #[test]
+    fn packed_files_in_one_frame_share_long_repeats() -> io::Result<()> {
+        let mut state = 0x2545f491u32;
+        let mut noise = |bytes: usize| -> Vec<u8> {
+            let bytes = (0..bytes).map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state >> 8) as u8
+            });
+            bytes.collect()
+        };
+        // An edited copy, and an equal header in front of other content.
+        let first = noise(1_500_000);
+        let second = [&first[..3_000], &noise(900_000)[..]].concat();
+        let raw = [&first[..], b"edit", &first[..700_000], &second].concat();
+        let mut out = Vec::new();
+        assert_eq!(encode(&raw, &mut out, 0)?, super::super::ZSTD);
+        assert!(out.len() < 2_400_000 + 4_000);
+        assert!(zstd::bulk::decompress(&out, raw.len())? == raw);
+        // A repeat that a fast pass can reach needs no slower search either.
+        let near = [&first[..300_000], &first[..300_000]].concat();
+        assert_eq!(encode(&near, &mut out, 0)?, super::super::ZSTD);
+        assert_eq!(encode(&first, &mut out, 0)?, RAW);
         Ok(())
     }
 

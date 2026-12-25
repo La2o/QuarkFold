@@ -762,8 +762,8 @@ pub(crate) struct Encoder<'a> {
     failed: Option<String>,
     retained_mask: u8,
     current: Option<Slot>,
-    // Where the last file or run of short files in the current frame starts.
-    // Zero while the frame holds only one of them.
+    // Where the last file or run of short files in the current frame starts,
+    // or zero if nothing comes before it.
     part: usize,
     // A quick pass over the frame up to there, if one was needed.
     quick: Option<super::dense::Quick>,
@@ -816,7 +816,9 @@ impl Encoder<'_> {
     }
 
     /// Keep the last part in the frame if a quick pass needs at least 1% less
-    /// for it there. Otherwise move it to a frame of its own.
+    /// for it there. Ask for 5% if the numbers in it have another layout, since
+    /// a frame can only group its bytes in one way. Otherwise move the part to
+    /// a frame of its own.
     fn place_part(&mut self) -> io::Result<()> {
         let start = self.part;
         let Some(slot) = self.current.as_ref().filter(|_| start > 0) else {
@@ -837,7 +839,9 @@ impl Encoder<'_> {
                 }
             };
             let mut own = super::dense::Quick::new()?;
-            if stream.add(part)? * 100 <= own.add(part)? * 99 {
+            let alike = super::dense::layout(before) == super::dense::layout(part);
+            let most = if alike { 99 } else { 95 };
+            if stream.add(part)? * 100 <= own.add(part)? * most {
                 self.quick = Some(stream);
                 return Ok(());
             }
@@ -1133,6 +1137,8 @@ impl Write for Encoder<'_> {
         buf.extend_from_slice(&data[..n]);
         if buf.len() == size {
             self.place_part()?;
+            // More of the last part may follow, which a quick pass would miss.
+            self.quick = None;
             // Moving the last part made room again.
             if self.filled() == size {
                 self.submit()?;
@@ -2164,6 +2170,51 @@ mod tests {
             let lengths: Vec<_> = lengths.iter().map(|n| n >> 10).collect();
             assert_eq!(lengths, expected);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn small_keeps_other_number_layouts_apart() -> anyhow::Result<()> {
+        let header = records(1, 11, 2400);
+        let file = |seed: u32, wide: bool| -> Vec<u8> {
+            let mut state = seed;
+            let mut value = 100.0f64;
+            let mut data = header.clone();
+            while data.len() < 100_000 {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                value += f64::from(state >> 16) / 6_553_600.0 - 0.005;
+                if wide {
+                    data.extend_from_slice(&value.to_le_bytes());
+                } else {
+                    data.extend_from_slice(&(value as f32).to_le_bytes());
+                }
+            }
+            data.truncate(100_000);
+            data
+        };
+        // The equal header alone saves more than 1% in each file.
+        let files = [file(1, false), file(2, true), file(3, true)];
+        let files = files.each_ref().map(|file| &file[..]);
+        let lengths = divided(&files, 1, 8 << 20)?;
+        assert_eq!(lengths, [100_000, 200_000]);
+        Ok(())
+    }
+
+    #[test]
+    fn small_judges_a_file_by_everything_in_its_frame() -> anyhow::Result<()> {
+        const K: usize = 1 << 10;
+        // The first short files fill the frame and move to the next one. The
+        // last file only resembles the short files after that.
+        let first = records(1, 11, 600 * K);
+        let filler = records(2, 12, 50 * K);
+        let short = records(3, 13, 50 * K);
+        let last = records(3, 14, 100 * K);
+        let mut files = vec![&first[..]];
+        files.extend(std::iter::repeat_n(&filler[..], 30));
+        files.extend(std::iter::repeat_n(&short[..], 4));
+        files.push(&last);
+        let lengths = divided(&files, 1, 32 << 20)?;
+        assert_eq!(lengths, [600 << 10, 1800 << 10]);
         Ok(())
     }
 
