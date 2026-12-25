@@ -18,40 +18,138 @@ fn dictionary(n: usize) -> u32 {
     (n as u32).clamp(4096, super::LARGE as u32)
 }
 
-// Range encoders append bytes and never retract them. Once a candidate
-// exceeds the winning size it cannot recover, even before its final flush.
-// Preserve ties to keep the original codec preference order.
-fn lz_limit(data: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
+const STEP: usize = 64 << 10;
+
+/// What a quick look says about one step of a long block.
+struct Step {
+    /// Bytes that Zstandard needs for it.
+    quick: u64,
+    /// Printable characters and white space.
+    text: usize,
+}
+
+/// Look at every step of a long block. The models need far longer, but find
+/// much the same steps hard.
+fn outline(raw: &[u8]) -> io::Result<Vec<Step>> {
+    let mut steps = Vec::new();
+    if raw.len() < 1 << 20 {
+        return Ok(steps);
+    }
+    let mut coder = zstd::stream::write::Encoder::new(Vec::new(), 3)?;
+    coder.window_log(22)?;
+    let is_text = |b: &&u8| b.is_ascii_graphic() || b.is_ascii_whitespace();
+    for part in raw.chunks(STEP) {
+        coder.write_all(part)?;
+        coder.flush()?;
+        steps.push(Step {
+            quick: coder.get_ref().len() as u64,
+            text: part.iter().filter(is_text).count(),
+        });
+        coder.get_mut().clear();
+    }
+    Ok(steps)
+}
+
+/// The size a candidate has to match, and what it spent on each step so far.
+/// Range encoders append bytes and never retract them. A candidate that
+/// exceeds the limit cannot recover, even before its final flush. Preserve
+/// ties to keep the original codec preference order.
+struct Race<'a> {
+    limit: usize,
+    outline: &'a [Step],
+    spent: Vec<u64>,
+}
+
+impl<'a> Race<'a> {
+    fn new(limit: usize, outline: &'a [Step]) -> Self {
+        Self {
+            limit,
+            outline,
+            spent: Vec::new(),
+        }
+    }
+
+    /// Whether a candidate should give up after another step of a long block.
+    /// From 512 KiB on, expect it to do 20% better on the rest than on similar
+    /// steps so far, and twice as well as Zstandard on steps unlike those.
+    /// PPMd can trail on code and still win on the text behind it.
+    fn lost(&mut self, size: usize) -> bool {
+        let before: u64 = self.spent.iter().sum();
+        self.spent.push(size as u64 - before);
+        let n = self.spent.len();
+        if n < 8 || n >= self.outline.len() {
+            return false;
+        }
+        let (seen, rest) = self.outline.split_at(n);
+        let mut total = size as u64;
+        for step in rest {
+            let (mut similar, mut quick, mut spent) = (0, 0, 0);
+            for (old, cost) in seen.iter().zip(&self.spent) {
+                if old.quick <= 2 * step.quick
+                    && step.quick <= 2 * old.quick
+                    && old.text.abs_diff(step.text) <= STEP / 10
+                {
+                    similar += 1;
+                    quick += old.quick;
+                    spent += cost;
+                }
+            }
+            total += if similar < 2 {
+                step.quick / 2
+            } else {
+                step.quick * spent * 8 / (quick.max(1) * 10)
+            };
+        }
+        total > self.limit as u64
+    }
+}
+
+fn lz_limit(data: &[u8], mut race: Race) -> io::Result<Option<Vec<u8>>> {
     let mut opts = LzmaOptions::with_preset(6);
     opts.dict_size = dictionary(data.len());
     opts.nice_len = 96;
     let mut stream = LzmaWriter::new_no_header(Vec::new(), &opts, false)?;
+    let mut done = 0;
     for part in data.chunks(16 << 10) {
         stream.write_all(part)?;
-        if stream.inner().len() > limit {
+        done += part.len();
+        let size = stream.inner().len();
+        if size > race.limit || (done % STEP == 0 && race.lost(size)) {
             return Ok(None);
         }
     }
     let bytes = stream.finish()?;
-    Ok((bytes.len() <= limit).then_some(bytes))
+    Ok((bytes.len() <= race.limit).then_some(bytes))
 }
 
-fn address_limit(raw: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
+fn address_limit(raw: &[u8], race: Race) -> io::Result<Option<Vec<u8>>> {
     let mut data = raw.to_vec();
     branch::transform(&mut data, false);
-    lz_limit(&data, limit)
+    lz_limit(&data, race)
 }
 
-fn ppm_limit(data: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
+fn lanes_limit(raw: &[u8], stride: usize, limit: usize) -> io::Result<Option<Vec<u8>>> {
+    // The outline follows the original order. Grouped bytes have another.
+    let race = Race::new(limit.saturating_sub(1), &[]);
+    Ok(
+        lz_limit(&shuffle::forward(raw, stride), race)?.map(|mut packed| {
+            packed.insert(0, stride as u8);
+            packed
+        }),
+    )
+}
+
+fn ppm_limit(data: &[u8], mut race: Race) -> io::Result<Option<Vec<u8>>> {
     let params = Params::new(ORDER, MODEL).map_err(io::Error::other)?;
     let mut stream = SevenZEncoder::new(params).map_err(io::Error::other)?;
     // One extra byte distinguishes a tie from an overrun even on the
     // final range-coder flush. Never allocate the full input for a loser.
     let mut bytes = Vec::new();
-    let mut rest = data;
+    let mut steps = data.chunks(STEP);
+    let mut rest = steps.next().unwrap_or_default();
     let mut buf = [0; 16 << 10];
     loop {
-        let cap = buf.len().min((limit - bytes.len()).saturating_add(1));
+        let cap = buf.len().min((race.limit - bytes.len()).saturating_add(1));
         let (written, done) = if rest.is_empty() {
             let step = stream
                 .finish(&mut buf[..cap], false)
@@ -64,14 +162,44 @@ fn ppm_limit(data: &[u8], limit: usize) -> io::Result<Option<Vec<u8>>> {
             rest = &rest[step.consumed..];
             (step.produced, false)
         };
-        if written > limit - bytes.len() {
+        if written > race.limit - bytes.len() {
             return Ok(None);
         }
         bytes.extend_from_slice(&buf[..written]);
         if done {
             return Ok(Some(bytes));
         }
+        if rest.is_empty()
+            && let Some(step) = steps.next()
+        {
+            if race.lost(bytes.len()) {
+                return Ok(None);
+            }
+            rest = step;
+        }
     }
+}
+
+/// Find a grouping that `shuffle::detect` misses. Zstandard proposes one from
+/// short pages. LZMA often does better on them as they are, so ask it as well.
+fn grouping(raw: &[u8], present: Option<usize>) -> io::Result<Option<usize>> {
+    if raw.len() < 256 << 10 {
+        return Ok(None);
+    }
+    let Some((stride, share)) = shuffle::compare(raw, present, false)? else {
+        return Ok(None);
+    };
+    if share > 1030 {
+        return Ok(None);
+    }
+    let size = |stride: usize| -> io::Result<u64> {
+        let pages = shuffle::sample(raw, stride);
+        let race = Race::new(usize::MAX, &[]);
+        let n = lz_limit(&pages, race)?.map_or(0, |packed| packed.len());
+        // Pages of whole groups can be a few bytes short.
+        Ok(n as u64 * raw.len() as u64 / pages.len() as u64)
+    };
+    Ok((size(stride)? < size(present.unwrap_or(1))?).then_some(stride))
 }
 
 // On text, PPMd often supplies a tighter bound for the slower LZMA search.
@@ -97,11 +225,13 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>, restore_overhead: u8) -> io:
     if raw.is_empty() {
         return Ok(RAW);
     }
-    // Avoid an expensive search on uniformly incompressible data.
+    // Avoid an expensive search on uniformly incompressible data. A photo
+    // can also look like that to Zstd, but some of its bytes are more common.
     if raw.len() >= 65536
         && raw
             .chunks(65536)
             .all(|s| s.len() < 1024 || super::hybrid::diverse(&s[..1024]))
+        && shuffle::random(raw)
         && zstd::bulk::compress(raw, 1)?.len() >= raw.len()
     {
         return Ok(RAW);
@@ -130,10 +260,24 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>, restore_overhead: u8) -> io:
         best = four;
         kind = super::hybrid::FOUR;
     }
+    // Start with the likely winner. Its size can stop the others early.
+    let outline = outline(raw)?;
+    let code = branch::promising(raw);
+    if code || branch::short_promising(raw) {
+        let limit = if best.is_empty() {
+            raw.len()
+        } else {
+            best.len()
+        };
+        if let Some(data) = address_limit(raw, Race::new(limit - 1, &outline))? {
+            best = data;
+            kind = ADDRESS;
+        }
+    }
     // Fast restore needs the runner-up, so retain the original search there.
     // lz_limit accepts an equal length, preserving LZMA's tie priority.
     let ppm_first = restore_overhead == 0 && best.is_empty() && text_like(raw);
-    if ppm_first && let Some(model) = ppm_limit(raw, raw.len() - 1)? {
+    if ppm_first && let Some(model) = ppm_limit(raw, Race::new(raw.len() - 1, &outline))? {
         best = model;
         kind = PPMD;
     }
@@ -142,7 +286,7 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>, restore_overhead: u8) -> io:
     } else {
         best.len()
     };
-    if let Some(data) = lz_limit(raw, limit)? {
+    if let Some(data) = lz_limit(raw, Race::new(limit, &outline))? {
         best = data;
         kind = LZMA;
     }
@@ -154,7 +298,7 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>, restore_overhead: u8) -> io:
     let mut alternate = None;
     if !ppm_first
         && raw.len() >= 4096
-        && let Some(model) = ppm_limit(raw, limit)?
+        && let Some(model) = ppm_limit(raw, Race::new(limit, &outline))?
     {
         if restore_overhead != 0 && !best.is_empty() {
             alternate = Some((kind, best));
@@ -167,15 +311,15 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>, restore_overhead: u8) -> io:
     } else {
         best.len() - usize::from(matches!(kind, LZMA | PPMD))
     };
-    let extra = if branch::promising(raw) {
-        address_limit(raw, limit)?.map(|p| (ADDRESS, p))
+    // Short executable frames may also pass the delta or shuffle probe.
+    let mut tried = None;
+    let extra = if code {
+        None
     } else if delta::promising(raw) {
-        lz_limit(&delta::forward(raw), limit)?.map(|p| (DELTA, p))
+        lz_limit(&delta::forward(raw), Race::new(limit, &[]))?.map(|p| (DELTA, p))
     } else if let Some(stride) = shuffle::detect(raw) {
-        lz_limit(&shuffle::forward(raw, stride), limit.saturating_sub(1))?.map(|mut packed| {
-            packed.insert(0, stride as u8);
-            (SHUFFLED, packed)
-        })
+        tried = Some(stride);
+        lanes_limit(raw, stride, limit)?.map(|p| (SHUFFLED, p))
     } else {
         None
     };
@@ -183,16 +327,19 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>, restore_overhead: u8) -> io:
         kind = tag;
         best = data;
     }
-    // Short executable frames may also pass the delta or shuffle probe.
-    // Keep those candidates and require a strictly smaller payload.
-    if branch::short_promising(raw) {
-        let incumbent = if best.is_empty() {
-            raw.len()
+    // Text, tables and code are better off in their own order.
+    if matches!(kind, RAW | LZMA | SHUFFLED) {
+        let present = (kind == SHUFFLED).then(|| usize::from(best[0]));
+        let limit = if best.is_empty() {
+            raw.len() - 1
         } else {
-            best.len()
+            best.len() - 1
         };
-        if let Some(data) = address_limit(raw, incumbent - 1)? {
-            kind = ADDRESS;
+        if let Some(stride) = grouping(raw, present)?
+            && tried != Some(stride)
+            && let Some(data) = lanes_limit(raw, stride, limit)?
+        {
+            kind = SHUFFLED;
             best = data;
         }
     }
@@ -430,14 +577,145 @@ mod tests {
             .map(|i| format!("record {i} has value {}\n", i * 59))
             .collect::<String>();
         for (full, limited) in [
-            (lz as fn(&[u8]) -> _, lz_limit as fn(&[u8], usize) -> _),
+            (lz as fn(&[u8]) -> _, lz_limit as fn(&[u8], Race) -> _),
             (ppm, ppm_limit),
         ] {
+            let limited = |limit| limited(raw.as_bytes(), Race::new(limit, &[]));
             let original = full(raw.as_bytes())?;
-            assert_eq!(limited(raw.as_bytes(), original.len())?.unwrap(), original);
-            assert!(limited(raw.as_bytes(), original.len() - 1)?.is_none());
-            assert!(limited(raw.as_bytes(), 10)?.is_none());
+            assert_eq!(limited(original.len())?.unwrap(), original);
+            assert!(limited(original.len() - 1)?.is_none());
+            assert!(limited(10)?.is_none());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_race_ends_early_only_when_the_rest_cannot_make_up_for_it() {
+        // Report the step at which a candidate gives up. Each pair holds what
+        // Zstandard and the candidate spend on a step.
+        let run = |limit, steps: &[(u64, usize)], text: &dyn Fn(usize) -> usize| {
+            let outline: Vec<_> = steps
+                .iter()
+                .enumerate()
+                .map(|(i, &(quick, _))| Step {
+                    quick,
+                    text: text(i),
+                })
+                .collect();
+            let mut race = Race::new(limit, &outline);
+            let mut size = 0;
+            steps.iter().position(|(_, spent)| {
+                size += spent;
+                race.lost(size)
+            })
+        };
+        let plain = |_| 0;
+        let even = [(1000, 900); 32];
+        assert_eq!(run(28_800, &even, &plain), None);
+        assert_eq!(run(26_000, &even, &plain), Some(16));
+        assert_eq!(run(20_000, &even, &plain), Some(7));
+        // The second half is unlike the first, because Zstandard finds it
+        // easy or because it is text. Wait and see.
+        let mut easy = even;
+        easy[16..].fill((10, 5));
+        assert_eq!(run(14_480, &easy, &plain), None);
+        let mut late = even;
+        late[16..].fill((1000, 600));
+        assert_eq!(run(24_000, &late, &plain), Some(7));
+        assert_eq!(run(24_000, &late, &|i| i / 16 * STEP), None);
+        // Short blocks have no outline.
+        let mut race = Race::new(20_000, &[]);
+        assert!((1..=32).all(|i| !race.lost(i * 900)));
+    }
+
+    #[test]
+    fn stopping_early_survives_a_block_that_changes() -> io::Result<()> {
+        let mut state = 29u32;
+        let mut random = |n: u32| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 16) % n
+        };
+        // Numbers in fixed records suit LZMA. PPMd leads on the words.
+        let mut records = Vec::new();
+        let mut value = 0u32;
+        while records.len() < 768 << 10 {
+            value = value.wrapping_add(random(3000));
+            records.extend_from_slice(&value.to_le_bytes());
+            records.extend_from_slice(&[0, 1, 2, 3, 4, 5, 6, random(256) as u8]);
+        }
+        let mut words = Vec::new();
+        while words.len() < 768 << 10 {
+            words.extend_from_slice(&b"abcdefghij"[..random(9) as usize + 1]);
+            words.push(b" .,\n"[random(4) as usize]);
+        }
+        let zeros = vec![0; 768 << 10];
+        let mut out = Vec::new();
+        for raw in [
+            words.repeat(2),
+            [&records[..], &words].concat(),
+            [&words[..], &records].concat(),
+            [&zeros[..], &words].concat(),
+        ] {
+            encode(&raw, &mut out, 0)?;
+            assert!(out.len() <= lz(&raw)?.len().min(ppm(&raw)?.len()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn uneven_bytes_are_not_taken_for_random_ones() -> io::Result<()> {
+        let mut state = 0x2545f491u32;
+        let mut random = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state >> 8
+        };
+        // As in a photo, a few values are more common and neighbours are
+        // related. Zstandard cannot use either.
+        let mut last = 0;
+        let photo: Vec<u8> = (0..256 << 10)
+            .map(|_| {
+                let mut byte = random() as u8;
+                if random() % 5 < 2 {
+                    byte = last & 0xe0 | byte & 0x1f;
+                }
+                if random() % 5 == 0 {
+                    byte &= 0x7f;
+                }
+                last = byte;
+                byte
+            })
+            .collect();
+        let noise: Vec<u8> = (0..256 << 10).map(|_| random() as u8).collect();
+        assert!(zstd::bulk::compress(&photo, 1)?.len() >= photo.len());
+        let mut out = Vec::new();
+        assert_eq!(encode(&photo, &mut out, 0)?, LZMA);
+        assert!(out.len() < photo.len() * 97 / 100);
+        assert_eq!(encode(&noise, &mut out, 0)?, RAW);
+        Ok(())
+    }
+
+    #[test]
+    fn sampled_groupings_join_the_dense_search() -> io::Result<()> {
+        let mut seed = 5u64;
+        let mut random = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 40) as u32
+        };
+        // Loud 16-bit sound, which the quick probe takes for noise.
+        let sound: Vec<_> = (0..1 << 18)
+            .flat_map(|_| [random(), random() % 60 + random() % 60])
+            .map(|byte| byte as u8)
+            .collect();
+        assert_eq!(shuffle::detect(&sound), None);
+        let mut out = Vec::new();
+        let mut restored = Vec::new();
+        assert_eq!(encode(&sound, &mut out, 0)?, SHUFFLED);
+        assert_eq!(out[0], 2);
+        assert!(out.len() < lz(&sound)?.len().min(ppm(&sound)?.len()));
+        decode(SHUFFLED, &out, sound.len(), &mut restored)?;
+        assert!(restored == sound);
         Ok(())
     }
 
@@ -503,7 +781,7 @@ mod tests {
             })
             .collect();
         let reference = ppm(&raw)?;
-        let packed = ppm_limit(&raw, reference.len())?.unwrap();
+        let packed = ppm_limit(&raw, Race::new(reference.len(), &[]))?.unwrap();
         assert!(packed == reference);
         let mut out = Vec::new();
         decode(PPMD, &reference, raw.len(), &mut out)?;
