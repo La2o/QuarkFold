@@ -11,6 +11,7 @@ mod edit;
 pub use edit::{Edits, edit};
 mod sections;
 mod seven;
+mod similar;
 mod source_order;
 mod v5;
 mod zip_neighbors;
@@ -315,6 +316,9 @@ fn build(
         } else {
             None
         };
+    if v6 && edits.is_none() && job.options.preset == Preset::Small {
+        similar::reorder(&mut sources, job)?;
+    }
     if let Some(cache) = &job.checkpoint {
         ensure!(
             !sources.iter().any(|s| cache.path.starts_with(&s.path))
