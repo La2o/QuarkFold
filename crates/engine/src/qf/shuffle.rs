@@ -1,5 +1,7 @@
 //! Detect fixed-width binary records from repeated bytes at a common distance.
 //! Transpose their fields before compression, retaining any incomplete record.
+use std::io;
+
 pub(super) fn detect(raw: &[u8]) -> Option<usize> {
     if raw.len() < 8192 {
         return None;
@@ -48,6 +50,109 @@ pub(super) fn detect(raw: &[u8]) -> Option<usize> {
     (best.1 != 0).then_some(best.1)
 }
 
+const PAGE: usize = 4096;
+
+// Gather short pages from all over a frame, more of them from a longer one.
+// Each holds whole groups, so every lane continues across the pages.
+fn gather(raw: &[u8], stride: usize, pages: &mut Vec<u8>) {
+    let count = (raw.len() >> 16).clamp(8, 32);
+    let len = PAGE / stride * stride;
+    pages.clear();
+    for i in 0..count {
+        let pos = (raw.len() - len) * (2 * i + 1) / (2 * count) / stride * stride;
+        pages.extend_from_slice(&raw[pos..pos + len]);
+    }
+}
+
+// Packed or encrypted bytes spread evenly over each page, and no grouping
+// changes that. Drifting numbers do so over a whole frame, but not here.
+fn even(pages: &[u8]) -> bool {
+    let squares = |page: &[u8]| -> usize {
+        let mut counts = [0usize; 256];
+        for &byte in page {
+            counts[usize::from(byte)] += 1;
+        }
+        counts.iter().map(|n| n * n).sum()
+    };
+    let total: usize = pages.chunks_exact(PAGE).map(squares).sum();
+    // Random pages average 69,616.
+    total < 74_000 * (pages.len() / PAGE)
+}
+
+// Find a record length by counting the bytes that repeat at each distance.
+// About a sixth of them have to. Multiples of the length match about as
+// often, and zeros match at any distance, so a longer distance has to be
+// clearly better than the best shorter one.
+fn period(pages: &[u8]) -> Option<usize> {
+    let mut best = (pages.len() / 8, 0);
+    for stride in 2..=64 {
+        let matches = |page: &[u8]| {
+            let pairs = page[..PAGE - 64].iter().zip(&page[stride..]);
+            pairs.filter(|(a, b)| a == b).count()
+        };
+        let found = pages.chunks_exact(PAGE).map(matches).sum();
+        if found * 4 > best.0 * 5 {
+            best = (found, stride);
+        }
+    }
+    (best.1 != 0).then_some(best.1)
+}
+
+/// Compare groupings on short pages from all over a frame of 256 KiB or
+/// more. `detect` needs bytes that repeat at one distance, and audio, glyph
+/// outlines and many arrays have none. Return the best stride other than the
+/// present one, and its packed size in thousandths of the present order's.
+/// Return nothing for text and for bytes that no grouping can change.
+/// Frames that barely compress get fewer candidates.
+pub(super) fn compare(
+    raw: &[u8],
+    present: Option<usize>,
+    dense: bool,
+) -> io::Result<Option<(usize, usize)>> {
+    let mut pages = Vec::new();
+    gather(raw, 1, &mut pages);
+    // Text has searches of its own.
+    let binary = pages.iter().filter(|&&b| b == 0 || !b.is_ascii()).count();
+    if present.is_none() && (binary * 100 < pages.len() || even(&pages)) {
+        return Ok(None);
+    }
+    let (powers, record): (&[usize], _) = if dense {
+        (&[2, 8], None)
+    } else {
+        (&[2, 4, 8, 16], period(&pages))
+    };
+    let record = record.filter(|n| !powers.contains(n));
+    let mut coder = zstd::bulk::Compressor::new(1)?;
+    let mut lanes = Vec::with_capacity(pages.len());
+    let mut packed = Vec::with_capacity(zstd::zstd_safe::compress_bound(pages.len()));
+    let mut size = |stride: usize| -> io::Result<usize> {
+        gather(raw, stride, &mut pages);
+        forward_into(&pages, stride, &mut lanes);
+        // In a whole frame every lane is long enough for entropy tables of
+        // its own. Give these short ones the same by packing them apart.
+        let mut total = 0;
+        for lane in lanes.chunks(pages.len() / stride) {
+            packed.clear();
+            total += coder.compress_to_buffer(lane, &mut packed)?;
+        }
+        // Pages of whole groups can be a few bytes short.
+        Ok(total * PAGE / (PAGE / stride * stride))
+    };
+    let current = size(present.unwrap_or(1))?;
+    let mut best = (0, usize::MAX);
+    // Few lanes restore faster, so try them first. Later strides have to save
+    // a little more.
+    for stride in powers.iter().copied().chain(record) {
+        if Some(stride) != present {
+            let n = size(stride)?;
+            if best.0 == 0 || n * 100 < best.1 * 98 {
+                best = (stride, n);
+            }
+        }
+    }
+    Ok(Some((best.0, best.1 * 1000 / current)))
+}
+
 pub(super) fn forward(raw: &[u8], stride: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(raw.len());
     forward_into(raw, stride, &mut out);
@@ -56,6 +161,7 @@ pub(super) fn forward(raw: &[u8], stride: usize) -> Vec<u8> {
 
 pub(super) fn forward_into(raw: &[u8], stride: usize, out: &mut Vec<u8>) {
     match stride {
+        2 => return deinterleave::<2>(raw, out),
         3 => return deinterleave::<3>(raw, out),
         4 => return deinterleave::<4>(raw, out),
         6 => return deinterleave::<6>(raw, out),
@@ -63,6 +169,7 @@ pub(super) fn forward_into(raw: &[u8], stride: usize, out: &mut Vec<u8>) {
         8 => return deinterleave::<8>(raw, out),
         10 => return deinterleave::<10>(raw, out),
         12 => return deinterleave::<12>(raw, out),
+        16 => return deinterleave::<16>(raw, out),
         _ => {}
     }
     out.clear();
@@ -201,6 +308,43 @@ fn repeated_byte_in_eight_lanes_needs_several_samples() {
 }
 
 #[test]
+fn page_samples_find_groupings_without_a_repeating_byte() -> io::Result<()> {
+    let mut seed = 5u64;
+    let mut random = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 40) as u32
+    };
+    // Loud 16-bit sound. High bytes near the middle are more common.
+    let audio: Vec<_> = (0..1 << 19)
+        .flat_map(|_| [random(), random() % 60 + random() % 60])
+        .map(|byte| byte as u8)
+        .collect();
+    assert_eq!(detect(&audio), None);
+    for dense in [false, true] {
+        let (stride, share) = compare(&audio, None, dense)?.unwrap();
+        assert_eq!(stride, 2);
+        assert!(share < 985);
+    }
+    // The present grouping is only the yardstick, never the answer.
+    assert_ne!(compare(&audio, Some(2), false)?.unwrap().0, 2);
+
+    // Counters and measurements in records of 20 bytes.
+    let records: Vec<_> = (0..50_000u32)
+        .flat_map(|i| [i, 0x4170_0000 + random() % 90_000, 7, random() % 50, 20])
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let (stride, share) = compare(&records, None, false)?.unwrap();
+    assert_eq!(stride, 20);
+    assert!(share < 900);
+
+    let noise: Vec<_> = (0..1 << 20).map(|_| random() as u8).collect();
+    assert_eq!(compare(&noise, None, true)?, None);
+    let text = b"Letters and digits pack best in their own order: 1, 2, 3.\n".repeat(20_000);
+    assert_eq!(compare(&text, None, false)?, None);
+    Ok(())
+}
+
+#[test]
 fn unshuffle_across_tile_and_record_boundaries() {
     let input: Vec<_> = (0..33000usize).map(|i| (i ^ (i >> 8)) as u8).collect();
     for stride in 2..=64 {
@@ -219,9 +363,9 @@ fn unshuffle_across_tile_and_record_boundaries() {
 
 #[test]
 fn specialized_lanes_match_the_scalar_layout_with_every_tail() {
-    let input: Vec<_> = (0..6144usize).map(|i| (i ^ (i >> 8)) as u8).collect();
+    let input: Vec<_> = (0..8192usize).map(|i| (i ^ (i >> 8)) as u8).collect();
     let mut out = vec![0xff; input.len()];
-    for stride in [3, 4, 6, 7, 8, 10, 12] {
+    for stride in [2, 3, 4, 6, 7, 8, 10, 12, 16] {
         for rows in [0, 1, 7, 16, 511] {
             for tail in 0..stride {
                 let raw = &input[..rows * stride + tail];
