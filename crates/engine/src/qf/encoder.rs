@@ -196,7 +196,7 @@ impl Slot {
             self.level = 3;
             self.hybrid = Some(task.into_balanced());
             self.encoder = None;
-            let mut slot = self.standard()?;
+            let mut slot = self.standard(true)?;
             slot.level = 12;
             if let Some(original) = original {
                 slot.raw = original;
@@ -219,10 +219,11 @@ impl Slot {
             slot.encoder = None;
             return Ok(slot);
         }
-        self.standard()
+        self.standard(false)
     }
 
-    fn standard(mut self) -> io::Result<Self> {
+    // Small goes by size alone. Balanced also looks at the time to restore.
+    fn standard(mut self, small: bool) -> io::Result<Self> {
         use super::hybrid::Search;
         if let Some(task) = &self.hybrid
             && task.direct_words(&self.raw, &mut self.packed, &mut self.encoder)?
@@ -263,6 +264,16 @@ impl Slot {
         {
             done.kind = SHUFFLE;
             search = choose(&done);
+        }
+        // Small has denser models for tables.
+        if done.kind == super::hybrid::PACKED_ROWS && !small && done.raw.len() >= 64 << 10 {
+            release(&mut done.encoder);
+            if super::hybrid::plain_table(&done.raw, &mut done.packed)? {
+                // A deeper search would save about a tenth more, but take
+                // several times as long as the whole frame did so far.
+                done.kind = ZSTD;
+                return Ok(done);
+            }
         }
         if let Some(search) = search {
             release(&mut done.encoder);
@@ -1198,6 +1209,28 @@ mod tests {
             .flat_map(|_| [random(256), random(100) + random(100)])
             .map(|byte| byte as u8)
             .collect();
+        // A leading zero ends a run of rows. Many short runs take more space
+        // than plain bytes do after a better search.
+        let unit = 1 << 24;
+        let mut limit = 0.0;
+        let mut log = String::with_capacity(3 * N + 100);
+        for i in 0.. {
+            if log.len() >= 3 * N {
+                break;
+            }
+            if i % 37 == 0 {
+                limit = 1.0 + f64::from(random(unit)) / f64::from(2 * unit);
+            }
+            let value = f64::from(unit / 30 + random(unit - unit / 30)) / f64::from(unit);
+            let (run, step) = (i / 900, i % 900);
+            log += &format!(
+                "{run},{step},{}.{},{value},{limit},{limit}\n",
+                step / 10,
+                step % 10
+            );
+        }
+        log.truncate(3 * N);
+        let log = log.into_bytes();
         // Quieter sound with short echoes from far back. Groups would beat the
         // first result, but not the search that finds the echoes.
         let mut echoes: Vec<u8> = Vec::with_capacity(N + 22);
@@ -1217,6 +1250,7 @@ mod tests {
             slot.hybrid = Some(History::default().prepare_shared(&slot.raw, slot.level));
             Ok(slot)
         };
+        assert_eq!(slot(&log)?.standard(true)?.kind, PACKED_ROWS);
         for (raw, before, kind) in [
             (samples, DELTA16, DELTA16),
             (records, SHUFFLE, SHUFFLE),
@@ -1225,6 +1259,7 @@ mod tests {
             (words, ZSTD, ZSTD),
             (loud, RAW, SHUFFLE),
             (echoes, ZSTD, ZSTD),
+            (log, PACKED_ROWS, ZSTD),
         ] {
             let first = slot(&raw)?.standard_inner()?;
             assert_eq!(first.kind, before);
@@ -1329,7 +1364,7 @@ mod tests {
             before = before.standard_inner()?;
             assert_eq!(before.kind, ZSTD);
             super::super::hybrid::refine(&before.raw, &mut before.packed)?;
-            after = after.standard()?;
+            after = after.standard(false)?;
             assert_eq!(after.encoder.is_none(), release);
             assert_eq!(after.kind, before.kind);
             assert!(after.packed == before.packed);
