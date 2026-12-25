@@ -542,7 +542,8 @@ pub struct Measurement {
 }
 impl Measurement {
     fn throughput(&self, elapsed: Duration) -> Option<f64> {
-        (!elapsed.is_zero()).then(|| self.summary.bytes as f64 / 1_048_576. / elapsed.as_secs_f64())
+        (!elapsed.is_zero())
+            .then_some(self.summary.bytes as f64 / 1_048_576. / elapsed.as_secs_f64())
     }
 
     /// Original MiB processed per second of archive creation.
