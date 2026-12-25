@@ -78,6 +78,18 @@ fn even(pages: &[[u8; PAGE]]) -> bool {
     pages.iter().map(squares).sum::<usize>() < 74_000 * pages.len()
 }
 
+/// Packed or encrypted bytes, which no model can predict.
+pub(super) fn random(raw: &[u8]) -> bool {
+    even(sample(raw, 1).as_chunks().0)
+}
+
+/// The pages that `compare` looks at, grouped.
+pub(super) fn sample(raw: &[u8], stride: usize) -> Vec<u8> {
+    let mut pages = Vec::new();
+    gather(raw, stride, &mut pages);
+    forward(&pages, stride)
+}
+
 // Find a record length by counting the bytes that repeat at each distance.
 // About a sixth of them have to. Multiples of the length match about as
 // often, and zeros match at any distance, so a longer distance has to be

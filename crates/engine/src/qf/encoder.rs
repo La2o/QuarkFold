@@ -193,10 +193,21 @@ impl Slot {
             // Let the branch trial transform unshared input in place, keeping
             // a separate reference only if dense could still emit raw bytes.
             let original = (dense_kind == RAW).then(|| Arc::clone(&self.raw));
+            let dense_len = if dense_kind == RAW {
+                raw.len()
+            } else {
+                dense.len()
+            };
+            // Another Zstd search can still overtake a Zstd payload.
+            let goal = if dense_kind == ZSTD {
+                usize::MAX
+            } else {
+                dense_len
+            };
             self.level = 3;
             self.hybrid = Some(task.into_balanced());
             self.encoder = None;
-            let mut slot = self.standard(true)?;
+            let mut slot = self.standard(Some(goal))?;
             slot.level = 12;
             if let Some(original) = original {
                 slot.raw = original;
@@ -206,11 +217,6 @@ impl Slot {
             } else {
                 slot.packed.len()
             };
-            let dense_len = if dense_kind == RAW {
-                slot.raw.len()
-            } else {
-                dense.len()
-            };
             if dense_len < trial_len {
                 slot.kind = dense_kind;
                 slot.packed = dense;
@@ -219,11 +225,12 @@ impl Slot {
             slot.encoder = None;
             return Ok(slot);
         }
-        self.standard(false)
+        self.standard(None)
     }
 
-    // Small goes by size alone. Balanced also looks at the time to restore.
-    fn standard(mut self, small: bool) -> io::Result<Self> {
+    // Small passes the size its denser models reached and goes by size alone.
+    // Balanced also looks at the time to restore.
+    fn standard(mut self, small: Option<usize>) -> io::Result<Self> {
         use super::hybrid::Search;
         if let Some(task) = &self.hybrid
             && task.direct_words(&self.raw, &mut self.packed, &mut self.encoder)?
@@ -237,6 +244,11 @@ impl Slot {
         if !tune {
             return Ok(done);
         }
+        // Starting more than an eighth behind a model, these searches have
+        // hardly ever caught up. Groups can, and are quick to rule out.
+        let behind = |slot: &Self| {
+            small.is_some_and(|best| slot.payload().len() * 8 > best.saturating_mul(9))
+        };
         // Level 3's ordinary context is idle while another search allocates
         // its own workspace. Keep it for cheap frames that skip them all.
         // Mixed-level plans keep their level-5 slots.
@@ -250,8 +262,10 @@ impl Slot {
         let mut search = choose(&done);
         if search == Some(Search::Packet) {
             // This one is short, so run it first. Groups have to beat it.
-            release(&mut done.encoder);
-            super::hybrid::binary_trial(&done.raw, &mut done.packed, !done.serial)?;
+            if !behind(&done) {
+                release(&mut done.encoder);
+                super::hybrid::binary_trial(&done.raw, &mut done.packed, !done.serial)?;
+            }
             search = None;
         }
         if matches!(done.kind, RAW | ZSTD | SHUFFLE)
@@ -266,7 +280,8 @@ impl Slot {
             search = choose(&done);
         }
         // Small has denser models for tables.
-        if done.kind == super::hybrid::PACKED_ROWS && !small && done.raw.len() >= 64 << 10 {
+        if done.kind == super::hybrid::PACKED_ROWS && small.is_none() && done.raw.len() >= 64 << 10
+        {
             release(&mut done.encoder);
             if super::hybrid::plain_table(&done.raw, &mut done.packed)? {
                 // A deeper search would save about a tenth more, but take
@@ -275,7 +290,9 @@ impl Slot {
                 return Ok(done);
             }
         }
-        if let Some(search) = search {
+        if let Some(search) = search
+            && !behind(&done)
+        {
             release(&mut done.encoder);
             search.run(
                 &mut done.raw,
@@ -1250,7 +1267,7 @@ mod tests {
             slot.hybrid = Some(History::default().prepare_shared(&slot.raw, slot.level));
             Ok(slot)
         };
-        assert_eq!(slot(&log)?.standard(true)?.kind, PACKED_ROWS);
+        assert_eq!(slot(&log)?.standard(Some(log.len()))?.kind, PACKED_ROWS);
         for (raw, before, kind) in [
             (samples, DELTA16, DELTA16),
             (records, SHUFFLE, SHUFFLE),
@@ -1264,6 +1281,18 @@ mod tests {
             let first = slot(&raw)?.standard_inner()?;
             assert_eq!(first.kind, before);
             let alone = slot(&raw)?.compress()?;
+            // Small skips these searches when a model is far ahead, but it
+            // still looks for groups. The echoes have some as well.
+            let skipped = slot(&raw)?.standard(Some(1))?;
+            if skipped.kind == before {
+                assert_ne!(before, RAW);
+                assert!(skipped.payload() == first.payload());
+            } else {
+                assert_eq!(skipped.kind, SHUFFLE);
+                assert!(skipped.packed.len() < first.payload().len());
+            }
+            let open = slot(&raw)?.standard(Some(usize::MAX))?;
+            assert!(before == PACKED_ROWS || open.packed == alone.packed);
             // Another owner still needs the input, such as the rolling window.
             let slot = slot(&raw)?;
             let pinned = Arc::clone(&slot.raw);
@@ -1364,7 +1393,7 @@ mod tests {
             before = before.standard_inner()?;
             assert_eq!(before.kind, ZSTD);
             super::super::hybrid::refine(&before.raw, &mut before.packed)?;
-            after = after.standard(false)?;
+            after = after.standard(None)?;
             assert_eq!(after.encoder.is_none(), release);
             assert_eq!(after.kind, before.kind);
             assert!(after.packed == before.packed);
