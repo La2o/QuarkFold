@@ -764,6 +764,48 @@ mod tests {
     }
 
     #[test]
+    fn frames_decoded_ahead_keep_their_place() -> Result<()> {
+        // PPMd frames of different lengths. A mixed-up pair would leave the
+        // reader waiting for the end of a frame that is too short.
+        let (mut data, mut map, mut texts) = (Vec::new(), Vec::new(), Vec::new());
+        let mut start = 0;
+        for i in 1..=4 {
+            let text = format!("frame {i}\n").repeat(100 * i).into_bytes();
+            let mut encoder = ppmd_rust::Ppmd7Encoder::new(Vec::new(), 8, 16 << 20)?;
+            encoder.write_all(&text)?;
+            let packed = encoder.finish(false)?;
+            let frame = Frame {
+                raw: text.len() as u32,
+                packed: packed.len() as u32,
+                crc: crc32fast::hash(&text),
+            };
+            map.push(Block {
+                start,
+                physical: data.len() as u64,
+                frame,
+            });
+            data.push(10);
+            for n in [frame.raw, frame.packed, frame.crc] {
+                data.extend(n.to_le_bytes());
+            }
+            data.extend(packed);
+            start += text.len() as u64;
+            texts.push(text);
+        }
+        let mut job = Job::default();
+        job.options.threads = 8;
+        let file = RefCell::new(Box::new(io::Cursor::new(data)) as Box<dyn ReadSeek>);
+        let mut ranges = Ranges::new(&file, &map);
+        ranges.hybrid = Some((qf::Selection::default(), &job));
+        ranges.expect(0, start);
+        for (i, text) in texts.into_iter().enumerate() {
+            assert_eq!(ranges.planned(i)?, Some(text));
+            assert_eq!(ranges.ahead.len(), 3 - i);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn recipe_lookup_requires_an_earlier_eligible_file() {
         let record = |kind, size| Record {
             entry: Entry {
