@@ -1,5 +1,5 @@
 use anyhow::Result;
-use quarkfold_engine::{Edits, Job, Preset, QfoldMode, create, edit, extract, test};
+use quarkfold_engine::{Edits, Job, Preset, QfoldMode, create, edit, extract, list, test};
 use std::{
     fs,
     sync::{Arc, mpsc},
@@ -134,6 +134,50 @@ fn edits_are_transactional_and_include_subtrees() -> Result<()> {
         assert!(edit(&archive, &archive, &changes, &job).is_err());
         assert_eq!(fs::read(&archive)?, original);
     }
+    Ok(())
+}
+
+#[test]
+fn small_edits_keep_similar_files_together() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("docs");
+    fs::create_dir(&source)?;
+    let mut x = 1u64;
+    let long: Vec<u8> = (0..200_000)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect();
+    fs::write(source.join("a.bin"), &long)?;
+    fs::write(source.join("b.txt"), b"text")?;
+    fs::write(source.join("c.bin"), &long[1000..])?;
+    let new = dir.path().join("new.txt");
+    fs::write(&new, b"add")?;
+    let archive = dir.path().join("original.qfold");
+    let output = dir.path().join("edited.qfold");
+    let mut job = Job::default();
+    job.options.preset = Preset::Small;
+    let names = |path| -> Result<Vec<String>> {
+        let files = list(path, &Job::default())?.into_iter();
+        Ok(files.filter(|e| !e.dir).map(|e| e.name).collect())
+    };
+    create(&archive, &[source], &job)?;
+    assert_eq!(names(&archive)?, ["docs/a.bin", "docs/c.bin", "docs/b.txt"]);
+    let changes = Edits {
+        add: vec![new],
+        ..Edits::default()
+    };
+    let summary = edit(&archive, &output, &changes, &job)?;
+    assert_eq!(
+        names(&output)?,
+        ["new.txt", "docs/a.bin", "docs/c.bin", "docs/b.txt"]
+    );
+    let out = dir.path().join("out");
+    assert_eq!(extract(&output, &out, &job)?, summary);
+    assert!(fs::read(out.join("docs/c.bin"))? == long[1000..]);
     Ok(())
 }
 
