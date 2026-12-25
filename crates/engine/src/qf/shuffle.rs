@@ -66,31 +66,30 @@ fn gather(raw: &[u8], stride: usize, pages: &mut Vec<u8>) {
 
 // Packed or encrypted bytes spread evenly over each page, and no grouping
 // changes that. Drifting numbers do so over a whole frame, but not here.
-fn even(pages: &[u8]) -> bool {
-    let squares = |page: &[u8]| -> usize {
+fn even(pages: &[[u8; PAGE]]) -> bool {
+    let squares = |page: &[u8; PAGE]| -> usize {
         let mut counts = [0usize; 256];
         for &byte in page {
             counts[usize::from(byte)] += 1;
         }
         counts.iter().map(|n| n * n).sum()
     };
-    let total: usize = pages.chunks_exact(PAGE).map(squares).sum();
     // Random pages average 69,616.
-    total < 74_000 * (pages.len() / PAGE)
+    pages.iter().map(squares).sum::<usize>() < 74_000 * pages.len()
 }
 
 // Find a record length by counting the bytes that repeat at each distance.
 // About a sixth of them have to. Multiples of the length match about as
 // often, and zeros match at any distance, so a longer distance has to be
 // clearly better than the best shorter one.
-fn period(pages: &[u8]) -> Option<usize> {
-    let mut best = (pages.len() / 8, 0);
+fn period(pages: &[[u8; PAGE]]) -> Option<usize> {
+    let mut best = (pages.len() * PAGE / 8, 0);
     for stride in 2..=64 {
-        let matches = |page: &[u8]| {
+        let matches = |page: &[u8; PAGE]| {
             let pairs = page[..PAGE - 64].iter().zip(&page[stride..]);
             pairs.filter(|(a, b)| a == b).count()
         };
-        let found = pages.chunks_exact(PAGE).map(matches).sum();
+        let found = pages.iter().map(matches).sum();
         if found * 4 > best.0 * 5 {
             best = (found, stride);
         }
@@ -113,13 +112,13 @@ pub(super) fn compare(
     gather(raw, 1, &mut pages);
     // Text has searches of its own.
     let binary = pages.iter().filter(|&&b| b == 0 || !b.is_ascii()).count();
-    if present.is_none() && (binary * 100 < pages.len() || even(&pages)) {
+    if present.is_none() && (binary * 100 < pages.len() || even(pages.as_chunks().0)) {
         return Ok(None);
     }
     let (powers, record): (&[usize], _) = if dense {
         (&[2, 8], None)
     } else {
-        (&[2, 4, 8, 16], period(&pages))
+        (&[2, 4, 8, 16], period(pages.as_chunks().0))
     };
     let record = record.filter(|n| !powers.contains(n));
     let mut coder = zstd::bulk::Compressor::new(1)?;

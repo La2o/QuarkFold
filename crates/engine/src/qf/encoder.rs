@@ -331,7 +331,7 @@ impl Slot {
                 } else {
                     &mut none
                 };
-                if super::branch::encode(input, &mut self.packed, idle)? {
+                if super::hybrid::pack_code(input, &mut self.packed, idle)? {
                     self.kind = super::hybrid::BRANCH;
                     return Ok(self.with_patch(patch));
                 }
