@@ -91,7 +91,12 @@ pub(super) fn reorder(sources: &mut [Source], job: &Job) -> Result<()> {
     if groups < 4 || matched * 3 < files || bytes * 3 < total * 2 {
         return Ok(());
     }
-    // order[destination] is the original index. Follow each cycle in place.
+    arrange(sources, order);
+    Ok(())
+}
+
+/// order[destination] is the original index. Follow each cycle in place.
+pub(super) fn arrange(sources: &mut [Source], mut order: Vec<usize>) {
     for start in 0..order.len() {
         let mut here = start;
         while order[here] != start {
@@ -102,7 +107,6 @@ pub(super) fn reorder(sources: &mut [Source], job: &Job) -> Result<()> {
         }
         order[here] = here;
     }
-    Ok(())
 }
 
 #[cfg(test)]
