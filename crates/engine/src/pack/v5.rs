@@ -176,8 +176,8 @@ pub(super) fn write(
         }
         stream.checkpoint = job.checkpoint.clone();
         stream.restore_overhead = job.options.restore_overhead;
-        // Keep independent frames for smaller Small jobs.
-        // A zero-capacity writer forwards every byte before a frame boundary.
+        // Smaller Small jobs choose which files share a frame. A zero-capacity
+        // writer forwards every byte before such a choice.
         let mut buf = BufWriter::with_capacity(if align { 0 } else { 256 << 10 }, stream);
         let bounded =
             pool.is_some() && v6 && threads >= 8 && job.options.preset == Preset::Balanced;
@@ -228,8 +228,15 @@ pub(super) fn write(
                     small.next().flatten()
                 };
                 let size = s.entry.size;
-                if align && size >= INLINE {
-                    buf.get_mut().submit()?;
+                // A copy stores nothing here, and a recipe often very little.
+                let stored = if copies.contains_key(&i) {
+                    0
+                } else {
+                    recipes.get(&i).map_or(size, |recipe| recipe.length)
+                };
+                let divide = align && stored >= INLINE;
+                if divide {
+                    buf.get_mut().divide(stored)?;
                 }
                 let kind = if s.entry.dir {
                     Kind::Directory
@@ -291,8 +298,8 @@ pub(super) fn write(
                     }
                     Kind::File
                 };
-                if align && size >= INLINE {
-                    buf.get_mut().submit()?;
+                if divide {
+                    buf.get_mut().divide(0)?;
                 }
                 let mtime = filetime::FileTime::from_system_time(s.metadata.modified()?)
                     .unix_seconds()

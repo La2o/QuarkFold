@@ -694,6 +694,8 @@ pub(crate) fn encode_tracked<'a>(
         restore_overhead: 0,
         out,
         pool,
+        // About eight frames let a small archive open on several cores.
+        share: (bytes / 8).clamp(1 << 20, super::LARGE as u64) as usize,
         // Keep larger frames inside a smaller queue. Leave enough ready
         // work to tolerate uneven frame costs and output stalls.
         limit: if version == 6 && level == 12 {
@@ -722,6 +724,8 @@ pub(crate) fn encode_tracked<'a>(
         failed: None,
         retained_mask: 0,
         current: None,
+        part: 0,
+        quick: None,
         recycled: None,
         history: (version == 6).then(super::hybrid::History::default),
         frames: (version >= 5).then(Vec::new),
@@ -758,6 +762,13 @@ pub(crate) struct Encoder<'a> {
     failed: Option<String>,
     retained_mask: u8,
     current: Option<Slot>,
+    // Where the last file or run of short files in the current frame starts.
+    // Zero while the frame holds only one of them.
+    part: usize,
+    // A quick pass over the frame up to there, if one was needed.
+    quick: Option<super::dense::Quick>,
+    // The longest frame that files from 64 KiB on may share.
+    share: usize,
     // Keep the last serial slot initialized for direct reads. Only current
     // contains input waiting to be submitted, including across flushes.
     recycled: Option<Slot>,
@@ -787,7 +798,61 @@ impl Encoder<'_> {
         }
     }
 
+    /// Small calls this before a file of at least 64 KiB, with the room it
+    /// needs, and after it. Such a file starts a new frame unless it resembles
+    /// what the current one holds.
+    pub(crate) fn divide(&mut self, next: u64) -> io::Result<()> {
+        self.place_part()?;
+        let filled = self.filled();
+        if filled as u64 + next > self.share.min(self.plan.size) as u64 {
+            return self.submit();
+        }
+        self.part = filled;
+        Ok(())
+    }
+
+    fn filled(&self) -> usize {
+        self.current.as_ref().map_or(0, |slot| slot.raw.len())
+    }
+
+    /// Keep the last part in the frame if a quick pass needs at least 1% less
+    /// for it there. Otherwise move it to a frame of its own.
+    fn place_part(&mut self) -> io::Result<()> {
+        let start = self.part;
+        let Some(slot) = self.current.as_ref().filter(|_| start > 0) else {
+            return Ok(());
+        };
+        let (before, part) = slot.raw.split_at(start);
+        if part.is_empty() {
+            return Ok(());
+        }
+        let mut alone = None;
+        if slot.raw.len() <= self.share {
+            let mut stream = match self.quick.take() {
+                Some(stream) => stream,
+                None => {
+                    let mut stream = super::dense::Quick::new()?;
+                    stream.add(before)?;
+                    stream
+                }
+            };
+            let mut own = super::dense::Quick::new()?;
+            if stream.add(part)? * 100 <= own.add(part)? * 99 {
+                self.quick = Some(stream);
+                return Ok(());
+            }
+            alone = Some(own);
+        }
+        let part = self.buffer()?.split_off(start);
+        self.submit()?;
+        self.buffer()?.extend_from_slice(&part);
+        self.quick = alone;
+        Ok(())
+    }
+
     pub(crate) fn submit(&mut self) -> io::Result<()> {
+        self.part = 0;
+        self.quick = None;
         self.check()?;
         let Some(slot) = self.current.take() else {
             return Ok(());
@@ -1067,12 +1132,17 @@ impl Write for Encoder<'_> {
         let n = data.len().min(size - buf.len());
         buf.extend_from_slice(&data[..n]);
         if buf.len() == size {
-            self.submit()?;
+            self.place_part()?;
+            // Moving the last part made room again.
+            if self.filled() == size {
+                self.submit()?;
+            }
         }
         Ok(n)
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        self.place_part()?;
         self.submit()?;
         while !self.pending.is_empty() {
             self.wait()?;
@@ -1993,6 +2063,106 @@ mod tests {
             let mut out = Vec::new();
             reader.read_to_end(&mut out)?;
             assert_eq!(out, expected);
+        }
+        Ok(())
+    }
+
+    /// Files as the Small writer stores them. Returns the frame lengths.
+    fn divided(files: &[&[u8]], threads: usize, bytes: u64) -> anyhow::Result<Vec<u32>> {
+        use std::io::Read;
+        let mut wire = Vec::new();
+        let frames = encode(&mut wire, 12, threads, bytes, 6, |stream| {
+            for file in files {
+                let long = file.len() >= 64 << 10;
+                if long {
+                    stream.divide(file.len() as u64)?;
+                }
+                // The source reader delivers short pieces.
+                for piece in file.chunks(50_000) {
+                    stream.write_all(piece)?;
+                }
+                if long {
+                    stream.divide(0)?;
+                }
+            }
+            Ok(())
+        })?;
+        let lengths = frames.iter().map(|f| f.raw).collect();
+        let mut restored = Vec::new();
+        super::super::Decoder::open(&wire[..], threads, Some(frames), 0)?
+            .read_to_end(&mut restored)?;
+        assert!(restored == files.concat());
+        Ok(lengths)
+    }
+
+    /// Records drawn from a table. Tables with the same seed share contents.
+    fn records(table: u32, order: u32, bytes: usize) -> Vec<u8> {
+        let next = |x: &mut u32| {
+            *x ^= *x << 13;
+            *x ^= *x >> 17;
+            *x ^= *x << 5;
+            *x
+        };
+        let (mut seed, mut pick) = (table, order);
+        let words: Vec<[u8; 32]> = (0..2048)
+            .map(|_| std::array::from_fn(|_| next(&mut seed) as u8))
+            .collect();
+        let mut out = Vec::with_capacity(bytes + 32);
+        while out.len() < bytes {
+            out.extend_from_slice(&words[next(&mut pick) as usize % words.len()]);
+        }
+        out.truncate(bytes);
+        out
+    }
+
+    #[test]
+    fn small_shares_frames_between_similar_files_only() -> anyhow::Result<()> {
+        const K: usize = 1 << 10;
+        let first = records(1, 11, 100 * K);
+        let second = records(1, 12, 90 * K);
+        let third = records(1, 13, 80 * K);
+        let other = records(2, 14, 70 * K);
+        let more = records(2, 15, 66 * K);
+        let short: Vec<_> = (0..4).map(|i| records(1, 20 + i, 10 * K)).collect();
+        for threads in [1, 3] {
+            let divide = |files: &[&[u8]]| -> anyhow::Result<Vec<usize>> {
+                let total = files.iter().map(|f| f.len() as u64).sum();
+                let lengths = divided(files, threads, total)?;
+                Ok(lengths.iter().map(|&n| n as usize / K).collect())
+            };
+            assert_eq!(divide(&[&first, &second, &third])?, [270]);
+            assert_eq!(divide(&[&first, &other, &second])?, [100, 70, 90]);
+            assert_eq!(divide(&[&first, &second, &other, &more])?, [190, 136]);
+            // A run of short files is judged as a whole.
+            let [a, b, c, d] = &short[..] else {
+                unreachable!()
+            };
+            assert_eq!(divide(&[&first, a, b, &second, c, d])?, [230]);
+            assert_eq!(divide(&[&other, a, b, &more, c, d])?, [70, 20, 66, 20]);
+            assert_eq!(divide(&[a, b, c, d])?, [40]);
+            assert_eq!(divide(&[&[], &first, &[], &other, &[]])?, [100, 70]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn small_moves_a_run_that_outgrows_a_shared_frame() -> anyhow::Result<()> {
+        const K: usize = 1 << 10;
+        let first = records(1, 11, 600 * K);
+        let second = records(1, 12, 500 * K);
+        let short = records(1, 13, 60 * K);
+        // Jobs up to 8 MiB share at most 1 MiB.
+        assert_eq!(
+            divided(&[&first, &second], 2, 1100 << 10)?,
+            [600 << 10, 500 << 10]
+        );
+        let run: Vec<&[u8]> = std::iter::once(&first[..])
+            .chain(std::iter::repeat_n(&short[..], 80))
+            .collect();
+        for (threads, expected) in [(1, vec![600, 2048, 2048, 704]), (2, vec![600, 4096, 704])] {
+            let lengths = divided(&run, threads, 5400 << 10)?;
+            let lengths: Vec<_> = lengths.iter().map(|n| n >> 10).collect();
+            assert_eq!(lengths, expected);
         }
         Ok(())
     }

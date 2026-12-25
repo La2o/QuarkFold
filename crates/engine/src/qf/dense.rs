@@ -20,6 +20,35 @@ fn dictionary(n: usize) -> u32 {
 
 const STEP: usize = 64 << 10;
 
+/// A fast Zstandard stream that only counts the bytes it would write.
+pub(super) struct Quick(zstd::stream::write::Encoder<'static, Vec<u8>>);
+
+impl Quick {
+    pub(super) fn new() -> io::Result<Self> {
+        let mut stream = zstd::stream::write::Encoder::new(Vec::new(), 3)?;
+        stream.window_log(22)?;
+        Ok(Self(stream))
+    }
+
+    /// The size of this part after everything that came before it.
+    pub(super) fn add(&mut self, part: &[u8]) -> io::Result<usize> {
+        let mut size = 0;
+        for piece in part.chunks(4 * STEP) {
+            self.0.write_all(piece)?;
+            size += self.take();
+        }
+        self.0.flush()?;
+        Ok(size + self.take())
+    }
+
+    fn take(&mut self) -> usize {
+        let written = self.0.get_mut();
+        let size = written.len();
+        written.clear();
+        size
+    }
+}
+
 /// What a quick look says about one step of a long block.
 struct Step {
     /// Bytes that Zstandard needs for it.
@@ -35,17 +64,13 @@ fn outline(raw: &[u8]) -> io::Result<Vec<Step>> {
     if raw.len() < 1 << 20 {
         return Ok(steps);
     }
-    let mut coder = zstd::stream::write::Encoder::new(Vec::new(), 3)?;
-    coder.window_log(22)?;
+    let mut stream = Quick::new()?;
     let is_text = |b: &&u8| b.is_ascii_graphic() || b.is_ascii_whitespace();
     for part in raw.chunks(STEP) {
-        coder.write_all(part)?;
-        coder.flush()?;
         steps.push(Step {
-            quick: coder.get_ref().len() as u64,
+            quick: stream.add(part)? as u64,
             text: part.iter().filter(is_text).count(),
         });
-        coder.get_mut().clear();
     }
     Ok(steps)
 }
