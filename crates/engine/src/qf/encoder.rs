@@ -223,6 +223,7 @@ impl Slot {
     }
 
     fn standard(mut self) -> io::Result<Self> {
+        use super::hybrid::Search;
         if let Some(task) = &self.hybrid
             && task.direct_words(&self.raw, &mut self.packed, &mut self.encoder)?
         {
@@ -232,16 +233,39 @@ impl Slot {
         }
         let tune = self.hybrid.is_some() && matches!(self.level, 3..=5);
         let mut done = self.standard_inner()?;
-        if tune
-            && let Some(search) =
-                super::hybrid::Search::choose(done.kind, done.level, &done.raw, done.packed.len())
-        {
-            // Level 3's ordinary context is idle while the next search
-            // allocates its larger workspace. Keep it for cheap frames that
-            // skip that search. Mixed-level plans keep their level-5 slots.
+        if !tune {
+            return Ok(done);
+        }
+        // Level 3's ordinary context is idle while another search allocates
+        // its own workspace. Keep it for cheap frames that skip them all.
+        // Mixed-level plans keep their level-5 slots.
+        let release = |idle: &mut Option<Compressor>| {
             if done.level == 3 {
-                done.encoder = None;
+                *idle = None;
             }
+        };
+        let choose =
+            |slot: &Self| Search::choose(slot.kind, slot.level, &slot.raw, slot.packed.len());
+        let mut search = choose(&done);
+        if search == Some(Search::Packet) {
+            // This one is short, so run it first. Groups have to beat it.
+            release(&mut done.encoder);
+            super::hybrid::binary_trial(&done.raw, &mut done.packed, !done.serial)?;
+            search = None;
+        }
+        if matches!(done.kind, RAW | ZSTD | SHUFFLE)
+            && super::hybrid::regroup(&done.raw, done.kind, &mut done.packed, || {
+                // A used encoder still has the match settings of an earlier
+                // frame, so start with a new one.
+                release(&mut done.encoder);
+                compressor(done.level, false)
+            })?
+        {
+            done.kind = SHUFFLE;
+            search = choose(&done);
+        }
+        if let Some(search) = search {
+            release(&mut done.encoder);
             search.run(
                 &mut done.raw,
                 &mut done.packed,
@@ -1110,7 +1134,7 @@ mod tests {
     }
 
     #[test]
-    fn second_search_keeps_every_kind_and_byte() -> io::Result<()> {
+    fn second_search_keeps_every_byte() -> io::Result<()> {
         use super::super::hybrid::{BRANCH, History, PACKED_ROWS};
         const N: usize = 1 << 20;
         let mut seed = 977u32;
@@ -1168,21 +1192,42 @@ mod tests {
                 code.push(random(16) as u8 * 15);
             }
         }
+        // Loud 16-bit sound. Some high bytes are more common than others, but
+        // not enough to show before they stand apart from the low ones.
+        let loud: Vec<_> = (0..N / 2)
+            .flat_map(|_| [random(256), random(100) + random(100)])
+            .map(|byte| byte as u8)
+            .collect();
+        // Quieter sound with short echoes from far back. Groups would beat the
+        // first result, but not the search that finds the echoes.
+        let mut echoes: Vec<u8> = Vec::with_capacity(N + 22);
+        while echoes.len() < N {
+            for _ in 0..8 {
+                echoes.extend([random(256) as u8, (random(60) + random(60)) as u8]);
+            }
+            let from = random(1 << 15) as usize * 2;
+            if echoes.len() > (1 << 16) + 6 {
+                echoes.extend_from_within(from..from + 6);
+            }
+        }
+        echoes.truncate(N);
         let plan = Plan::new(3, 1, 64 << 20);
         let slot = |raw: &[u8]| -> io::Result<Slot> {
             let mut slot = Slot::new(&plan, 0, raw.to_vec())?;
             slot.hybrid = Some(History::default().prepare_shared(&slot.raw, slot.level));
             Ok(slot)
         };
-        for (raw, kind) in [
-            (samples, DELTA16),
-            (records, SHUFFLE),
-            (table, PACKED_ROWS),
-            (code, BRANCH),
-            (words, ZSTD),
+        for (raw, before, kind) in [
+            (samples, DELTA16, DELTA16),
+            (records, SHUFFLE, SHUFFLE),
+            (table, PACKED_ROWS, PACKED_ROWS),
+            (code, BRANCH, BRANCH),
+            (words, ZSTD, ZSTD),
+            (loud, RAW, SHUFFLE),
+            (echoes, ZSTD, ZSTD),
         ] {
             let first = slot(&raw)?.standard_inner()?;
-            assert_eq!(first.kind, kind);
+            assert_eq!(first.kind, before);
             let alone = slot(&raw)?.compress()?;
             // Another owner still needs the input, such as the rolling window.
             let slot = slot(&raw)?;
@@ -1193,7 +1238,7 @@ mod tests {
             for done in [alone, shared] {
                 assert_eq!(done.kind, kind);
                 // A branch frame takes both searches before it leaves this step.
-                assert!(done.packed.len() < first.packed.len() + usize::from(kind == BRANCH));
+                assert!(done.packed.len() < first.payload().len() + usize::from(kind == BRANCH));
                 assert_eq!(done.raw.len(), raw.len());
                 let crc = done.crc.clone().finalize();
                 let payload = done.packed.as_slice().into();

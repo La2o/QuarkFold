@@ -1022,7 +1022,8 @@ pub(super) enum Search {
     Deep,
     /// A short lazy search, for bytes that barely compress.
     Packet,
-    /// A lazy search in the grouped lanes of fixed-width records.
+    /// Lanes of grouped bytes. Records that pack well get optimal parsing,
+    /// the rest and 16-bit differences a lazy search.
     Lanes,
     /// A lazy search in a stream of packed number columns.
     Rows,
@@ -1064,6 +1065,9 @@ impl Search {
         let (header, coder) = match self {
             Self::Deep => return refine(raw, packed).map(drop),
             Self::Packet => return binary_trial(raw, packed, parallel),
+            Self::Lanes if stride && deep_candidate(raw.len(), packed.len()) => {
+                (1, text_coder(false, 19, 4, 5)?)
+            }
             // Skipping four- and five-byte matches costs little here, since
             // equal fields sit side by side. It also speeds up decoding.
             Self::Lanes => (usize::from(stride), lazy_encoder(19, 5, 6, 48)?),
@@ -1209,6 +1213,49 @@ pub(super) fn refine(raw: &[u8], current: &mut Vec<u8>) -> io::Result<bool> {
 pub(super) fn search_code(raw: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
     text_coder(false, 19, 4, 5)?.compress_to_buffer(raw, out)?;
     Ok(())
+}
+
+/// Group the bytes of a finished frame by their position in numbers or
+/// records, if that beats its present payload. The next search then runs on
+/// the lanes.
+pub(super) fn regroup(
+    raw: &[u8],
+    kind: u8,
+    packed: &mut Vec<u8>,
+    encoder: impl FnOnce() -> io::Result<Compressor<'static>>,
+) -> io::Result<bool> {
+    let n = raw.len();
+    let best = if kind == RAW { n } else { packed.len() };
+    if n < 256 << 10 || best * 100 <= n {
+        return Ok(false);
+    }
+    let present = (kind == super::SHUFFLE).then(|| usize::from(packed[0]));
+    let dense = present.is_none() && best * 100 > n * 93;
+    let Some((stride, share)) = super::shuffle::compare(raw, present, dense)? else {
+        return Ok(false);
+    };
+    // The sample is rough. A frame that is grouped already gets the benefit
+    // of the doubt, and one that barely shrinks needs a clear gain first.
+    let limit = match present {
+        Some(_) => 1020,
+        None if dense => 985,
+        None => 1005,
+    };
+    if share >= limit {
+        return Ok(false);
+    }
+    let lanes = super::shuffle::forward(raw, stride);
+    if kind == RAW {
+        // The buffer can hold a rejected trial. Leave room for the stride.
+        packed.clear();
+        packed.push(0);
+    }
+    let cap = best - best.div_ceil(50);
+    let wins = bounded_trial(encoder()?, &lanes, packed, 1, cap, false);
+    if wins {
+        packed[0] = stride as u8;
+    }
+    Ok(wins)
 }
 
 // A short tail can fit beside the incumbent in a recycled full-size slot.
@@ -1732,6 +1779,51 @@ mod tests {
             let winner = packed.clone();
             search.run(&mut Arc::new(lanes.clone()), &mut packed, true, false)?;
             assert_eq!(packed, winner);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn regrouping_replaces_a_larger_payload_and_its_stride() -> io::Result<()> {
+        use super::super::{SHUFFLE, ZSTD, shuffle};
+        // Each position in these four-byte records has a value range of its own.
+        let raw: Vec<_> = noise(1 << 20)
+            .chunks_exact(4)
+            .flat_map(|b| [b[0] & 63, 64 | b[1] & 31, 128 | b[2] & 7, 192 | b[3] & 3])
+            .collect();
+        let grouped = |stride: u8| -> io::Result<Vec<u8>> {
+            let lanes = shuffle::forward(&raw, usize::from(stride));
+            Ok([&[stride][..], &zstd::bulk::compress(&lanes, 1)?].concat())
+        };
+        for (kind, first, stride) in [
+            // A rejected trial of any length can be left beside a raw frame.
+            (RAW, vec![7; raw.len() + 9], Some(8)),
+            (RAW, Vec::new(), Some(8)),
+            (ZSTD, zstd::bulk::compress(&raw, 1)?, Some(4)),
+            // Pretend that a better search got below the groups.
+            (ZSTD, vec![7; raw.len() / 2], None),
+            (SHUFFLE, grouped(3)?, Some(4)),
+            // Eight lanes pack about as well as the present four.
+            (SHUFFLE, grouped(4)?, None),
+        ] {
+            let best = if kind == RAW { raw.len() } else { first.len() };
+            let mut tight = first.clone();
+            tight.shrink_to_fit();
+            let mut roomy = first.clone();
+            roomy.reserve_exact(2 * raw.len());
+            for packed in [&mut tight, &mut roomy] {
+                let wins = regroup(&raw, kind, packed, || Compressor::new(3))?;
+                assert_eq!(wins, stride.is_some());
+                if let Some(stride) = stride {
+                    assert_eq!(packed[0], stride);
+                    assert!(packed.len() < best * 3 / 4);
+                    let lanes = zstd::bulk::decompress(&packed[1..], raw.len())?;
+                    assert!(shuffle::inverse(&lanes, usize::from(stride)) == raw);
+                } else {
+                    assert!(*packed == first);
+                }
+            }
+            assert!(tight == roomy);
         }
         Ok(())
     }
