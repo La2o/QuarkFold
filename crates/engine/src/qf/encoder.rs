@@ -225,25 +225,22 @@ impl Slot {
         }
         let tune = self.hybrid.is_some() && matches!(self.level, 3..=5);
         let mut done = self.standard_inner()?;
-        if tune && done.kind == ZSTD {
-            // Level 3's ordinary context is idle while refine allocates the
-            // larger binary-tree workspace. Keep it for cheap frames that
+        if tune
+            && let Some(search) =
+                super::hybrid::Search::choose(done.kind, done.level, &done.raw, done.packed.len())
+        {
+            // Level 3's ordinary context is idle while the next search
+            // allocates its larger workspace. Keep it for cheap frames that
             // skip that search. Mixed-level plans keep their level-5 slots.
-            let n = done.raw.len();
-            let best = done.packed.len();
-            let binary = done.level == 3
-                && n >= 2 << 20
-                && best * 10 >= n * 7
-                && best * 100 < n * 96
-                && !super::hybrid::video_packets(&done.raw);
-            if binary || (done.level == 3 && super::hybrid::deep_candidate(n, best)) {
+            if done.level == 3 {
                 done.encoder = None;
             }
-            if binary {
-                super::hybrid::binary_trial(&done.raw, &mut done.packed, !done.serial)?;
-            } else {
-                super::hybrid::refine(&done.raw, &mut done.packed)?;
-            }
+            search.run(
+                &mut done.raw,
+                &mut done.packed,
+                done.kind == SHUFFLE,
+                !done.serial,
+            )?;
         }
         Ok(done)
     }
@@ -290,6 +287,13 @@ impl Slot {
                 };
                 if super::branch::encode(input, &mut self.packed)? {
                     self.kind = super::hybrid::BRANCH;
+                    // Search again while the normalized bytes are at hand.
+                    if super::hybrid::deep_candidate(input.len(), self.packed.len()) {
+                        if self.level == 3 {
+                            self.encoder = None;
+                        }
+                        super::hybrid::refine(input, &mut self.packed)?;
+                    }
                     return Ok(self.with_patch(patch));
                 }
             }
@@ -942,6 +946,102 @@ mod tests {
             Ok(frame)
         };
         assert!(encode(false)? == encode(true)?);
+        Ok(())
+    }
+
+    #[test]
+    fn second_search_keeps_every_kind_and_byte() -> io::Result<()> {
+        use super::super::hybrid::{BRANCH, History, PACKED_ROWS};
+        const N: usize = 1 << 20;
+        let mut seed = 977u32;
+        let mut random = |n: u32| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 7) % n
+        };
+        let mut level = 9000i16;
+        let samples: Vec<_> = (0..N / 2)
+            .flat_map(|_| {
+                level += random(9) as i16 - 4;
+                level.to_le_bytes()
+            })
+            .collect();
+        let records: Vec<_> = (0..N as u32 / 16)
+            .flat_map(|i| {
+                let value = 0x4170_0000 + random(90_000);
+                [i * 3, value, 0x1b2c_3d4e, 0x5a00_0000 + random(1 << 24)]
+            })
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        // Short known groups with new values between them, as in machine code
+        // and packed records. Their lengths vary, so no stride fits.
+        let groups: Vec<[u8; 3]> = (0..60)
+            .map(|_| [0; 3].map(|_| random(40) as u8 * 6))
+            .collect();
+        let mut words = Vec::with_capacity(N + 16);
+        while words.len() < N {
+            words.extend_from_slice(&groups[random(60) as usize]);
+            for _ in 0..1 + random(2) {
+                words.push(random(16) as u8 * 15);
+            }
+        }
+        let table: Vec<_> = (0..N / 24)
+            .flat_map(|i| {
+                format!(
+                    "{},{},{}\n",
+                    1_700_000_000 + 60 * i,
+                    (i % 64).pow(2),
+                    words[i]
+                )
+                .into_bytes()
+            })
+            .collect();
+        // Calls to a few fixed targets between those groups.
+        let mut code = Vec::with_capacity(N + 64);
+        while code.len() < N {
+            let target = (random(40) * 4096).wrapping_sub(code.len() as u32 + 5);
+            code.push(0xe8);
+            code.extend_from_slice(&target.to_le_bytes());
+            for _ in 0..random(4) {
+                code.extend_from_slice(&groups[random(60) as usize]);
+                code.push(random(16) as u8 * 15);
+            }
+        }
+        let plan = Plan::new(3, 1, 64 << 20);
+        let slot = |raw: &[u8]| -> io::Result<Slot> {
+            let mut slot = Slot::new(&plan, 0, raw.to_vec())?;
+            slot.hybrid = Some(History::default().prepare_shared(&slot.raw, slot.level));
+            Ok(slot)
+        };
+        for (raw, kind) in [
+            (samples, DELTA16),
+            (records, SHUFFLE),
+            (table, PACKED_ROWS),
+            (code, BRANCH),
+            (words, ZSTD),
+        ] {
+            let first = slot(&raw)?.standard_inner()?;
+            assert_eq!(first.kind, kind);
+            let alone = slot(&raw)?.compress()?;
+            // Another owner still needs the input, such as the rolling window.
+            let slot = slot(&raw)?;
+            let pinned = Arc::clone(&slot.raw);
+            let shared = slot.compress()?;
+            assert!(*pinned == raw);
+            assert!(alone.packed == shared.packed);
+            for done in [alone, shared] {
+                assert_eq!(done.kind, kind);
+                // A branch frame takes both searches before it leaves this step.
+                assert!(done.packed.len() < first.packed.len() + usize::from(kind == BRANCH));
+                assert_eq!(done.raw.len(), raw.len());
+                let crc = done.crc.clone().finalize();
+                let payload = done.packed.as_slice().into();
+                let bytes =
+                    super::super::decoder::decode_independent(kind, payload, raw.len(), crc)?;
+                assert!(bytes == raw);
+            }
+        }
         Ok(())
     }
 
