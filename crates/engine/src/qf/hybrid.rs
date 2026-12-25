@@ -1161,7 +1161,9 @@ impl Task {
             text_coder(false, 18, 4, 5)?
         };
         out.clear();
-        out.reserve_exact(raw.len() / 2);
+        // Zstd needs a few spare bytes to finish. Leave room for them, so the
+        // result never depends on the buffer left by an earlier frame.
+        out.reserve_exact(raw.len() / 2 + 64);
         if let Ok(n) = coder.compress_to_buffer(raw, out)
             && (raw.len() / 32..=raw.len() / 2).contains(&n)
         {
