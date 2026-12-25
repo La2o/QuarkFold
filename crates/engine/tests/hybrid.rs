@@ -294,13 +294,18 @@ fn small_preset_supports_protected_selection_and_mixed_file_boundaries() -> Resu
         let file = tmp.path().join(format!("s{budget}.qfold"));
         let summary = create(&file, std::slice::from_ref(&src), &job)?;
         assert_eq!(test(&file, &job)?, summary);
-        let dest = tmp.path().join(format!("all{budget}"));
-        extract(&file, &dest, &job)?;
-        for name in ["a", "b", "c", "d", "e"] {
-            assert_eq!(
-                fs::read(src.join(name))?,
-                fs::read(dest.join("files").join(name))?
-            );
+        let all = tmp.path().join(format!("all{budget}"));
+        extract(&file, &all, &job)?;
+        // Selecting the folder reads the frames of the copied text twice.
+        let folder = tmp.path().join(format!("folder{budget}"));
+        extract_selected(&file, &folder, &["files".into()], &job)?;
+        for dest in [all, folder] {
+            for name in ["a", "b", "c", "d", "e"] {
+                assert_eq!(
+                    fs::read(src.join(name))?,
+                    fs::read(dest.join("files").join(name))?
+                );
+            }
         }
         let partial = tmp.path().join(format!("some{budget}"));
         extract_selected(&file, &partial, &["files/c".into(), "files/d".into()], &job)?;

@@ -4,7 +4,7 @@ use super::*;
 use crate::indexed::{Directory, Frame, Kind, Record};
 use crate::protection::ReadSeek;
 use io::{Seek, SeekFrom};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, ops::Range, rc::Rc};
 
 #[cfg(windows)]
 const WIDE_TREE: usize = 1024;
@@ -458,6 +458,14 @@ impl Scan<'_> {
             main.hybrid = Some((qf::Selection::default(), self.job));
             deps.hybrid = Some((qf::Selection::default(), self.job));
         }
+        for (_, r) in &chosen {
+            match r.kind {
+                Kind::Directory => {}
+                Kind::File => main.expect(r.offset, r.entry.size),
+                Kind::Copy(source) => main.expect(dir.records[source].offset, r.entry.size),
+                Kind::Recipe(n) => main.expect(r.offset, n),
+            }
+        }
         for (position, (i, r)) in chosen.into_iter().enumerate() {
             let e = &r.entry;
             self.visit_record(position, r, |to| {
@@ -485,6 +493,7 @@ impl Scan<'_> {
                                         .is_some_and(|n| n <= source.entry.size),
                                     "Invalid QFold copy range"
                                 );
+                                deps.expect(source.offset + offset, len);
                                 deps.copy(source.offset + offset, len, to)
                             },
                         )?;
@@ -513,6 +522,9 @@ struct Ranges<'a> {
     base: u64,
     cache: Rc<Vec<u8>>,
     hybrid: Option<(qf::Selection, &'a Job)>,
+    // The frames that will be read next, and the first few of them decoded.
+    wanted: VecDeque<Range<usize>>,
+    ahead: VecDeque<(usize, Vec<u8>)>,
 }
 impl<'a> Ranges<'a> {
     fn new(file: &'a RefCell<Box<dyn ReadSeek>>, map: &'a [Block]) -> Self {
@@ -523,43 +535,31 @@ impl<'a> Ranges<'a> {
             base: 0,
             cache: Rc::default(),
             hybrid: None,
+            wanted: VecDeque::new(),
+            ahead: VecDeque::new(),
+        }
+    }
+    /// Announce a range that will be read after everything announced so far.
+    /// This only lets several workers decode, and never changes the result.
+    fn expect(&mut self, pos: u64, n: u64) {
+        let frame = |pos| self.map.partition_point(|b| b.start <= pos);
+        let Some(last) = n.checked_sub(1) else {
+            return;
+        };
+        let (start, end) = (
+            frame(pos).saturating_sub(1),
+            frame(pos.saturating_add(last)),
+        );
+        match self.wanted.back_mut() {
+            // Neighbors often share a frame. It is decoded only once.
+            Some(r) if start + 1 == r.end || start == r.end => r.end = end,
+            _ => self.wanted.push_back(start..end),
         }
     }
     fn copy(&mut self, pos: u64, n: u64, to: &mut Target) -> Result<()> {
         self.pos = pos;
         let mut remaining = n;
         while remaining != 0 {
-            // Leave partial boundary frames to the ordinary range cache.
-            if remaining > (256 << 10)
-                && let Some((selection, job)) = &mut self.hybrid
-                && job.options.qfold_workers(true) > 1
-                && !(self.base..self.base + self.cache.len() as u64).contains(&self.pos)
-            {
-                let start = self.map.partition_point(|b| b.start < self.pos);
-                let end = self
-                    .pos
-                    .checked_add(remaining)
-                    .context("Invalid selected range")?;
-                let run = &self.map[start..];
-                if run.len() >= 2
-                    && run[0].start == self.pos
-                    && run[1].start + u64::from(run[1].frame.raw) <= end
-                {
-                    let frames = run
-                        .iter()
-                        .take_while(|b| b.start + u64::from(b.frame.raw) <= end)
-                        .map(|b| (b.physical, b.frame));
-                    let batch = selection.dense_batch(&mut *self.file.borrow_mut(), frames, job)?;
-                    if !batch.is_empty() {
-                        for bytes in batch {
-                            to.write_all(&bytes)?;
-                            self.pos += bytes.len() as u64;
-                            remaining -= bytes.len() as u64;
-                        }
-                        continue;
-                    }
-                }
-            }
             let bytes = self.available()?;
             let count = remaining.min(bytes.len() as u64) as usize;
             to.write_all(&bytes[..count])?;
@@ -567,6 +567,30 @@ impl<'a> Ranges<'a> {
             remaining -= count as u64;
         }
         Ok(())
+    }
+    /// Frame `i`, if several workers can decode it together with the frames
+    /// that follow in the plan.
+    fn planned(&mut self, i: usize) -> io::Result<Option<Vec<u8>>> {
+        while self.wanted.front().is_some_and(|r| !r.contains(&i)) {
+            self.wanted.pop_front();
+        }
+        if let Some(r) = self.wanted.front_mut() {
+            r.start = i;
+        }
+        if self.ahead.front().is_none_or(|(n, _)| *n != i) {
+            self.ahead.clear();
+            let next = self.wanted.iter().cloned().flatten();
+            if next.clone().nth(1).is_some()
+                && let Some((selection, job)) = &mut self.hybrid
+            {
+                let frames = next
+                    .clone()
+                    .map(|i| (self.map[i].physical, self.map[i].frame));
+                let batch = selection.dense_batch(&mut *self.file.borrow_mut(), i, frames, job)?;
+                self.ahead = next.zip(batch).collect();
+            }
+        }
+        Ok(self.ahead.pop_front().map(|(_, bytes)| bytes))
     }
     fn available(&mut self) -> io::Result<&[u8]> {
         if self.pos < self.base || self.pos >= self.base + self.cache.len() as u64 {
@@ -576,12 +600,15 @@ impl<'a> Ranges<'a> {
                 .get(index.wrapping_sub(1))
                 .filter(|b| self.pos < b.start + u64::from(b.frame.raw))
                 .ok_or_else(|| io::Error::other("Invalid QFold offset"))?;
+            let ahead = self.planned(index - 1)?;
             let mut file = self.file.borrow_mut();
             let ordinary = |input: &mut Box<dyn ReadSeek>| {
                 input.seek(SeekFrom::Start(block.physical))?;
                 qf::decode_frame(input, &block.frame)
             };
-            let bytes = if let Some((selection, job)) = &mut self.hybrid {
+            let bytes = if let Some(bytes) = ahead {
+                Rc::new(bytes)
+            } else if let Some((selection, job)) = &mut self.hybrid {
                 selection.read(&mut *file, index - 1, |i| {
                     job.check()?;
                     let frame = &self.map[i];
@@ -678,6 +705,57 @@ mod tests {
         by_content(&mut chosen, &records);
         let order: Vec<_> = chosen.iter().map(|(i, _)| *i).collect();
         assert_eq!(order, [5, 6, 1, 4, 2, 3, 7]);
+    }
+
+    #[test]
+    fn plans_hold_one_range_per_jump() {
+        let map: Vec<_> = (0..6)
+            .map(|i| Block {
+                start: i * 10,
+                physical: 0,
+                frame: Frame {
+                    raw: 10,
+                    packed: 0,
+                    crc: 0,
+                },
+            })
+            .collect();
+        let file = RefCell::new(Box::new(io::empty()) as Box<dyn ReadSeek>);
+        let mut ranges = Ranges::new(&file, &map);
+        // Neighbors, an empty file, a gap and two copies of a long file.
+        for (pos, n) in [
+            (0, 5),
+            (5, 10),
+            (15, 0),
+            (15, 5),
+            (20, 1),
+            (41, 9),
+            (8, 14),
+            (8, 14),
+        ] {
+            ranges.expect(pos, n);
+        }
+        assert_eq!(ranges.wanted, [0..3, 4..5, 0..3, 0..3]);
+        // Without anything decoded ahead, reads only move the plan forward.
+        let left = |ranges: &Ranges| ranges.wanted.iter().cloned().flatten().collect::<Vec<_>>();
+        for (i, expected) in [
+            (0, vec![0, 1, 2, 4, 0, 1, 2, 0, 1, 2]),
+            (2, vec![2, 4, 0, 1, 2, 0, 1, 2]),
+            (0, vec![0, 1, 2, 0, 1, 2]),
+            (1, vec![1, 2, 0, 1, 2]),
+            (1, vec![1, 2, 0, 1, 2]),
+            (0, vec![0, 1, 2]),
+        ] {
+            assert!(ranges.planned(i).unwrap().is_none());
+            assert_eq!(left(&ranges), expected);
+        }
+        // Only the frame that was asked for is ever handed out.
+        ranges.ahead = [(1, vec![1]), (2, vec![2])].into();
+        assert_eq!(ranges.planned(1).unwrap(), Some(vec![1]));
+        assert_eq!(ranges.planned(0).unwrap(), None);
+        assert!(ranges.ahead.is_empty() && ranges.wanted.is_empty());
+        // Nothing announced: every frame is read alone.
+        assert_eq!(ranges.planned(5).unwrap(), None);
     }
 
     #[test]

@@ -50,12 +50,13 @@ fn enqueue(pending: &mut BTreeSet<usize>, i: usize, mask: u8) -> io::Result<()> 
 }
 
 impl Selection {
-    // A selected file can cover multiple independent Small frames. Read only
-    // complete frames inside the selection, then verify them in parallel.
-    // Retained sources and patches still use the dependency walker below.
+    // A selection can cover multiple independent Small frames. Read the next
+    // few from frame `first` on, then verify them in parallel. Retained sources
+    // and patches still use the dependency walker below.
     pub(crate) fn dense_batch(
         &mut self,
         input: &mut (impl Read + Seek),
+        first: usize,
         frames: impl Iterator<Item = (u64, Frame)>,
         job: &crate::Job,
     ) -> io::Result<Vec<Vec<u8>>> {
@@ -63,7 +64,12 @@ impl Selection {
         use rayon::prelude::*;
 
         let workers = job.options.qfold_workers(true).min(4);
-        if workers < 2 || !self.verified.is_empty() {
+        if workers < 2 {
+            return Ok(Vec::new());
+        }
+        // No frame from here on can refer to a source before the window.
+        self.verified = self.verified.split_off(&first.saturating_sub(WINDOW));
+        if !self.verified.is_empty() {
             return Ok(Vec::new());
         }
         let mut jobs = Vec::new();
@@ -312,7 +318,7 @@ fn dense_selection_respects_budget_threads_and_corruption() -> io::Result<()> {
     job.options.threads = 1;
     assert!(
         selection
-            .dense_batch(&mut reader, entries.iter().copied(), &job)?
+            .dense_batch(&mut reader, 0, entries.iter().copied(), &job)?
             .is_empty()
     );
     assert_eq!(reader.position(), 0);
@@ -320,7 +326,7 @@ fn dense_selection_respects_budget_threads_and_corruption() -> io::Result<()> {
     job.options.threads = 8;
     // The tiny second PPMd frame can reuse the first model's budget.
     assert_eq!(
-        selection.dense_batch(&mut reader, entries[..2].iter().copied(), &job)?,
+        selection.dense_batch(&mut reader, 0, entries[..2].iter().copied(), &job)?,
         originals[..2]
     );
     assert!(selection.pool.is_none());
@@ -330,7 +336,7 @@ fn dense_selection_respects_budget_threads_and_corruption() -> io::Result<()> {
     reader.get_mut()[entries[1].0 as usize + 9] ^= 1;
     assert!(
         selection
-            .dense_batch(&mut reader, entries[..2].iter().copied(), &job)
+            .dense_batch(&mut reader, 0, entries[..2].iter().copied(), &job)
             .is_err()
     );
     entries[1].1.crc ^= 1;
@@ -338,14 +344,23 @@ fn dense_selection_respects_budget_threads_and_corruption() -> io::Result<()> {
 
     job.options.memory_mib = 64;
     assert_eq!(
-        selection.dense_batch(&mut reader, entries.iter().copied(), &job)?,
+        selection.dense_batch(&mut reader, 0, entries.iter().copied(), &job)?,
         originals[..3]
     );
     job.options.memory_mib = 0;
     assert_eq!(
-        selection.dense_batch(&mut reader, entries.iter().copied(), &job)?,
+        selection.dense_batch(&mut reader, 0, entries.iter().copied(), &job)?,
         originals
     );
+
+    // A source that a later frame could still refer to keeps its memory. Behind
+    // the window it is dropped, and the workers can go on.
+    selection.store(3, Rc::new(vec![1]));
+    for (first, count) in [(11, 0), (12, originals.len())] {
+        let batch = selection.dense_batch(&mut reader, first, entries.iter().copied(), &job)?;
+        assert_eq!(batch, originals[..count]);
+        assert_eq!(selection.verified.is_empty(), count != 0);
+    }
 
     // A dependency or retained source needs the ordinary walker. Don't even
     // inspect the following frame when the first one needs a dependency.
@@ -353,7 +368,7 @@ fn dense_selection_respects_budget_threads_and_corruption() -> io::Result<()> {
         reader.get_mut()[0] = tag;
         assert!(
             selection
-                .dense_batch(&mut reader, entries.iter().copied(), &job)?
+                .dense_batch(&mut reader, 0, entries.iter().copied(), &job)?
                 .is_empty()
         );
         assert_eq!(reader.position(), 1);
@@ -364,13 +379,13 @@ fn dense_selection_respects_budget_threads_and_corruption() -> io::Result<()> {
     entries[3].1.crc ^= 1;
     assert!(
         selection
-            .dense_batch(&mut reader, entries.iter().copied(), &job)
+            .dense_batch(&mut reader, 0, entries.iter().copied(), &job)
             .is_err()
     );
     reader.get_mut()[last + 9] ^= 1;
     assert!(
         selection
-            .dense_batch(&mut reader, entries.iter().copied(), &job)
+            .dense_batch(&mut reader, 0, entries.iter().copied(), &job)
             .is_err()
     );
     Ok(())
