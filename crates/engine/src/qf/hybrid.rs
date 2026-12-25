@@ -1205,6 +1205,12 @@ pub(super) fn refine(raw: &[u8], current: &mut Vec<u8>) -> io::Result<bool> {
     ))
 }
 
+/// Search normalized machine code without an earlier result to beat.
+pub(super) fn search_code(raw: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
+    text_coder(false, 19, 4, 5)?.compress_to_buffer(raw, out)?;
+    Ok(())
+}
+
 // A short tail can fit beside the incumbent in a recycled full-size slot.
 // Keep the same output limit, including on failed trials. The first header
 // bytes of the incumbent stay in front of a winner.

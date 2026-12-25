@@ -22,6 +22,13 @@ fn compressor(level: i32, serial: bool) -> io::Result<Compressor> {
     Ok(encoder)
 }
 
+fn ready(slot: &mut Option<Compressor>, level: i32) -> io::Result<&mut Compressor> {
+    match slot {
+        Some(encoder) => Ok(encoder),
+        None => Ok(slot.insert(compressor(level, false)?)),
+    }
+}
+
 // Delta and shuffle preserve input length. When plain Zstd expanded the
 // frame, RAW is already backed by the original input, so its rejected
 // output can hold the next trial instead of allocating a fourth buffer.
@@ -255,10 +262,7 @@ impl Slot {
             self.packed = Vec::new();
             self.packed.reserve_exact(bound);
         }
-        let encoder = match &mut self.encoder {
-            Some(encoder) => encoder,
-            None => self.encoder.insert(compressor(self.level, false)?),
-        };
+        let encoder = ready(&mut self.encoder, self.level)?;
         let balanced = self.hybrid.is_some() && matches!(self.level, 3..=5);
         let mut patch = None;
         if let Some(task) = self.hybrid.take() {
@@ -285,20 +289,21 @@ impl Slot {
                         &mut scratch
                     }
                 };
-                if super::branch::encode(input, &mut self.packed)? {
+                // Mixed-level plans keep their level-4 and level-5 encoders.
+                let mut none = None;
+                let idle = if self.level == 3 {
+                    &mut self.encoder
+                } else {
+                    &mut none
+                };
+                if super::branch::encode(input, &mut self.packed, idle)? {
                     self.kind = super::hybrid::BRANCH;
-                    // Search again while the normalized bytes are at hand.
-                    if super::hybrid::deep_candidate(input.len(), self.packed.len()) {
-                        if self.level == 3 {
-                            self.encoder = None;
-                        }
-                        super::hybrid::refine(input, &mut self.packed)?;
-                    }
                     return Ok(self.with_patch(patch));
                 }
             }
         }
         let raw = self.raw.as_slice();
+        let encoder = ready(&mut self.encoder, self.level)?;
         encoder.compress_to_buffer(raw, &mut self.packed)?;
         self.kind = if self.packed.len() < raw.len() {
             ZSTD
