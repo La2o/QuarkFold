@@ -1258,6 +1258,13 @@ pub(super) fn regroup(
     Ok(wins)
 }
 
+/// Number columns take about three times as long to restore as plain Zstd.
+/// Store a table that way when a cheap search needs no more space for it.
+pub(super) fn plain_table(raw: &[u8], packed: &mut Vec<u8>) -> io::Result<bool> {
+    let coder = lazy_encoder(18, 4, 6, 32)?;
+    Ok(bounded_trial(coder, raw, packed, 0, packed.len(), false))
+}
+
 // A short tail can fit beside the incumbent in a recycled full-size slot.
 // Keep the same output limit, including on failed trials. The first header
 // bytes of the incumbent stay in front of a winner.
