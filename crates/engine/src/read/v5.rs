@@ -56,6 +56,16 @@ fn recipe_source(earlier: &[Record], id: u64) -> Option<&Record> {
     (matches!(source.kind, Kind::File) && source.entry.size >= 64 << 10).then_some(source)
 }
 
+/// Sort records by where their content is, so that a frame that several of them
+/// need is decoded only once. Folders come first.
+fn by_content(chosen: &mut [(usize, &Record)], records: &[Record]) {
+    chosen.sort_by_key(|(_, r)| match r.kind {
+        Kind::Directory => 0,
+        Kind::Copy(source) => records[source].offset,
+        Kind::File | Kind::Recipe(_) => r.offset,
+    });
+}
+
 impl Scan<'_> {
     #[cfg(windows)]
     fn stage_small(&self, path: &Path, record: &Record, bytes: &[u8]) -> Result<()> {
@@ -395,7 +405,7 @@ impl Scan<'_> {
             found == wanted.len(),
             "One or more selected paths are missing"
         );
-        let chosen: Vec<_> = dir
+        let mut chosen: Vec<_> = dir
             .records
             .iter()
             .enumerate()
@@ -421,6 +431,7 @@ impl Scan<'_> {
         // Directory::load checked the sum over all records. This subset can
         // only be smaller because each record occurs at most once.
         let bytes = chosen.iter().map(|(_, r)| r.entry.size).sum();
+        by_content(&mut chosen, &dir.records);
         self.job.total.store(bytes, Relaxed);
         self.job.phase("Extracting selection", count);
         let (mut start, mut physical) = (0, 8);
@@ -639,6 +650,34 @@ mod tests {
         }
         assert_eq!(batch_writers(2, 12), 2);
         assert_eq!(batch_writers(1, 8), 1);
+    }
+
+    #[test]
+    fn selections_follow_the_content_of_copies() {
+        let record = |kind, offset| Record {
+            entry: Entry {
+                name: "sample".into(),
+                size: 9,
+                dir: matches!(kind, Kind::Directory),
+            },
+            mtime: 0,
+            offset,
+            kind,
+        };
+        let records = [
+            record(Kind::File, 0),
+            record(Kind::File, 9),
+            record(Kind::Recipe(5), 18),
+            record(Kind::File, 23),
+            record(Kind::Copy(1), 32),
+            record(Kind::Directory, 32),
+            record(Kind::Copy(0), 32),
+            record(Kind::File, 32),
+        ];
+        let mut chosen: Vec<_> = records.iter().enumerate().skip(1).collect();
+        by_content(&mut chosen, &records);
+        let order: Vec<_> = chosen.iter().map(|(i, _)| *i).collect();
+        assert_eq!(order, [5, 6, 1, 4, 2, 3, 7]);
     }
 
     #[test]
