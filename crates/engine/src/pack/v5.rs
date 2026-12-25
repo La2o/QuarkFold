@@ -133,7 +133,7 @@ pub(super) fn write(
     // otherwise consume history slots even for short tails, preventing
     // matches that the Balanced writer can still see.
     let dense_window = dense && !(1..96).contains(&job.options.memory_mib);
-    // Larger jobs use the full reach anyway.
+    // Larger jobs use the full reach anyway, unless memory is tight.
     let limit = if dense { similar::LIMIT } else { 256 << 20 };
     let wide = v6
         && (dense_window || job.options.preset == Preset::Balanced)

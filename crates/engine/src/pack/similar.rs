@@ -3,7 +3,8 @@
 use super::*;
 use std::collections::HashMap;
 
-/// Larger jobs keep their order and pack all files without a break.
+/// Larger jobs keep their order. They pack all files without a break, unless
+/// memory is tight.
 pub(super) const LIMIT: u64 = 1 << 30;
 /// Similar files stay together up to the longest frame.
 const GROUP: u64 = qf::LARGE as u64;
