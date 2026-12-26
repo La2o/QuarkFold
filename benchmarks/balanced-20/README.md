@@ -1,10 +1,10 @@
 # A second look at Balanced blocks
 
-**Balanced archives shrank on all 15 test sets, by 0.02% to 6.33%.** Fonts, program files and the Canterbury files gained the most. Text and tables hardly changed. In rough timings creating them took 22% longer in all, for 37% more CPU work. Fonts took 2.3 times as long. Opening them takes about as long as before. The archives are still stable v6, and QuarkFold 0.15.1 opens them. 7-Zip Normal still made the smaller archive on every set.
+**Balanced archives shrank on all 15 test sets, by 0.02% to 6.33%.** Fonts, program files and the Canterbury files gained the most. Text and tables hardly changed. Creating them took 24% longer in all, for 41% more CPU work. Fonts took 2.2 times as long. With one thread, two of three sets took almost twice as long. Opening them takes about as long as before. The archives are still stable v6, and QuarkFold 0.15.1 opens them. 7-Zip Normal still made the smaller archive on every set.
 
-**Small shrank as well, by 1.83% together,** because similar files now share a block. In rough timings creating them took 26% less time in all, and extracting them 6% less. With the new reader folders open up to 43% faster. But a single small file takes longer, and with 0.15.1 some folders do too.
+**Small shrank as well, by 1.83% together,** because similar files now share a block. Creating them took 25% less time in all, and extracting them 6% less. With the new reader four of five folders opened 35 to 46% faster. But a single small file takes longer, and with 0.15.1 some folders do too.
 
-These results cover development builds on Windows. Nothing here is part of a release. All times are rough, because other programs were running. The old and the new build took turns to even that out. A run on a quiet PC is still open.
+These results cover development builds on Windows. Nothing here is part of a release. The times in the tables come from a quiet PC, unless the text says otherwise. The builds took turns, and runs that other programs disturbed were repeated.
 
 ## Archive sizes
 
@@ -39,29 +39,30 @@ Both builds used Balanced with eight threads.
 
 | Files | Seconds | Change | CPU work, billion cycles | Change | Peak MiB |
 |---|---:|---:|---:|---:|---:|
-| Backup | 1.38 → 1.43 | +4% | 39.6 → 46.3 | +17% | 121 → 123 |
-| Silesia | 1.98 → 2.19 | +11% | 69.6 → 77.6 | +12% | 116 → 118 |
-| Mixed files | 0.38 → 0.42 | +10% | 9.7 → 11.5 | +19% | 92 → 114 |
-| PDFs | 0.04 → 0.05 | +43% | 0.4 → 0.9 | +105% | 57 → 77 |
-| Source and markup | 0.24 → 0.24 | 0% | 6.9 → 6.8 | -1% | 94 → 94 |
-| CSV tables | 0.27 → 0.28 | +3% | 8.0 → 8.3 | +5% | 95 → 96 |
-| Photos | 0.02 → 0.03 | +50% | 0.2 → 0.5 | +137% | 30 → 60 |
-| Executables and libraries | 0.08 → 0.08 | +6% | 1.7 → 2.1 | +28% | 76 → 91 |
-| Canterbury | 0.05 → 0.05 | +2% | 0.9 → 0.9 | +7% | 74 → 74 |
-| Calgary subset | 0.05 → 0.05 | -2% | 1.1 → 1.1 | +4% | 74 → 75 |
-| Large tables and media | 0.75 → 0.88 | +18% | 9.2 → 18.5 | +101% | 107 → 111 |
-| Python installation | 1.54 → 1.83 | +19% | 46.3 → 58.2 | +26% | 129 → 130 |
-| Git for Windows | 0.98 → 1.38 | +40% | 23.9 → 45.8 | +92% | 117 → 118 |
-| Microsoft C++ tools | 1.15 → 1.49 | +29% | 39.4 → 51.4 | +31% | 118 → 119 |
-| Fonts | 0.39 → 0.89 | +131% | 6.9 → 31.7 | +357% | 84 → 100 |
-| **All** | 9.29 → 11.29 | **+22%** | 264 → 362 | **+37%** | |
+| Backup | 1.33 → 1.39 | +5% | 37.7 → 44.4 | +18% | 122 → 123 |
+| Silesia | 1.64 → 1.94 | +19% | 57.6 → 69.1 | +20% | 116 → 118 |
+| Mixed files | 0.37 → 0.39 | +7% | 9.2 → 11.0 | +19% | 92 → 113 |
+| PDFs | 0.04 → 0.05 | +50% | 0.4 → 0.8 | +106% | 57 → 81 |
+| Source and markup | 0.21 → 0.21 | -2% | 5.7 → 5.9 | +3% | 94 → 94 |
+| CSV tables | 0.22 → 0.23 | +4% | 6.5 → 6.6 | +2% | 96 → 96 |
+| Photos | 0.02 → 0.03 | +45% | 0.2 → 0.4 | +115% | 30 → 65 |
+| Executables and libraries | 0.07 → 0.07 | +6% | 1.3 → 1.8 | +31% | 76 → 91 |
+| Canterbury | 0.04 → 0.04 | +2% | 0.8 → 0.8 | +2% | 74 → 74 |
+| Calgary subset | 0.04 → 0.04 | -1% | 0.9 → 0.9 | +3% | 74 → 74 |
+| Large tables and media | 0.73 → 0.86 | +19% | 8.9 → 17.7 | +99% | 108 → 115 |
+| Python installation | 1.48 → 1.76 | +20% | 44.2 → 55.9 | +26% | 128 → 129 |
+| Git for Windows | 0.92 → 1.31 | +43% | 22.3 → 43.7 | +96% | 117 → 119 |
+| Microsoft C++ tools | 1.10 → 1.44 | +31% | 37.0 → 49.2 | +33% | 118 → 119 |
+| Fonts | 0.37 → 0.81 | +116% | 6.6 → 28.8 | +337% | 84 → 101 |
+| **All** | 8.56 → 10.58 | **+24%** | 239 → 337 | **+41%** | |
 
-These are medians of five runs per build with eight threads. Other programs used 2 to 4 of the 16 logical CPUs.
+These are medians of seven runs per build with eight threads.
 
+- **With one thread the extra time is larger.** The backup took 15% longer (7.5 to 8.7 seconds), Git for Windows 88% (4.4 to 8.3 seconds) and large tables and media 98% (1.8 to 3.6 seconds). The other sets were not timed that way.
 - Fonts take the most extra work. 0.15.1 stored their first quick result, and now most of their blocks get an optimal parse.
 - The optimal parse takes 91% of the added search time over all sets. Only 4% of that time goes to blocks that save less than 0.25%.
 - Some data costs more and gains nothing. A generated file that alternates zeros and random bytes took 7.5 to 16 times the work for the same archive.
-- Creation needs more memory with eight threads. Sets that needed little before now need up to 30 MiB more. The highest peak of any set hardly moved, from 129 to 130 MiB. With one thread it rose by at most 3.2 MiB on the nine sets measured.
+- Creation needs more memory with eight threads. Sets that needed little before now need up to 35 MiB more. The highest peak of any set hardly moved, from 128 to 129 MiB. With one thread it rose by at most 3.2 MiB on the nine sets measured.
 - The generated files behind the correctness checks reached 147 MiB, up from 115 MiB. Sixteen-bit audio took the most extra, from 74 to 147 MiB, and shrank by 34%.
 
 ## Opening
@@ -70,27 +71,27 @@ These are medians of five runs per build with eight threads. Other programs used
 
 | Files | Milliseconds | Change | CPU work with one thread, billion cycles | Change | Peak MiB |
 |---|---:|---:|---:|---:|---:|
-| Backup | 244 → 248 | +2% | 1.40 → 1.45 | +4% | 60 → 60 |
-| Silesia | 67 → 66 | -1% | 0.87 → 0.81 | -7% | 45 → 45 |
-| Mixed files | 68 → 70 | +3% | 0.41 → 0.41 | 0% | 37 → 37 |
-| PDFs | 21 → 20 | -5% | 0.10 → 0.09 | -6% | 19 → 19 |
-| Source and markup | 39 → 39 | 0% | 0.23 → 0.23 | -1% | 24 → 24 |
-| CSV tables | 38 → 37 | -3% | 0.22 → 0.23 | +3% | 27 → 27 |
-| Photos | 25 → 25 | 0% | 0.11 → 0.11 | +2% | 21 → 21 |
-| Executables and libraries | 47 → 47 | 0% | 0.16 → 0.16 | +1% | 15 → 15 |
-| Canterbury | 12 → 11 | -8% | 0.05 → 0.05 | 0% | 9 → 9 |
-| Calgary subset | 14 → 14 | 0% | 0.06 → 0.05 | -4% | 10 → 10 |
-| Large tables and media | 122 → 106 | -13% | 1.12 → 0.85 | -24% | 42 → 40 |
-| Python installation | 2,532 → 2,587 | +2% | 7.87 → 7.82 | -1% | 43 → 43 |
-| Git for Windows | 1,685 → 1,732 | +3% | 4.50 → 4.52 | +1% | 42 → 43 |
-| Microsoft C++ tools | 159 → 156 | -2% | 0.94 → 0.92 | -2% | 41 → 40 |
-| Fonts | 90 → 92 | +2% | 0.74 → 0.74 | 0% | 37 → 36 |
-| **All** | 5,163 → 5,250 | **+2%** | 18.8 → 18.4 | **-2%** | |
+| Backup | 269 → 219 | -19% | 1.22 → 1.23 | +1% | 60 → 60 |
+| Silesia | 69 → 70 | +2% | 0.75 → 0.75 | 0% | 45 → 45 |
+| Mixed files | 65 → 72 | +10% | 0.32 → 0.34 | +5% | 37 → 37 |
+| PDFs | 20 → 20 | 0% | 0.08 → 0.08 | +3% | 19 → 19 |
+| Source and markup | 38 → 39 | +2% | 0.19 → 0.19 | +1% | 24 → 24 |
+| CSV tables | 36 → 35 | -1% | 0.18 → 0.18 | 0% | 27 → 27 |
+| Photos | 23 → 23 | 0% | 0.09 → 0.09 | +3% | 21 → 21 |
+| Executables and libraries | 42 → 42 | 0% | 0.13 → 0.14 | +1% | 14 → 15 |
+| Canterbury | 10 → 11 | +3% | 0.04 → 0.04 | 0% | 9 → 9 |
+| Calgary subset | 13 → 13 | -2% | 0.05 → 0.05 | -1% | 10 → 10 |
+| Large tables and media | 123 → 108 | -12% | 1.05 → 0.77 | -26% | 42 → 40 |
+| Python installation | 2,197 → 2,172 | -1% | 6.63 → 6.63 | 0% | 43 → 43 |
+| Git for Windows | 1,476 → 1,670 | +13% | 3.79 → 3.80 | 0% | 42 → 43 |
+| Microsoft C++ tools | 159 → 158 | -1% | 0.80 → 0.81 | +1% | 41 → 40 |
+| Fonts | 90 → 88 | -1% | 0.65 → 0.65 | 0% | 37 → 36 |
+| **All** | 4,631 → 4,740 | **+2%** | 16.0 → 15.8 | **-1%** | |
 
-Times and memory are medians of seven runs with eight threads, the CPU work of four runs with one.
+These are medians of nine runs.
 
-- **Large tables and media open 13% faster with eight threads and 27% faster with one.** Most of their number columns are plain Zstandard now.
-- All other sets stay within 8% of the old work in both directions. Runs of the same archive differed by more than that, so none of this means anything.
+- **Large tables and media open 12% faster with eight threads and 25% faster with one.** Most of their number columns are plain Zstandard now.
+- All other sets stay within 5% of the old work. The times of the backup and of Git moved more, but in both cases the new archive won only five of nine rounds, so that means nothing.
 
 ## What changed
 
@@ -102,30 +103,30 @@ Times and memory are medians of seven runs with eight threads, the CPU work of f
 
 ## The Small preset
 
-Small tries LZMA, PPMd and the Balanced search on a block and keeps the smallest result. Running all the new Balanced searches as well would have made it slower for almost no gain. So Small changed too. **All 15 archives are equal or smaller, by 1.83% together. Creating them took 26% less time.**
+Small tries LZMA, PPMd and the Balanced search on a block and keeps the smallest result. Running all the new Balanced searches as well would have made it slower for almost no gain. So Small changed too. **All 15 archives are equal or smaller, by 1.83% together. Creating them took 25% less time.**
 
 | Files | 0.15.1 bytes | New bytes | Change | Creation, seconds | Change | Peak MiB |
 |---|---:|---:|---:|---:|---:|---:|
-| Backup | 113,548,859 | 112,942,864 | -0.53% | 21.78 → 16.87 | -23% | 192 → 191 |
-| Silesia | 46,085,458 | 46,085,458 | 0.00% | 21.24 → 15.02 | -29% | 155 → 148 |
-| Mixed files | 27,820,346 | 27,279,484 | -1.94% | 5.06 → 4.63 | -8% | 166 → 182 |
-| PDFs | 5,210,834 | 5,209,658 | -0.02% | 1.05 → 1.00 | -5% | 62 → 63 |
-| Source and markup | 2,299,566 | 2,187,233 | -4.88% | 2.13 → 1.17 | -45% | 94 → 72 |
-| CSV tables | 4,770,934 | 4,770,911 | 0.00% | 2.80 → 1.63 | -42% | 61 → 87 |
-| Photos | 8,915,921 | 8,846,462 | -0.78% | 0.57 → 0.71 | +23% | 32 → 47 |
-| Executables and libraries | 1,885,853 | 1,813,331 | -3.85% | 0.81 → 0.64 | -21% | 46 → 42 |
-| Canterbury | 416,848 | 397,836 | -4.56% | 0.41 → 0.39 | -4% | 26 → 28 |
-| Calgary subset | 716,760 | 714,399 | -0.33% | 0.38 → 0.33 | -13% | 25 → 28 |
-| Large tables and media | 154,351,538 | 154,121,399 | -0.15% | 24.88 → 24.86 | 0% | 198 → 188 |
-| Python installation | 37,552,789 | 35,253,169 | -6.12% | 22.61 → 14.11 | -38% | 159 → 157 |
-| Git for Windows | 38,718,365 | 35,073,329 | -9.41% | 24.42 → 14.36 | -41% | 127 → 147 |
-| Microsoft C++ tools | 26,653,233 | 25,912,789 | -2.78% | 18.20 → 11.72 | -36% | 127 → 149 |
-| Fonts | 46,710,125 | 45,624,579 | -2.32% | 9.76 → 8.40 | -14% | 160 → 141 |
-| **All** | 515,657,429 | 506,232,901 | **-1.83%** | 156.1 → 115.9 | **-26%** | |
+| Backup | 113,548,859 | 112,942,864 | -0.53% | 21.76 → 16.82 | -23% | 195 → 195 |
+| Silesia | 46,085,458 | 46,085,458 | 0.00% | 21.33 → 14.90 | -30% | 157 → 146 |
+| Mixed files | 27,820,346 | 27,279,484 | -1.94% | 5.18 → 4.86 | -6% | 165 → 178 |
+| PDFs | 5,210,834 | 5,209,658 | -0.02% | 1.09 → 1.06 | -3% | 63 → 63 |
+| Source and markup | 2,299,566 | 2,187,233 | -4.88% | 2.24 → 1.21 | -46% | 95 → 73 |
+| CSV tables | 4,770,934 | 4,770,911 | 0.00% | 2.94 → 1.74 | -41% | 61 → 85 |
+| Photos | 8,915,921 | 8,846,462 | -0.78% | 0.58 → 0.72 | +24% | 31 → 46 |
+| Executables and libraries | 1,885,853 | 1,813,331 | -3.85% | 0.81 → 0.63 | -22% | 46 → 42 |
+| Canterbury | 416,848 | 397,836 | -4.56% | 0.43 → 0.41 | -5% | 25 → 28 |
+| Calgary subset | 716,760 | 714,399 | -0.33% | 0.48 → 0.43 | -12% | 25 → 27 |
+| Large tables and media | 154,351,538 | 154,121,399 | -0.15% | 23.89 → 24.14 | +1% | 202 → 193 |
+| Python installation | 37,552,789 | 35,253,169 | -6.12% | 22.67 → 14.19 | -37% | 159 → 156 |
+| Git for Windows | 38,718,365 | 35,073,329 | -9.41% | 25.43 → 15.55 | -39% | 127 → 140 |
+| Microsoft C++ tools | 26,653,233 | 25,912,789 | -2.78% | 18.36 → 11.88 | -35% | 129 → 143 |
+| Fonts | 46,710,125 | 45,624,579 | -2.32% | 10.01 → 8.68 | -13% | 162 → 142 |
+| **All** | 515,657,429 | 506,232,901 | **-1.83%** | 157.2 → 117.2 | **-25%** | |
 
-These are medians of three runs per build with eight threads. Photos take longer, because they are searched again.
+These are medians of three runs per build with eight threads, and of five for large tables and media. Photos take longer, because they are searched again.
 
-The CPU work fell by only 5 to 10%. Most of the time is saved by the new queue, which keeps the workers busy behind a slow block. The Python installation, Git for Windows and the source files show it step by step. Together they took:
+The CPU work fell by only 9%. Most of the time is saved by the new queue, which keeps the workers busy behind a slow block. The Python installation, Git for Windows and the source files show it step by step. Together they took:
 
 | Version | Seconds | Compared with 0.15.1 |
 |---|---:|---:|
@@ -135,7 +136,7 @@ The CPU work fell by only 5 to 10%. Most of the time is saved by the new queue, 
 | Plus an early stop for losing searches | 27.4 | -44% |
 | Plus shared blocks | 29.7 | -40% |
 
-These are medians of two runs. Shared blocks cost some time, but save most of the space.
+These are medians of two runs next to other programs. Shared blocks cost some time, but save most of the space.
 
 ### Losing searches stop early
 
@@ -171,7 +172,7 @@ Opening one file means decoding its whole block, and those are larger now:
 | .NET | 0.2 → 3.5 | 0.3 → 3.9 | 137 → 244 | 128 → 126 |
 | CMake | 1.7 → 4.0 | 1.6 → 4.0 | 104 → 104 | 104 → 104 |
 
-The table counts the data that a reader has to decode for each file and each folder of an archive, with 0.15.1 unless it says otherwise. Times come from 0.15.1 and 40 random files each of five sets. For Git, Python and the mixed files, a typical one took at most 4 milliseconds longer. A typical file of the backup took 113 instead of 14 milliseconds, and a typical source file 69 instead of 13. Depending on the set, 95% of the files opened within 86 to 193 milliseconds, up from 20 to 81.
+The table counts the data that a reader has to decode for each file and each folder of an archive, with 0.15.1 unless it says otherwise. Times come from 0.15.1 and 40 random files each of five sets, next to other programs. For Git, Python and the mixed files, a typical one took at most 4 milliseconds longer. A typical file of the backup took 113 instead of 14 milliseconds, and a typical source file 69 instead of 13. Depending on the set, 95% of the files opened within 86 to 193 milliseconds, up from 20 to 81.
 
 The reader changed in two ways to make up for that. Both help old archives as well.
 
@@ -180,37 +181,36 @@ The reader changed in two ways to make up for that. Both help old archives as we
 
 | Folder | MiB | 0.15.1 archive and reader | New archive, 0.15.1 reader | 0.15.1 archive, new reader | New archive and reader | Peak MiB |
 |---|---:|---:|---:|---:|---:|---:|
-| Git for Windows, `usr` | 92.4 | 2,595 ms | 4,815 ms (+86%) | 1,578 ms (-39%) | 1,536 ms (-41%) | 25 → 66 |
-| Git for Windows, `ucrt64` | 66.1 | 1,152 ms | 953 ms (-17%) | 996 ms (-14%) | 839 ms (-27%) | 20 → 23 |
-| Python installation | 160.0 | 6,892 ms | 6,770 ms (-2%) | 4,641 ms (-33%) | 3,938 ms (-43%) | 32 → 65 |
-| Microsoft C++ tools | 160.0 | 659 ms | 767 ms (+16%) | 480 ms (-27%) | 434 ms (-34%) | 32 → 37 |
-| Source files | 11.9 | 190 ms | 227 ms (+19%) | 186 ms (-2%) | 188 ms (-1%) | 48 → 48 |
-| Backup | 214.5 | 2,374 ms | 2,462 ms (+4%) | 1,836 ms (-23%) | 1,937 ms (-18%) | 85 → 68 |
+| Git for Windows, `usr` | 92.4 | 2,500 ms | 4,904 ms (+96%) | 1,490 ms (-40%) | 1,361 ms (-46%) | 25 → 66 |
+| Git for Windows, `ucrt64` | 66.1 | 1,124 ms | 892 ms (-21%) | 823 ms (-27%) | 707 ms (-37%) | 20 → 23 |
+| Python installation | 160.0 | 6,856 ms | 6,653 ms (-3%) | 4,593 ms (-33%) | 3,761 ms (-45%) | 32 → 65 |
+| Microsoft C++ tools | 160.0 | 667 ms | 802 ms (+20%) | 483 ms (-28%) | 436 ms (-35%) | 31 → 37 |
+| Source files | 11.9 | 208 ms | 271 ms (+30%) | 230 ms (+10%) | 229 ms (+10%) | 48 → 48 |
 
-Without the new reader, equal files that lie far apart cost the most: the `usr` folder of Git takes almost twice as long with 0.15.1.
+Four of the five folders open 35 to 46% faster. The source files take 10% longer. Without the new reader, equal files that lie far apart cost the most: the `usr` folder of Git takes almost twice as long with 0.15.1.
 
-These are medians of seven runs with eight threads and rotating order. Other programs used about 3 of the 16 logical CPUs, so only compare the times with each other. Decoding four blocks together needs more memory for some folders, but less than a full extraction.
+These are medians of seven runs with eight threads and rotating order. Decoding four blocks together needs more memory for some folders, but less than a full extraction.
 
-A full extraction with 0.15.1 and eight threads took 6% less time in all, in medians of five runs:
+A full extraction with 0.15.1 and eight threads took 6% less time in all, in medians of seven runs:
 
 | Files | Milliseconds | Change | Peak MiB |
 |---|---:|---:|---:|
-| Backup | 953 → 886 | -7% | 94 → 114 |
-| Silesia | 996 → 992 | 0% | 109 → 109 |
-| Mixed files | 290 → 319 | +10% | 73 → 72 |
-| PDFs | 44 → 44 | 0% | 18 → 18 |
-| Source and markup | 220 → 207 | -6% | 52 → 56 |
-| CSV tables | 235 → 235 | 0% | 51 → 55 |
-| Photos | 52 → 169 | +225% | 20 → 35 |
-| Executables and libraries | 60 → 52 | -13% | 18 → 15 |
-| Canterbury | 41 → 41 | 0% | 19 → 21 |
-| Calgary subset | 68 → 64 | -6% | 26 → 31 |
-| Large tables and media | 2,278 → 2,402 | +5% | 129 → 129 |
-| Python installation | 3,181 → 2,812 | -12% | 47 → 87 |
-| Git for Windows | 2,412 → 1,967 | -18% | 37 → 79 |
-| Microsoft C++ tools | 247 → 232 | -6% | 58 → 70 |
-| Fonts | 1,259 → 1,220 | -3% | 121 → 117 |
-| **All** | 12,336 → 11,642 | **-6%** | |
+| Backup | 955 → 860 | -10% | 96 → 112 |
+| Silesia | 1,003 → 1,010 | +1% | 109 → 109 |
+| Mixed files | 272 → 307 | +13% | 72 → 75 |
+| PDFs | 42 → 43 | +1% | 19 → 18 |
+| Source and markup | 214 → 198 | -8% | 52 → 56 |
+| CSV tables | 230 → 227 | -1% | 51 → 54 |
+| Photos | 51 → 161 | +216% | 20 → 35 |
+| Executables and libraries | 52 → 49 | -6% | 18 → 15 |
+| Canterbury | 44 → 47 | +6% | 20 → 22 |
+| Calgary subset | 72 → 72 | 0% | 26 → 32 |
+| Large tables and media | 2,292 → 2,370 | +3% | 129 → 129 |
+| Python installation | 3,183 → 2,764 | -13% | 46 → 87 |
+| Git for Windows | 2,109 → 1,753 | -17% | 38 → 78 |
+| Microsoft C++ tools | 230 → 228 | -1% | 60 → 65 |
+| Fonts | 1,257 → 1,191 | -5% | 121 → 117 |
+| **All** | 12,006 → 11,277 | **-6%** | |
 
 Photos take three times as long to open, because 0.15.1 had stored some of them as they were. Memory can rise, because the blocks are larger.
 
@@ -285,7 +285,7 @@ None of the 12 files grew. MR and X-ray are still smaller than with 7-Zip.
 
 ## Tried and left out
 
-- **Three-byte matches.** The optimal parse could also use matches of three bytes. That shrinks Git for Windows by 8.95% instead of 4.77%, the Microsoft tools by 7.31% instead of 3.39%, and all sets by 3.40% instead of 2.25%. The sets that gain take 10% longer to create. Decoding them takes 5 to 13% more CPU work, and a full extraction with one thread up to 5% more. The current goal is to keep the opening speed.
+- **Three-byte matches.** The optimal parse could also use matches of three bytes. That shrinks Git for Windows by 8.95% instead of 4.77%, the Microsoft tools by 7.31% instead of 3.39%, and all sets by 3.40% instead of 2.25%. The five sets that gain take 12% longer to create. Decoding their blocks takes 5 to 13% more CPU work, and a full extraction with one thread up to 6% more. The current goal is to keep the opening speed.
 - **A larger match tree.** The optimal parse remembers the last 512 K positions of a block. Twice as many would shrink all sets by 2.46% instead of 2.25%. Silesia, source files and program folders gain most of that. But each worker needs 4 MiB more, so the peak with eight threads rises from 130 to 163 MiB, and creation takes 7% more CPU work. Opening did not change, and 0.15.1 restored all 15 archives. A tree four times as large would save about 40% more than that, but needs 12 MiB more per worker.
 - **Larger blocks.** Blocks of about 4 MiB on inputs below 256 MiB changed sizes by between +0.01% and -1.94%. They added 18 to 26 MiB to peak creation memory and opened more slowly with eight threads. This test included three-byte matches.
 - **Copies between program blocks.** Git for Windows would shrink by another 1.39%, but creation needs 33.8 MiB more memory. No other set gained more than 0.56%.
@@ -315,4 +315,4 @@ None of the 12 files grew. MR and X-ray are still smaller than with 7-Zip.
 - The PC has a Ryzen 7 9800X3D and Windows 11. Files were read from the SSD's cache. Archives and restored files were written to the same drive.
 - Create an archive with `quarkfold create OUTPUT.qfold FOLDER --preset balanced --threads 8` and open it with `quarkfold extract OUTPUT.qfold NEW_FOLDER --threads 8`.
 - 7-Zip used `7z a -t7z -mx=5 -mmt=8 -mqs=off OUTPUT.7z FOLDER`, and again with `-mqs=on`.
-- CPU work counts the processor cycles of all threads. Other programs used about 3 of the 16 logical CPUs, which slows single cores and shifts memory peaks a little. The builds took turns to even that out, and the tables show medians. Differences of a few percent mean nothing.
+- CPU work counts the processor cycles of all threads. A run only counted while other programs used at most 1.5 of the 16 logical CPUs, or 3 for runs below half a second. The first pass of Balanced creation was up to 26% slower than later runs of the same build, so the table shows a second, undisturbed pass. Both passes agree on the change (26% and 24%). The trials that were left out, except for three-byte matches, were timed next to other programs. Differences of a few percent mean nothing.
