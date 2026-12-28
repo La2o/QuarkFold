@@ -50,9 +50,9 @@ fn enqueue(pending: &mut BTreeSet<usize>, i: usize, mask: u8) -> io::Result<()> 
 }
 
 impl Selection {
-    // A selected file can cover multiple independent Small frames. Read only
-    // complete frames inside the selection, then verify them in parallel.
-    // Retained sources and patches still use the dependency walker below.
+    // A selection can cover multiple independent Small frames. Read the next
+    // few of them, then verify them in parallel. Retained sources and patches
+    // still use the dependency walker below.
     pub(crate) fn dense_batch(
         &mut self,
         input: &mut (impl Read + Seek),
@@ -63,15 +63,19 @@ impl Selection {
         use rayon::prelude::*;
 
         let workers = job.options.qfold_workers(true).min(4);
-        if workers < 2 || !self.verified.is_empty() {
+        if workers < 2 {
             return Ok(Vec::new());
         }
+        // Keep the checked sources. A chain of patches further on can lead
+        // back to one of them, and would start from its root without it.
+        let held = self.verified.values().map(|bytes| bytes.len()).sum();
         let mut jobs = Vec::new();
         let mut budget = match job.options.memory_mib {
             0 => 128,
             m => m,
         }
-        .saturating_mul(1 << 20);
+        .saturating_mul(1 << 20)
+        .saturating_sub(held);
         for (offset, frame) in frames.take(workers) {
             job.check()?;
             input.seek(SeekFrom::Start(offset))?;
@@ -276,6 +280,21 @@ fn selection_walks_long_chains_and_reuses_checked_sources() -> io::Result<()> {
         assert_eq!(loaded.len(), limit);
         assert!(selection.verified.len() <= WINDOW);
     }
+    // Picking frames all along the chain must not go back to its root each
+    // time. Every frame is looked up to find its sources and to decode it.
+    let mut job = crate::Job::default();
+    job.options.threads = 8;
+    let mut selection = Selection::default();
+    let mut lookups = 0;
+    for target in (0..index.len()).step_by(2 * WINDOW) {
+        let next = index[target..].iter().step_by(2 * WINDOW).copied();
+        assert!(selection.dense_batch(&mut reader, next, &job)?.is_empty());
+        selection.read(&mut reader, target, |i| {
+            lookups += 1;
+            Ok(index[i])
+        })?;
+    }
+    assert!(lookups < 2 * index.len(), "{lookups}");
     Ok(())
 }
 
@@ -346,6 +365,17 @@ fn dense_selection_respects_budget_threads_and_corruption() -> io::Result<()> {
         selection.dense_batch(&mut reader, entries.iter().copied(), &job)?,
         originals
     );
+
+    // Sources of patches stay. They only take their share of the budget.
+    selection.store(3, Rc::new(vec![1; 20 << 20]));
+    for (budget, count) in [(0, 4), (64, 2)] {
+        job.options.memory_mib = budget;
+        let batch = selection.dense_batch(&mut reader, entries.iter().copied(), &job)?;
+        assert_eq!(batch, originals[..count]);
+        assert!(selection.verified.contains_key(&3));
+    }
+    job.options.memory_mib = 0;
+    selection.verified.clear();
 
     // A dependency or retained source needs the ordinary walker. Don't even
     // inspect the following frame when the first one needs a dependency.
