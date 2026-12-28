@@ -11,15 +11,64 @@
 3. Require byte-exact restores and old-reader compatibility. For speed changes require unchanged archive bytes. For size changes report creation, extraction and memory costs. Repeat small or noisy timing leads on independent hardware before claiming them.
 4. Promote changes to the stable writer only after the broader checks pass. Keep v7 in the lab until it clears the existing gates.
 
-## Next measurements
+## Open work
 
+Everything still open is listed here in execution order. Older sections keep the measurements behind each point.
+
+### 1. Faster restores from Small archives
+
+- [ ] Speed up PPMd decoding without changing any archive. It accounted for about 91% of combined isolated verification CPU time on two public corpora. Work on fixed streams, including the one-frame XML and source samples. Keep the exact end-of-stream checks, the archive size and the memory limits. Measure PPMd and LZMA time separately and compare with 7-Zip and the prior decoder.
+- [ ] Close the remaining extraction gap at one thread, at lower memory budgets and on smaller collections. Repeat Balanced controls to check for small slowdowns.
+- [ ] Open single files from shared blocks faster. [In the backup a typical file took 113 instead of 14 milliseconds](benchmarks/shared-blocks/README.md#opening).
+- [ ] Reduce the memory needed to retain potential patch sources. Verify selective and password-protected restoration after any change.
+
+### 2. Balanced against 7-Zip Normal
+
+- [ ] Decide whether to merge the [second search for Balanced blocks](https://github.com/La2o/QuarkFold/blob/perf/balanced-020/benchmarks/balanced-20/README.md). It makes 15 test sets 2.25% smaller, but takes 24% longer to create them.
+- [ ] Decide whether to add a kind of block that is compressed against all of the preceding 32 MiB. In a trial on top of the second search it would shrink Balanced archives of four program folders by another 11.85%. Versions up to 0.15.1 could not open them, and the restore speed is not measured.
 - [ ] [Freeze the next Balanced comparison](benchmarks/why-7zip/README.md#implementation-plan). Rerun the 350-file backup and 127-file mix against both 7-Zip Normal orders with fixed timestamps, permissions and recorded filters. Reserve a second collection for validation. Target the first 1,380,255 bytes of the remaining 11,749,552-byte gap without losing extraction speed.
-- [ ] Measure missed compression choices per frame. Start with Mozilla and Webster, then test a bounded search on the backup. Compare plain bytes, executable transforms and compressed patches. Preserve the CSV, MR and X-ray wins. Test file grouping and frame boundaries separately after the search trial.
-- [ ] Reduce the 5.1% rise in backup creation memory and 4.2% loss in single-CPU creation throughput on the 127-file mix. Measure the structured text search and video window separately. Keep the 16.2% reduction in backup extraction memory. Repeat four-CPU Silesia restores on Windows with the same two archives to separate reader cost from input layout.
-- [ ] Reduce the extra memory used during creation and single-worker restore. Measure the lazy binary search separately from reordered ZIPs. Keep the size gains on Silesia and the backup, and keep Canterbury from growing.
-- [ ] Reduce Small extraction time without trading size. PPMd accounted for about 91% of combined isolated verification CPU time on two public corpora. Test improvements inside the decoder on fixed streams. Keep the exact end-of-stream checks and the memory measurements.
-- [ ] Confirm memory and throughput on a quiet eight-core host. Existing-archive and immediately-after-creation results differ. Track one-worker and eight-worker cases separately. Continue to keep v7 in the lab.
-- [ ] Validate Windows signing and migration with a trusted certificate and an actual declined prompt. Finish translating engine errors and job history. Review Arabic mixed-script layout with native speakers. Physical Android testing is outside this pass.
+- [ ] Test a cheaper way to recognize long decimals. A wider search saved 1,076,512 bytes in a trial but cost about 12% in creation time.
+
+### 3. Small against 7-Zip Ultra
+
+- [ ] Repeat the mixed backup comparison with the current Small writer. All results against Ultra predate shared blocks. Include RAR, PPMd and single-thread extraction.
+- [ ] Beat 7-Zip Ultra on size and one-CPU extraction in the **same** preset. Keep the zero-overhead size policy.
+- [ ] Target PPMd-heavy video, CSV and source data. Compare alternative frame boundaries and fast candidates against the full encoded size before accepting a switch. Recheck standalone Office, PDF and manuals folders, where Balanced beat Small for size.
+- [ ] Repeat Small creation times on the public corpora and sensor data. Compare the time spent evaluating candidates with the bytes each candidate saves. Keep losses against faster presets visible.
+
+### 4. Memory and creation speed
+
+- [ ] Reduce the 5.1% rise in backup creation memory and 4.2% loss in single-CPU creation throughput on the 127-file mix. Measure the structured text search and video window separately. Keep the 16.2% reduction in backup extraction memory.
+- [ ] Reduce the extra memory used during creation and single-worker restore. Measure the lazy binary search separately from reordered ZIPs and test lower-cost binary searches. Keep the size gains on Silesia and the backup, and keep Canterbury from growing.
+- [ ] Recheck Balanced creation on the backup and Notes with the [new queue](benchmarks/shared-blocks/README.md#balanced-creation). Check single-worker CSV extraction and keep the frame size check.
+- [ ] Reduce the serial creation peak of Small, and creation memory on high-entropy data without changing the default format.
+
+### 5. Confirm on other hardware
+
+- [ ] Repeat the comparisons on a quiet eight-core host, a second CPU and a second drive. Existing-archive and immediately-after-creation results differ. Track one-worker and eight-worker cases separately. Include small files, standalone ZIP memory, large multi-frame jobs and PPMd extraction of identical archives. Avoid promoting small timing leads until repeated.
+- [ ] Use the [1 GiB runner](benchmarks/v6-real/low_write.py) for routine comparisons. Keep repeated output on RAM storage. Separate metadata costs from writing file data and check the results on native Windows storage before generalizing from WSL.
+- [ ] Repeat four-CPU Silesia restores on Windows with the same two archives to separate reader cost from input layout.
+- [ ] Investigate variability on the original private table collection when storage permits. Measure decoding, file writes and metadata separately on independent table collections. Recheck the slower individual categories, especially documents and media.
+- [ ] Extend reader mutation coverage beyond the six added after 0.14.0 and test real backups on additional filesystems. Keep archive links and special entries outside the supported subset disabled.
+
+### 6. App and platforms
+
+- [ ] Validate Windows signing and the MSIX migration with a trusted certificate and an actual declined prompt.
+- [ ] Finish translating engine errors, job history and remaining English details. Review the translations and the Arabic mixed-script layout with native speakers and add full bidirectional layout support.
+- [ ] Run the [live in-app update check](packaging/windows/UPDATES.md) with the next release.
+- [ ] Repeat large-file and low-storage tests on a physical ARM64 phone. Test interruptions with cloud document providers before promoting the Android preview. A provider can leave empty or partial files. Interrupted jobs must be restarted.
+- [ ] Check the mounted AppImage and desktop graphics on a native second distribution, and physical monitor transitions on a multi-display system.
+
+### 7. v7 research
+
+Keep v7 in the lab until all of these pass, and the stable format independent of lab benchmark wins.
+
+- [ ] Repeat the 10% throughput gate with no per-file growth on an independent CPU, repeat full creation end to end, reduce the cost of initial compression and expand past Silesia. Check all supported platforms, old reads, malformed input rejection and byte-exact restores. Keep the stable v6 writer until the reader and integration gates below also pass.
+- [ ] Replace or independently validate the native entropy decoder for bounded, portable use with untrusted input. Restrict it to trusted local trials until then. Require independent malformed-input tests and portable builds. Integrate the portable indexed bundle with a bounded Compact reader and run cross-platform compatibility tests.
+- [ ] Evaluate bounded cross-file reuse for indexed bundles. Measure how much repeated content exact whole-file and block references can recover on a public snapshot set. Count reference and index bytes, memory, random reads and single-member restore cost. Require bounded reference depth, corrupt-reference rejection and full byte comparisons.
+- [ ] Establish a repeatable serial lead across CPUs. Profile OSDB’s third frame and inverse sorting separately. Measure the text penalty before adopting a wider symbol list. Recheck the same archive hashes on another CPU.
+- [ ] Close the gap to Fast. Profile serial decoding, Mozilla, and text reconstruction and reusable workspaces on Webster. Reduce peak memory on Webster under Linux. Measure isolated creation cost across all groups before selecting a writer.
+- [ ] Reduce the v7 recovery gap to standalone v6 on nine of ten real patch targets.
 
 ## Development · A smaller, faster Small
 
@@ -28,6 +77,7 @@
 - [x] [Keep workers busy behind a slow block](benchmarks/shared-blocks/README.md#what-changed). Finished blocks now wait without their buffers, for Balanced as well. Creating the 15 sets takes 28 to 31% less time with Small in all. Balanced is about as fast as before.
 - [x] [Restore a selection in the order of its data](benchmarks/shared-blocks/README.md#opening) and decode up to four independent Small blocks of it together. Copies within a single block no longer decode it again. With new archives and the new reader, four of five folders from Small archives opened 35 to 46% faster, and one took 10% longer. With 0.15.1 as the reader, one of the five took almost twice as long.
 - [x] Keep Balanced and Fast archives byte for byte the same as in 0.15.1. The [second search for Balanced blocks](https://github.com/La2o/QuarkFold/blob/perf/balanced-020/benchmarks/balanced-20/README.md) stays on its own branch.
+- [x] [Measure missed compression choices in Balanced blocks](https://github.com/La2o/QuarkFold/blob/perf/balanced-020/benchmarks/balanced-20/README.md) on the study branch. A better transform or a deeper search existed for up to 4.28% of an archive, mostly other byte groupings. Text and tables had almost none. File orders, larger blocks and a larger match tree were tested separately. No order won consistently, and the other two needed too much memory for their savings.
 - [x] Pass all 501 workspace and research tests that run on this PC (ten ignored), Clippy, formatting and the compatibility script with 0.4.0 and 0.5.0. Restore all 15 Small archives byte for byte with 0.15.1 and 0.5.0. The format did not change. The tests also [passed on GitHub](https://github.com/La2o/QuarkFold/actions/runs/52220522807) for Windows, Ubuntu and macOS, together with the Zarr checks.
 
 ## 0.15.1 · Open documents from the folder browser
@@ -70,8 +120,8 @@
 - [x] [Compare the updated writer with the previous build and 7-Zip Normal](benchmarks/presets/history/README.md). Added a bounded search for shared source sections and frames, adaptive queue depth and binary match selection. The mixed backup saved 1,690,696 bytes on one worker and 1,690,695 on eight. Updated size gaps to Normal are **2.42%** and **1.88%**. All 34 size comparisons held or improved. A source-only Rust holdout and selective restores passed.
 - [x] Recheck extraction from existing archives. Three-rotation backup medians were 647.49 vs 671.18 ms with one worker and 447.38 vs 446.39 ms with eight. The eight-pair repeat measured 416.92 vs 417.80 ms. Restored the fast parser on blocks up to 2 MiB after a short binary regression.
 - [x] Run 164 Linux tests, Windows workspace Clippy and release CLI compatibility checks on both platforms. Stable archives remain v6.
-- [ ] Recover creation time while keeping the size gains. The backup took 6.4% longer with one worker and 8.9% longer with eight. Silesia took about 35–37% longer. Measure lower-cost binary searches and their effect on both decoding and size.
-- [ ] Reduce peak RSS and confirm on a second host. Eight-worker creation dropped from 189.41 to 185.96 MiB. Single-worker creation rose from 72.18 to 72.44 MiB. Eight-worker immediate extraction rose from 71.42 to 73.18 MiB. The primary target is still beating 7-Zip Normal on size as well as extraction.
+- Recovering creation time moved to [open work](#open-work). The backup took 6.4% longer with one worker and 8.9% longer with eight. Silesia took about 35–37% longer.
+- Reducing peak RSS moved to [open work](#open-work). Eight-worker creation dropped from 189.41 to 185.96 MiB. Single-worker creation rose from 72.18 to 72.44 MiB. Eight-worker immediate extraction rose from 71.42 to 73.18 MiB.
 
 ## Previous Balanced pass · creation and memory
 
@@ -81,8 +131,8 @@
 - [x] [Recheck the 934-file mix, CSV, Notes and Silesia](benchmarks/presets/reuse/README.md) against `1d4f272`. Compare existing backup, Notes and Silesia archives with 7-Zip Normal. A compressed row stream can now win even if the intermediate rows are large. Cache the first decimal trial, speed up eight-byte shuffling and reuse the row output buffer. Keep the existing v6 format.
 - [x] Reduce eight-worker backup creation peak from 199.24 to 185.78 MiB. Notes dropped from 99.98 to 77.55 MiB and single-worker Notes creation from 485.84 to 431.36 ms. The backup saved 460,088 bytes at both limits. All 800 frames in the 28 standalone category tests held size or shrank. Silesia stayed byte-identical.
 - [x] Pass 302 Windows workspace tests, 167 focused Linux tests and 84 generated checks. Verify selected CSV and Notes restores across both readers. Eight corrupt row-length restores left no output. Installed 0.13.0 read generated tables and fixed decimals in Balanced and Small.
-- [ ] Recover creation speed across workloads. Full backup medians were 2,891.79 vs 2,930.70 ms with one worker and 721.76 vs 685.18 ms with eight. Eight-worker Notes took 68.20 vs 65.24 ms. The ten-pair backup repeat measured 720.66 vs 689.19 ms at eight workers. Recover queue overlap without increasing peak memory and check single-worker CSV extraction. Keep the frame size check and recheck on an independent host.
-- [ ] Close the gap to 7-Zip Normal on this snapshot. It fell from 2.78% to 2.70% on one worker (15,989,901 bytes left) and 2.24% to 2.16% on eight (12,880,860 bytes left). The earlier 2.86% came from a slightly different sample. A wider search saved 1,076,512 bytes in a trial but cost about 12% in creation time. Test a cheaper way to recognize those long decimals before retrying that approach.
+- Recovering creation speed moved to [open work](#open-work). Full backup medians were 2,891.79 vs 2,930.70 ms with one worker and 721.76 vs 685.18 ms with eight. Eight-worker Notes took 68.20 vs 65.24 ms. The ten-pair backup repeat measured 720.66 vs 689.19 ms at eight workers. The [new queue](benchmarks/shared-blocks/README.md#balanced-creation) has since kept workers busy behind slow blocks.
+- The gap to 7-Zip Normal moved to [open work](#open-work). On this snapshot it fell from 2.78% to 2.70% on one worker (15,989,901 bytes left) and 2.24% to 2.16% on eight (12,880,860 bytes left). The earlier 2.86% came from a slightly different sample. A wider search saved 1,076,512 bytes in a trial but cost about 12% in creation time.
 
 ## Previous Balanced pass · decimal data
 
@@ -100,8 +150,8 @@
 - Earlier targets carried forward above. On the 915-file snapshot the gap to **Normal** was 37,036,170 bytes (6.58%), Notes creation took 30.6% longer and eight-worker creation peaked at 189 MiB.
 - [x] [Fix the mixed-backup size reversal](benchmarks/presets/small/README.md). Small now compares both frame searches and keeps a longer history on larger jobs. On the 915-file sample it beat Balanced by 33,902,768 bytes. Silesia stayed byte-identical and 3.69% smaller than Ultra.
 - [x] Check the optional 8% restore allowance separately. The backup extracted 2.61× as fast as Ultra and was 5.64% larger. Run 240 Windows tests, 161 Linux tests, six mutation checks, prior readers and selected restores in all 14 categories. Two corrupted copies left no partial output.
-- [ ] Close the 23,618,424-byte gap to Ultra on the mixed backup. Reduce Small creation time and the 124.91 MiB serial creation peak. Speed up single-thread extraction while keeping the zero-overhead size policy. Recheck on independent hardware, including RAR and PPMd.
-- [ ] Recheck standalone ZIP memory and the previous pre-container extraction target on an independent host. Avoid promoting small timing leads until repeated.
+- The gap to Ultra on the mixed backup moved to [open work](#open-work). It was 23,618,424 bytes, with a serial creation peak of 124.91 MiB. Shared blocks have since made Small smaller and faster to create.
+- Rechecking standalone ZIP memory and the previous pre-container extraction target on an independent host moved to [open work](#open-work).
 
 ### Earlier container work on 915 files
 
@@ -135,7 +185,7 @@
 - [x] Reduce retained history. Against 0.12.0, median single-worker peak restore memory fell 7.3% for Balanced and 29.5% for Small on the backup. Silesia fell 26.2% and 29.0% respectively. The writer updates reference flags on unencrypted stages only. Existing encrypted streams still work.
 - [x] Check the window boundary, expired sources and an intermediate flush. Confirm complete and selective restores, password-protected archives, old-reader compatibility, Windows and Linux library tests and six mutation targets on both platforms.
 - [x] Identify the biggest size gaps. On this sample Balanced took 659 ms to restore against Ultra’s 6,837 ms, but needs to save another 69,765,693 bytes. Prioritize repeated content across large files. Video and archived files have the largest absolute gaps when packed separately. Check Notes and Source for cross-block matches as well.
-- [ ] Reduce Small decode time without changing the size ceiling. Small beat Ultra on Silesia size only. It took 3.3× as long to restore the mixed backup and used 7.6% more storage. The memory improvement did not deliver a consistent speedup. Measure PPMd and LZMA time separately before further tuning.
+- Reducing Small decode time moved to [open work](#open-work). Small beat Ultra on Silesia size only. It took 3.3× as long to restore the mixed backup and used 7.6% more storage. The memory improvement did not deliver a consistent speedup.
 
 ## 0.12.0 · QFold v6 performance
 
@@ -145,10 +195,10 @@
 - [x] Give Small the same opportunity to reuse earlier binary data as Balanced. Include all copy and residual costs. Compare the address transform on short executables and Zstandard on near-raw LZMA frames. No frame grew on either workload. Both presets still write v6.
 - [x] Check eight PPMd optimizations. The strongest variant won three of six pairs across the 44 Silesia PPMd frames. Retain the current decoder.
 - [x] Verify full and selective extraction with the installed 0.11.1 reader. Reject corrupted patch dependencies before publication. Windows release tests passed (195 passed, six ignored), including the six mutation targets rerun with 100,000 cases per randomized target.
-- [ ] Beat 7-Zip Ultra on size and one-CPU extraction in the **same** preset. Small still needs to save 23,638,221 bytes and cut restore time from 20.27 to below 6.56 seconds on this mixed sample. Balanced restores in 0.59 seconds with a 12.0% larger archive than Ultra.
-- [ ] Target PPMd-heavy video, CSV and source data. Compare alternative frame boundaries and fast candidates against the full encoded size before accepting a switch. Recheck standalone Office, PDF and manuals folders, where Balanced still beats Small for size.
+- Beating 7-Zip Ultra in the same preset moved to [open work](#open-work). Small still needed to save 23,638,221 bytes and cut restore time from 20.27 to below 6.56 seconds on this mixed sample. Balanced restored in 0.59 seconds with a 12.0% larger archive than Ultra.
+- PPMd-heavy video, CSV and source data moved to [open work](#open-work).
 - [x] Compare all 14 sample folders separately. Balanced led all 14 extraction medians. Small won size on CSV and Notes, Ultra on the other 12. No preset consistently won both measures. All 374 logged restores and four cross-version restores passed.
-- [ ] Reduce the cost of retaining potential patch sources. Peak Small restore memory rose from 28.95 to 46.79 MiB on the mixed backup. The NumPy recheck took 1.5% longer with revised Small, losing nine of ten pairs. Verify selective and password-protected restoration after any change.
+- The cost of retaining potential patch sources moved to [open work](#open-work). Peak Small restore memory rose from 28.95 to 46.79 MiB on the mixed backup. The NumPy recheck took 1.5% longer with revised Small, losing nine of ten pairs.
 
 ### Previous single-thread results
 
@@ -164,8 +214,8 @@
 - [x] Extend Small's matches into identical bytes at both ends of a single shared region. The synthetic shifted revisions fell from 1,997,325 to 1,081,935 bytes. Creation took 12.47 ms instead of 9.89 ms. The installed 0.11.1 reader restored the revised archive.
 - [x] [Check high-compression sizes](benchmarks/v6-competition/README.md#size-at-high-compression). QFold Small produced the smallest archive on four public corpora and three synthetic inputs against 7-Zip Ultra with LZMA2 or PPMd, RAR Best and TAR.XZ Small. Every method expanded random data. All 35 archives passed testing and byte-for-byte restoration.
 - [x] Validate formatting, engine Clippy with warnings denied, 185 passing release-mode engine tests (six ignored) and the compatibility script with 0.4.0 and 0.11.1 readers. No format change.
-- [ ] Reduce Small creation time on the public corpora and sensor data. Compare the time spent evaluating candidates with the bytes each candidate saves. Keep losses against faster presets visible.
-- [ ] Extend the mixed comparison to RAR and confirm on native Windows storage and a second CPU. Use RAM scratch space for repeated measurements.
+- Small creation time moved to [open work](#open-work). [Creating 15 newer test sets now takes 28 to 31% less time](benchmarks/shared-blocks/README.md#size-and-creation). The public corpora and sensor data are not repeated yet.
+- Extending the mixed comparison to RAR, native Windows storage and a second CPU moved to [open work](#open-work).
 
 ## 0.11.1 · released
 
@@ -175,7 +225,7 @@
 - [x] Bundle the [Windows 11 menu](packaging/windows/README.md) in Setup. Require the matching package for installs and updates before copying the app. Keep classic commands independent. Built the installer and tested package recognition, version mismatch and valid and invalid hashes without changing the installed app.
 - [x] Exercise Windows 11 Setup with a separate package identity and isolated registration paths. Fixed the administrator prompt, checked a fresh test install, upgraded the test copy from 0.11.0 with the old menu DLL open, verified the relaunch and matching package, blocked removal with the desktop running and verified clean removal after closing it.
 - [x] Published 0.11.1 after the platform checks. Verified the installed Windows build and menu. The test installer simulated a rejected elevation request. Both live attempts registered the upgrade, so an actual declined Windows prompt remains unverified.
-- [ ] Exercise a real declined prompt and test the signed MSIX migration on a suitable Windows configuration.
+- A real declined prompt and the signed MSIX migration moved to [open work](#open-work).
 
 ## 0.11.0 · released
 
@@ -189,10 +239,10 @@
 - [x] [Repeat the table comparison and reduce extraction memory](benchmarks/v6-real/memory/README.md). Read recipe sources and directory timestamps from the verified index. Retain normal decoder depth after [four- and five-frame trials](benchmarks/v6-real/memory/TRIALS.md) gave inconsistent speed. Against c512abf, full extraction after creation fell from 10.024 to 9.173 s and saved-backup extraction from 9.139 to 8.396 s (two pairs each). Peak extraction memory fell by about 1.8 MiB on both. All 546 restores across the development trials and final comparison passed byte checks. Archive hashes matched within each creation test.
 - [x] Checked the final reader with 183 passing engine tests (four ignored), six release parser tests, Clippy, formatting and compatibility checks using 0.5.0, 0.9.0 and 0.10.0.
 - [x] [Separate in-memory verification from full restoration on a 1 GiB panel](benchmarks/v6-real/low-write/README.md). Share short writes across the reader and up to three workers. Process Windows directory timestamps concurrently starting at 32 folders. On RAM-backed WSL storage, CSV restore time fell 6.22%, PDF 3.27% and Office 2.83%. Mixed time rose 1.23% (two wins in four pairs). Parquet and video slowdowns did not repeat. All 244 restores matched the source and archive hashes matched between builds. The mixed archive verified from memory in 152.81 ms. Passed 99 release library tests and 10 indexed integration tests, formatting, Clippy and compatibility checks with 0.5.0, 0.9.0 and 0.10.0.
-- [ ] Use the [1 GiB runner](benchmarks/v6-real/low_write.py) for routine comparisons. Keep repeated output on RAM storage. Separate metadata costs from writing file data and check the results on native Windows storage before generalizing from WSL.
+- Routine comparisons with the [1 GiB runner](benchmarks/v6-real/low_write.py) moved to [open work](#open-work).
 - [x] Recheck table restores against the published predecessor. Small native CSV and Parquet samples took 1.2% and 4.5% less time, and mixed tables were effectively tied. The [1.5 GiB synthetic Windows run](https://github.com/La2o/QuarkFold/actions/runs/50016861394) measured 936 ms versus 1,131 ms for 0.10.0 and 961 ms for c512abf. All 21 restores matched.
-- [ ] Investigate variability on the original private table collection when storage permits. [Final timings](benchmarks/v6-real/memory/retained/RESULTS.md) show +5.50% after creation (eight pairs) and +6.08% from a saved archive (six pairs). Measure decoding, file writes and metadata separately on independent table collections. Recheck the slower individual categories, especially documents and media, on other hardware.
-- [ ] Repeat the mixed-folder run on a second drive and another CPU. Check small-file performance and memory before generalizing these Windows results.
+- The variability on the original private table collection moved to [open work](#open-work). [Final timings](benchmarks/v6-real/memory/retained/RESULTS.md) show +5.50% after creation (eight pairs) and +6.08% from a saved archive (six pairs).
+- Repeating the mixed-folder run on a second drive and another CPU moved to [open work](#open-work).
 - [x] [Profile KittenRed’s block threshold on the same backup](benchmarks/v6-real/README.md#what-kittenred-suggests-for-v6). No compressed v6 frame saved fewer than 128 bytes. Keep the current rule.
 - [x] [Batch patch validation and test equal-size match choices](benchmarks/v6-real/reader/README.md#choosing-equal-size-matches). Selective dependency probing now needs nine reads for the largest copy table. Decode common record widths with portable fixed-size loops. The offline choice of shorter dependencies saved 0.41 ms on synthetic revisions. Keep the writer unchanged pending evidence that the search cost is worthwhile.
 
@@ -200,7 +250,7 @@
 - [x] Add [compression sliders](docs/desktop/README.md#choose-a-compression-level) for nine formats. Keep manual levels out of comparisons. Check the XZ level 9 dictionary and restore bytes for every adjustable format. Check unsupported levels before creating output.
 - [x] Simplify creation hints and translate the new controls in Spanish, Arabic, German and French. Check the picker and level controls at 830 × 480 in light and dark themes.
 - [x] Profile the [Silesia Small archive](benchmarks/reliability-010/README.md) locally. Of 211,938,580 bytes, 86,927,107 used PPMd in 44 frames. Median one-thread frame decoding took 3.479 s for PPMd and 0.648 s for 62 LZMA-family frames, including inverse transforms and excluding disk I/O and checksum time. One warmup, three passes, every frame CRC checked. This is a diagnostic on one archive.
-- [ ] Explore faster PPMd decoding without changing the archive. Replacing those 44 frames with the writer’s standard LZMA candidate added 3,751,301 payload bytes, erasing the size advantage over 7-Zip LZMA2. Keep the Small settings unchanged.
+- Faster PPMd decoding moved to [open work](#open-work). Replacing those 44 frames with the writer’s standard LZMA candidate added 3,751,301 payload bytes, erasing the size advantage over 7-Zip LZMA2. Keep the Small settings unchanged.
 - [x] Passed the [three-platform release check](https://github.com/La2o/QuarkFold/actions/runs/50015827030) and [desktop CI](https://github.com/La2o/QuarkFold/actions/runs/50016939244) on 7669439. Published 0.11.0 and verified all 12 asset digests, the public updater signature and the installed Windows binaries.
 
 ## 0.10.0 reliability and comparisons · released
@@ -234,10 +284,10 @@
 - [x] [Rehearse desktop packaging](https://github.com/La2o/QuarkFold/actions/runs/49812790964) on commit `083458c`. Windows Setup and Explorer tests, AppImage, Apple silicon builds and all three portable packages passed. Rechecked the seven SHA-256 entries locally and compared the portable archives’ embedded notices with the shared copy. This was an unsigned rehearsal.
 - [x] Complete the [desktop and Zarr checks](https://github.com/La2o/QuarkFold/actions/runs/49812260994) for the reader update. The Apple silicon job passed after retrying the initial runner allocation failure.
 - [x] Refresh the desktop toolbar, add parent folder navigation, path copying, filter reset and sortable columns. Add [five desktop languages](crates/app/locales/README.md) with saved preferences and a contribution guide. Check the browser and creation actions at 830 × 480 in light and dark themes.
-- [ ] Finish translating remaining English details, review translations with native speakers and add full bidirectional layout support.
+- Translations, their review and full bidirectional layout support moved to [open work](#open-work).
 - [x] Publish 0.10.0 at `aa25068` after [desktop and Zarr checks](https://github.com/La2o/QuarkFold/actions/runs/49822159907), [release packaging](https://github.com/La2o/QuarkFold/actions/runs/49822573334) and [CodeQL](https://github.com/La2o/QuarkFold/actions/runs/49822159819). Verify all 12 public asset digests, signed Windows updater download, Windows upgrade from 0.9.0 and Android preview upgrade on an Android 15 x86-64 emulator. Physical ARM64 remains untested.
 - [x] Move all six packages and checksums on the [download site](https://quarkfold.la2o.chatgpt.site) to GitHub latest-release links. Verify the redirects after publication.
-- [ ] Extend reader mutation coverage beyond the six added after 0.14.0 and test real backups on additional filesystems. Keep archive links and special entries outside the supported subset disabled.
+- More reader mutation coverage and backups on additional filesystems moved to [open work](#open-work).
 
 ### V7 readiness
 
@@ -248,8 +298,8 @@
 
 - [x] [Test a size-capped planner and new integrity path](benchmarks/v7-architecture/README.md). Three single-thread Windows Silesia runs improved throughput by 12.92%, 13.13% and 13.30% over the previous Compact reader. The 43 planned archives never grew. All 4,824 serial restores matched across both trials. The prior reader cleanly rejected every new archive. Old archives do not get the gain automatically.
 - [x] [Add an indexed portable bundle](QFOLD-V7.md#indexed-bundles) with optional age protection, listing, file and subtree extraction, bounds checks and rollback. Test rANS and Zstandard alternatives. No rANS payload fit the 88 existing frame budgets.
-- [ ] Evaluate bounded cross-file reuse for indexed bundles. Measure how much repeated content exact whole-file and block references can recover on a public snapshot set. Count reference and index bytes, memory, random reads and single-member restore cost. Require bounded reference depth, corrupt-reference rejection and full byte comparisons.
-- [ ] Before promoting v7, repeat the 10% throughput gate with no per-file growth on an independent CPU, repeat full creation end to end, reduce the cost of initial compression and expand past Silesia. Check all supported platforms, old reads, malformed input rejection and byte-exact restores. Keep the stable v6 writer until the bounded reader and feature integration gates below also pass.
+- Bounded cross-file reuse for indexed bundles moved to [open work](#open-work).
+- The gates for promoting v7 moved to [open work](#open-work).
 
 - [x] [Compare serial Compact against 7-Zip](benchmarks/v7-compact-serial/README.md) on the same inputs with fixed archives per format. Reuse the inverse-sort workspace, improve LZP expansion and test a separate Windows entropy build. Pooled Silesia throughput rose from 163.68 to 169.52 MiB/s, or 170.91 with the optional patch, against 170.02 for 7-Zip. Compact retained 45,395,111 bytes. All 2,844 final restores matched byte for byte. Both native builds passed 56 tests each.
 - [x] [Retest Webster and OSDB](benchmarks/v7-compact-repeat/README.md) with shared input storage, faster line restoration and optional Windows decoder changes. Across 24 serial trials per file the tuned median fell 4.8% on Webster and rose 0.6% on OSDB. All 2,844 restores matched. Both native builds passed 57 tests each. The archive hashes stayed fixed.
@@ -257,12 +307,12 @@
 - [x] [Test interleaving two entropy streams on one thread](benchmarks/v7-interleave/README.md). The paired decoder took 14.8% longer in isolation and 5.8% longer to restore the four affected files. Peak memory grew from 27.11 to 27.52 MiB and parallel extraction changed from 483.46 to 483.96 ms. All 2,844 restores matched. Keep interleaving off.
 - [x] [Profile single-stream rank and run decoding](benchmarks/v7-rank-run/README.md). Rank accounted for 69.9% of binary decisions across 17 frames. Targeting AVX2 changed extraction on the four affected files from 668.85 to 668.87 ms. Updating predictions earlier took 683.41 ms. Keep both optional. All 2,844 restores matched and each timed build passed 57 tests.
 - [x] [Test longer symbol moves for OSDB](benchmarks/v7-osdb/README.md). With fixed CPU affinity, Local cut OSDB extraction from 105.23 to 101.45 ms and beat Previous in 20/24 rounds. The three text files took 0.6% longer. Peak working set grew 0.86 MiB. All 4,140 restores matched on fixed archives and all three builds passed 57 tests each. Keep these changes optional.
-- [ ] Establish a repeatable serial lead across CPUs. [Local won 14/24 Silesia rounds](benchmarks/v7-osdb/PINNED.md) against 7-Zip and 0/24 on OSDB. Profile OSDB’s third frame and inverse sorting separately. Measure the text penalty before adopting a wider symbol list. Recheck the same archive hashes on another CPU.
+- A repeatable serial lead across CPUs moved to [open work](#open-work). [Local won 14/24 Silesia rounds](benchmarks/v7-osdb/PINNED.md) against 7-Zip and 0/24 on OSDB.
 - [x] Stream plain PPMd into private staging in 128 KiB chunks and reuse the model allocation between independent frames in v7 Small. [Paired Windows benchmarks](benchmarks/v7-ppmd/README.md) on seven full Silesia files measured 4.2% less serial extraction time and 1.9% less on repeat. Peak memory fell about 12% both times. All 4,086 restores matched byte for byte on fixed archives and all 54 native tests passed. Keep profile-guided builds optional. Compact still needs separate work.
 - [x] Reject impossible archive lengths before decoding. Test hand-built records for revisions 1–8, including 104 corrupt cases with recomputed outer checksums and no published output. All 49 native lab tests passed on Windows.
-- [ ] Replace or independently validate the native entropy decoder for bounded, portable use with untrusted input. Retain local-only verification until then. Integrate the portable indexed bundle with a bounded Compact reader and run cross-platform compatibility tests.
+- Replacing or validating the native entropy decoder moved to [open work](#open-work). Retain local-only verification until then.
 - [x] [Repeat Compact on another CPU](benchmarks/decode-010/README.md#how-close-is-compact-to-fast). Interleave four inverse BWT walks on large partitions. Parallel extraction time fell 2.9% on Windows and 13.4% on hosted Ubuntu. The 12 Compact hashes matched on both hosts. Peak memory was flat on Windows and fell from 101.05 to 91.13 MiB on the Xeon. All 5,004 restores in the paired and wider comparisons passed.
-- [ ] Reduce peak memory on Webster under Linux and address the remaining gap to Fast. Profile serial decoding and Mozilla separately. Keep the stable format independent of lab benchmark wins.
+- Peak memory on Webster under Linux and the remaining gap to Fast moved to [open work](#open-work).
 
 ## 0.9.0 release and follow-up
 
@@ -282,8 +332,8 @@
 - [x] [Optimize Webster, Dickens and rust-embed](benchmarks/v7-entropy/README.md). Full Silesia parallel extraction fell from 711 to 651 ms and peak memory from 64.02 to 59.20 MiB. Rust-embed shrank by 52,707 bytes and restored in 26.28 ms serially, down from 145.06 ms. All 3,506 benchmark restores and 86 cross-revision restores matched. No frame grew.
 - [x] [Run three rounds of reader improvements](benchmarks/v7-parallel/README.md) without changing Compact revision 8. Full Silesia parallel time went from 518 to 504 ms and peak memory from 59.06 to 47.67 MiB. The previous and current builds produced identical archives for all 43 inputs. All 3,506 benchmark restores and 172 compatibility checks matched. The JPEG transform also restored 28 additional accepted samples exactly.
 - [x] [Check LZP expansion in Rust, reuse the prediction buffer and retest Compact](benchmarks/readers-010/README.md). All 43 Compact hashes were preserved. All 4,534 Compact and control restores matched across Windows, hosted Ubuntu and WSL, including warmups. In the longer Windows rotation parallel Silesia extraction changed from 486.89 to 484.62 ms at 47.71 MiB. The Linux peak increased on Webster. Fixing the mapping threshold on WSL reduced peak RSS but added 12% to extraction time.
-- [ ] Close the gap to Fast (484.62 vs 156.35 ms parallel, 1,249.85 vs 254.32 ms serial on Windows). Profile text reconstruction and reusable workspaces on Webster, track peak memory on Linux and measure isolated creation cost across all groups before selecting a writer.
-- [ ] Keep native decoding restricted to trusted local trials. Require bounded decoding of arbitrary input, independent malformed-input tests and portable builds before considering it for production.
+- The gap to Fast moved to [open work](#open-work). It was 484.62 vs 156.35 ms parallel and 1,249.85 vs 254.32 ms serial on Windows.
+- The requirements for native decoding moved to [open work](#open-work). Keep it restricted to trusted local trials.
 - [x] Add [indexed bundles](QFOLD-V7.md#indexed-bundles) to the v7 lab with directory listing, exact member and subtree selection, optional password protection and Windows download warnings. These use independent portable frames. Compact remains a separate single-file experiment.
 
 ## 0.8.0 release
@@ -298,8 +348,8 @@
 - [x] Check the released [AppImage CLI](packaging/linux/README.md#large-files-and-storage-failures) on a second Linux distribution. In an isolated Debian 13.8 userspace under WSL 2, the extraction fallback restored 4,097 MiB byte for byte. Creation and extraction both recovered after space ran out on a bounded 8 MiB volume. The low-space checks passed on Ubuntu too.
 - [x] Add Android cancellation, a free-space check before staging, extraction limits and cleanup of abandoned private job folders. The [Android 15 emulator](android/README.md#android-15-emulator-results) passed cancellation, process interruption, oversized input rejection and retry. Windows restored all 192 MiB from the new Android QFold archive. These changes are in development and the published 0.8.0 preview remains unchanged.
 - [x] [Detect delayed Android write failures](android/README.md#full-sd-card-and-interrupted-export). A 256 MiB virtual SD card reproduced a false success on a truncated archive. The updated app rejected the failed write, then successfully exported all 128 MiB after space was freed. A separate interrupted 4,097 MiB extraction recovered to a fresh directory and matched every byte on Android 15 x86-64.
-- [ ] Repeat large-file and low-storage tests on a physical ARM64 phone. Test interruptions with cloud document providers before promoting the preview. A provider can leave empty or partial files. Interrupted jobs must be restarted.
-- [ ] Check the mounted AppImage and desktop graphics on a native second distribution.
+- Tests on a physical ARM64 phone and with cloud document providers moved to [open work](#open-work).
+- The mounted AppImage and desktop graphics on a native second distribution moved to [open work](#open-work).
 
 ### Decoder profile
 
@@ -308,15 +358,15 @@
 - [x] [Measure PPMd reuse inside a single extraction](benchmarks/ppmd-reuse/README.md). Keep a decoder only for adjacent serial PPMd frames or one dedicated compact-batch worker. Clear it at codec and job boundaries. Preserve stream termination, output size and CRC checks. All 756 restores passed. In the final run the one-thread bundle took 3.0% less time. Eight-thread Calgary used 2.44 MiB more memory and took 1.3% longer. Single-frame extraction remains behind 7-Zip.
 - [x] [Retest Calgary on identical archives](benchmarks/compact-081/README.md). Releasing a model before much smaller jobs reduced median peak working set from 28.82 to 27.11 MiB in the pooled comparison. The original 1.3% time regression varied across passes. The new reader tied the reuse build on time and used 0.59 MiB more than the pre-reuse build.
 - [x] [Compare one-thread extraction with solid 7z](benchmarks/single-restore/README.md) with and without a size allowance. Standard Small won 10 of 23 on time. The optional 25% payload budget won 22 of 23 on time at 9.2% more total space than Small. With eight threads on Calgary it took 19.58 ms against 33.98 ms for 7-Zip at 4.8% more space. On repeat both configurations beat 7z on time and size together for eight inputs.
-- [ ] Speed up existing one-frame PPMd streams without re-encoding. Repeat the new writer comparison on a second host and check creation memory on large multi-frame jobs.
-- [ ] Repeat compact PPMd extraction on another host. Compare time and peak memory on identical archives before widening reuse.
+- Existing one-frame PPMd streams and creation memory on large multi-frame jobs moved to [open work](#open-work).
+- Repeating compact PPMd extraction on another host moved to [open work](#open-work).
 
 ### Additional workloads
 
 - [x] Compare SQLite 3.49.1 C source with the same file in a Deflate ZIP. Record [source and tool hashes](benchmarks/workloads-080/manifest.json). QFold led the source savings rate at 298.25 MiB/s. All 15 methods expanded the ZIP.
 - [x] [Measure 1,021 small files and January 2024 NYC yellow taxi Parquet](benchmarks/workloads-080/RESULTS.md) separately from the four public corpora. All 240 trials passed path and byte checks, including 60 warmups. QFold led small-file savings rate and full extraction. TAR + Zstd led Parquet savings rate. Standalone 7-Zip produced the smallest archives on both.
 - [x] [Release unreachable v6 patch history](benchmarks/history-080/README.md). On the same archive with eight threads, automatic Parquet extraction fell from 47.93 to 31.89 MiB and 28.63 to 27.36 ms. Repeated with a locally rebuilt baseline, two compressible controls and deterministic noise. All 336 restores matched, including 48 warmups. One-thread times varied.
-- [ ] Reduce creation memory on high-entropy data without changing the default format. Parquet used 106.45 MiB to create while saving only 0.31%.
+- Creation memory on high-entropy data moved to [open work](#open-work). Parquet used 106.45 MiB to create while saving only 0.31%.
 
 ## 0.7.0 release
 
@@ -426,7 +476,7 @@ Keep v6 as the default. Use the published 0.5.0 binaries for comparisons. Only c
 - [x] Add automatic cleanup for creation and checkpoint writes on Windows and Linux when supported. Force-stop the writer on both operating systems and verify no abandoned stages, no partial destination, and no change to another file. Named temporary files remain the fallback.
 - [x] Repeat Small restores at 64, automatic and 256 MiB on four local inputs. At 256 MiB, v6 restored Silesia in 916 ms vs 1,081 ms for 7-Zip. 7-Zip was faster in the other eleven local cases.
 - [x] Simulate mixed-DPI transitions in both themes, close with jobs waiting and cancel during editing. Confirm before polling the queue, then let workers clean up.
-- [ ] Check physical monitor transitions on a multi-display system.
+- Physical monitor transitions on a multi-display system moved to [open work](#open-work).
 - [x] [Hosted checks passed](https://github.com/La2o/QuarkFold/actions/runs/49458558937) on macOS, Linux, Windows and Zarr. In a clean Windows runner, install the hash-verified 0.5.0 predecessor, upgrade to the development build, check Explorer registration and multi-selection, reinstall with menus off and on, and uninstall. The installed release on the development machine was unchanged.
 - [x] [Second-machine restore check](benchmarks/v6-followup/README.md#hosted-windows-check). Silesia medians beat 0.5.0 at all three budgets. 7-Zip was quicker at all three on that host.
 
@@ -448,20 +498,20 @@ Keep prototypes isolated from the archive writer and from private research. Chec
 
 - [x] [Native Apple silicon validation](https://github.com/La2o/QuarkFold/actions/runs/49601339619/job/152745199370) passed on macOS 26 ARM64 with 217 tests and CLI archive compatibility.
 
-- [ ] Test the first live in-app upgrade from 0.6.0 when a newer signed version is published.
+- The live in-app upgrade from 0.6.0 moved to [open work](#open-work) as a check of the next release.
 - [x] Recheck Small memory use and restore speed at three budgets on a [second Windows machine](benchmarks/restore-070/RESULTS.md#small-restores-on-hosted-windows).
 - [x] [Compare immediate and existing restores](benchmarks/compact-070/README.md) on twelve compact collections across two PCs. All archive hashes matched. The local memory gains depended on the host.
 - [x] [Parallelize complete independent frames inside a selection](benchmarks/selection-070/README.md). Verify encrypted recovery, a damaged second frame, 64 MiB and automatic worker targets. Include both 7z layouts.
 - [x] Improve [LZMA package extraction](benchmarks/full-070/README.md#single-streams-and-thread-counts) while preserving the exact Small archive bytes.
-- [ ] Profile PPMd decoding on the one-frame XML and source samples. Preserve size and end-of-stream checks. Compare against 7z and the prior decoder on both machines.
-- [ ] Close the remaining full-archive gap at one thread and lower memory budgets. Repeat Balanced controls to check the small local slowdowns.
+- Profiling PPMd decoding on the one-frame XML and source samples moved to [open work](#open-work).
+- The remaining full-archive gap at one thread and lower memory budgets moved to [open work](#open-work).
 - [x] Reduce peak memory for a [short final PPMd frame](benchmarks/full-070/RESULTS.md#bundle-and-selected-naga-file). Recheck Naga at automatic and 64 MiB settings.
 - [x] Reduce extra restore time and base scratch writes with a bounded v7 cache. [Results](QFOLD-V7.md#recovering-two-versions-with-a-bounded-cache).
 - [x] [Measure the cost of rereading large bases](QFOLD-V7.md#scheduled-recovery-from-a-single-base-pass). Eligible patches avoid a separate raw base file and still verify both digests.
 - [x] [Reduce the cost of scattered output in v7](QFOLD-V7.md#reading-nearby-references-in-target-order). Retest the 96 MiB permutation alongside ten real patches and standalone v6.
 - [x] [Resume output verification after gaps close](QFOLD-V7.md#hashing-completed-output-ranges) without adding another full-size scratch file. In [486 timed restores](benchmarks/v7-prefix/RESULTS.md), the 96 MiB permutation needed 88,064,207 reread bytes, down 4.53%. The grouped 64 MiB move needed 22.47% fewer. The 36 MiB case was unchanged. Standalone v6 still restored nine of ten real patch targets faster on repeat.
 - [x] [Read a short moved tail ahead](QFOLD-V7.md#reading-a-short-moved-tail-ahead). The 36 MiB move avoided all 33,552,694 staging reread bytes at the cost of reading 4,210,688 extra base payload bytes. [Ten patch targets](benchmarks/v7-rotation/RESULTS.md) recovered faster with the ordered write pipeline, with a median 13.2% time reduction and 1.09 MiB more peak memory.
-- [ ] Reduce the v7 recovery gap to standalone v6 on nine of ten real patch targets. The latest ordered pipeline improved both larger synthetic moves but v6 retained its lead.
+- The v7 recovery gap to standalone v6 on nine of ten real patch targets moved to [open work](#open-work). The latest ordered pipeline improved both larger synthetic moves but v6 retained its lead.
 
 ## 0.5.0 history
 
@@ -497,7 +547,7 @@ Starting point on 2026-12-15 is `26d95f0`. [Previous measurements](benchmarks/v6
 - [x] Froze CPython release notes, a Windows DLL, a pip wheel and SQLite C source before changing encoder selection. [Tables and raw results](benchmarks/v6-roadmap/README.md).
 - [x] [Compare PPMd-heavy and other files with 2 and 4 MiB frame caps](benchmarks/v6-followup/README.md#small-frame-and-model-trial). Smaller frames helped extraction but increased size on two inputs. Keep the current frame policy.
 - [x] Test adaptive splitting with a [size guard](benchmarks/v6-split/README.md). The three public archives all grew, so the guard preferred the existing layout.
-- [ ] Close the remaining extraction gap on smaller collections without giving up the size wins.
+- The remaining extraction gap on smaller collections moved to [open work](#open-work).
 
 ### 4–6. Encoding, large files and resilience
 
