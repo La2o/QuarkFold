@@ -74,9 +74,10 @@ impl Cache {
         if matches!(level, 3..=5 | 12) {
             name.push_str("search6-");
         }
-        // Older Small records did not compare the Balanced payload.
+        // Older Small records did not compare the Balanced payload, or missed
+        // some byte groupings.
         if level == 12 {
-            name.push_str("dual-");
+            name.push_str("dual2-");
         }
         if restore_overhead != 0 {
             write!(name, "restore{restore_overhead}-").unwrap();

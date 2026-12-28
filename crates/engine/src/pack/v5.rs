@@ -9,7 +9,7 @@ use std::collections::HashMap;
 #[path = "split_lab.rs"]
 mod split_lab;
 
-const INLINE: u64 = 64 << 10;
+pub(super) const INLINE: u64 = 64 << 10;
 const BATCH: usize = 64;
 const READ_AHEAD: u64 = 1 << 20;
 
@@ -87,8 +87,8 @@ fn inline_batch(batch: &[Source]) -> (usize, bool) {
 // A run of large ZIP containers can have identical compressed members
 // farther apart than the usual 16 or 24 MiB history. Probe local headers
 // only when at least two files can benefit from the full 32 MiB reach.
-fn large_containers(sources: &[Source], total: u64, job: &Job) -> Result<bool> {
-    if !(32 << 20..256 << 20).contains(&total) || (1..64).contains(&job.options.memory_mib) {
+fn large_containers(sources: &[Source], total: u64, limit: u64, job: &Job) -> Result<bool> {
+    if !(32 << 20..limit).contains(&total) || (1..64).contains(&job.options.memory_mib) {
         return Ok(false);
     }
     let minimum = if total < 96 << 20 { 16 << 20 } else { 24 << 20 };
@@ -133,10 +133,12 @@ pub(super) fn write(
     // otherwise consume history slots even for short tails, preventing
     // matches that the Balanced writer can still see.
     let dense_window = dense && !(1..96).contains(&job.options.memory_mib);
+    // Larger jobs use the full reach anyway, unless memory is tight.
+    let limit = if dense { similar::LIMIT } else { 256 << 20 };
     let wide = v6
         && (dense_window || job.options.preset == Preset::Balanced)
-        && large_containers(sources, total, job)?;
-    let continuous = dense_window && (wide || total >= 256 << 20);
+        && large_containers(sources, total, limit, job)?;
+    let continuous = dense_window && (wide || total >= limit);
     let align = dense && !continuous;
     let threads = job.options.qfold_workers(false);
     let threads = if dense {
@@ -171,13 +173,13 @@ pub(super) fn write(
     let mut tags = Vec::new();
     let track = (v6 && !job.has_password()).then_some(&mut tags);
     let frames = qf::encode_tracked(out, level, threads, total, version, track, |stream| {
-        if wide || continuous {
+        if wide || (dense_window && total >= 256 << 20) {
             stream.widen_history();
         }
         stream.checkpoint = job.checkpoint.clone();
         stream.restore_overhead = job.options.restore_overhead;
-        // Keep independent frames for smaller Small jobs.
-        // A zero-capacity writer forwards every byte before a frame boundary.
+        // Smaller Small jobs choose which files share a frame. A zero-capacity
+        // writer forwards every byte before such a choice.
         let mut buf = BufWriter::with_capacity(if align { 0 } else { 256 << 10 }, stream);
         let bounded =
             pool.is_some() && v6 && threads >= 8 && job.options.preset == Preset::Balanced;
@@ -228,8 +230,15 @@ pub(super) fn write(
                     small.next().flatten()
                 };
                 let size = s.entry.size;
-                if align && size >= INLINE {
-                    buf.get_mut().submit()?;
+                // A copy stores nothing here, and a recipe often very little.
+                let stored = if copies.contains_key(&i) {
+                    0
+                } else {
+                    recipes.get(&i).map_or(size, |recipe| recipe.length)
+                };
+                let divide = align && stored >= INLINE;
+                if divide {
+                    buf.get_mut().divide(stored)?;
                 }
                 let kind = if s.entry.dir {
                     Kind::Directory
@@ -291,8 +300,8 @@ pub(super) fn write(
                     }
                     Kind::File
                 };
-                if align && size >= INLINE {
-                    buf.get_mut().submit()?;
+                if divide {
+                    buf.get_mut().divide(0)?;
                 }
                 let mtime = filetime::FileTime::from_system_time(s.metadata.modified()?)
                     .unix_seconds()
@@ -426,15 +435,15 @@ mod tests {
         for source in sources.iter_mut().filter(|s| !s.entry.dir) {
             source.entry.size = 24 << 20;
         }
-        assert!(!large_containers(&sources, 48 << 20, &job)?);
+        assert!(!large_containers(&sources, 48 << 20, 256 << 20, &job)?);
         fs::write(&second, b"PK\x03\x04")?;
-        assert!(large_containers(&sources, 48 << 20, &job)?);
-        assert!(!large_containers(&sources, 128 << 20, &job)?);
+        assert!(large_containers(&sources, 48 << 20, 256 << 20, &job)?);
+        assert!(!large_containers(&sources, 128 << 20, 256 << 20, &job)?);
         job.options.memory_mib = 32;
-        assert!(!large_containers(&sources, 48 << 20, &job)?);
+        assert!(!large_containers(&sources, 48 << 20, 256 << 20, &job)?);
         job.options.memory_mib = 128;
         job.cancel();
-        assert!(large_containers(&sources, 48 << 20, &job).is_err());
+        assert!(large_containers(&sources, 48 << 20, 256 << 20, &job).is_err());
         Ok(())
     }
 }

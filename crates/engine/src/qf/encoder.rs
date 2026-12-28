@@ -5,7 +5,7 @@ use std::{
     io::{self, Write},
     sync::{
         Arc,
-        mpsc::{self, Receiver},
+        mpsc::{self, Receiver, Sender},
     },
 };
 
@@ -186,10 +186,21 @@ impl Slot {
             // Let the branch trial transform unshared input in place, keeping
             // a separate reference only if dense could still emit raw bytes.
             let original = (dense_kind == RAW).then(|| Arc::clone(&self.raw));
+            let dense_len = if dense_kind == RAW {
+                raw.len()
+            } else {
+                dense.len()
+            };
+            // Another Zstd search can still overtake a Zstd payload.
+            let goal = if dense_kind == ZSTD {
+                usize::MAX
+            } else {
+                dense_len
+            };
             self.level = 3;
             self.hybrid = Some(task.into_balanced());
             self.encoder = None;
-            let mut slot = self.standard()?;
+            let mut slot = self.standard(Some(goal))?;
             slot.level = 12;
             if let Some(original) = original {
                 slot.raw = original;
@@ -199,11 +210,6 @@ impl Slot {
             } else {
                 slot.packed.len()
             };
-            let dense_len = if dense_kind == RAW {
-                slot.raw.len()
-            } else {
-                dense.len()
-            };
             if dense_len < trial_len {
                 slot.kind = dense_kind;
                 slot.packed = dense;
@@ -212,10 +218,11 @@ impl Slot {
             slot.encoder = None;
             return Ok(slot);
         }
-        self.standard()
+        self.standard(None)
     }
 
-    fn standard(mut self) -> io::Result<Self> {
+    // Small passes the size that its denser models reached.
+    fn standard(mut self, small: Option<usize>) -> io::Result<Self> {
         if let Some(task) = &self.hybrid
             && task.direct_words(&self.raw, &mut self.packed, &mut self.encoder)?
         {
@@ -225,7 +232,10 @@ impl Slot {
         }
         let tune = self.hybrid.is_some() && matches!(self.level, 3..=5);
         let mut done = self.standard_inner()?;
-        if tune && done.kind == ZSTD {
+        // Starting more than an eighth behind a model, another search has
+        // hardly ever caught up.
+        let behind = small.is_some_and(|best| done.packed.len() * 8 > best.saturating_mul(9));
+        if tune && done.kind == ZSTD && !behind {
             // Level 3's ordinary context is idle while refine allocates the
             // larger binary-tree workspace. Keep it for cheap frames that
             // skip that search. Mixed-level plans keep their level-5 slots.
@@ -377,12 +387,57 @@ impl Slot {
         self
     }
 
-    fn emit(&mut self, out: &mut dyn Write, checksum: &mut crc32fast::Hasher) -> io::Result<()> {
-        let payload: &[u8] = if self.kind == RAW {
+    /// Leave a finished frame with nothing but its payload while it waits
+    /// for earlier ones. The full-size buffers can take the next frame.
+    fn park(&mut self) -> Self {
+        let mut raw = Arc::default();
+        let mut packed = Vec::new();
+        if self.kind == RAW {
+            std::mem::swap(&mut raw, &mut self.raw);
+            self.constant = None;
+        } else if self.packed.len() * 2 > self.packed.capacity() {
+            // A nearly full buffer is cheaper to replace than to copy.
+            std::mem::swap(&mut packed, &mut self.packed);
+            self.constant = None;
+        } else {
+            packed.reserve_exact(self.packed.len());
+            packed.extend_from_slice(&self.packed);
+        }
+        Self {
+            serial: self.serial,
+            restore_overhead: 0,
+            hybrid: None,
+            retain: self.retain,
+            level: self.level,
+            constant: None,
+            raw,
+            packed,
+            encoder: None,
+            kind: self.kind,
+            crc: self.crc.clone(),
+        }
+    }
+
+    fn held(&self) -> usize {
+        self.raw.capacity() + self.packed.capacity()
+    }
+
+    fn payload(&self) -> &[u8] {
+        if self.kind == RAW {
             &self.raw
         } else {
             &self.packed
-        };
+        }
+    }
+
+    // A parked frame has given its input away, so take the length from the
+    // checksum, which has seen every byte.
+    fn raw_len(&self) -> u32 {
+        self.crc.total_len() as u32
+    }
+
+    fn emit(&mut self, out: &mut dyn Write, checksum: &mut crc32fast::Hasher) -> io::Result<()> {
+        let payload = self.payload();
         let tag = self.kind;
         let tag = if self.retain {
             tag | super::hybrid::RETAIN
@@ -390,7 +445,7 @@ impl Slot {
             tag
         };
         out.write_all(&[tag])?;
-        out.write_all(&(self.raw.len() as u32).to_le_bytes())?;
+        out.write_all(&self.raw_len().to_le_bytes())?;
         out.write_all(&(payload.len() as u32).to_le_bytes())?;
         out.write_all(&self.crc.clone().finalize().to_le_bytes())?;
         out.write_all(payload)?;
@@ -588,6 +643,8 @@ pub(crate) fn encode_tracked<'a>(
         restore_overhead: 0,
         out,
         pool,
+        // About eight frames let a small archive open on several cores.
+        share: (bytes / 8).clamp(1 << 20, super::LARGE as u64) as usize,
         // Keep larger frames inside a smaller queue. Leave enough ready
         // work to tolerate uneven frame costs and output stalls.
         limit: if version == 6 && level == 12 {
@@ -608,8 +665,16 @@ pub(crate) fn encode_tracked<'a>(
         },
         plan,
         pending: VecDeque::new(),
+        written: 0,
+        running: 0,
+        spare: VecDeque::new(),
+        parked: 0,
+        finished: mpsc::channel(),
+        failed: None,
         retained_mask: 0,
         current: None,
+        part: 0,
+        quick: None,
         recycled: None,
         history: (version == 6).then(super::hybrid::History::default),
         frames: (version >= 5).then(Vec::new),
@@ -621,6 +686,8 @@ pub(crate) fn encode_tracked<'a>(
     Ok(writer.frames.unwrap_or_default())
 }
 
+type Finished = (usize, io::Result<Slot>);
+
 pub(crate) struct Encoder<'a> {
     tags: Option<&'a mut Vec<u8>>,
     pub(crate) restore_overhead: u8,
@@ -629,9 +696,28 @@ pub(crate) struct Encoder<'a> {
     plan: Plan,
     pool: Option<rayon::ThreadPool>,
     limit: usize,
-    pending: VecDeque<Receiver<io::Result<Slot>>>,
+    // Frames in flight, oldest first. An entry stays empty while its worker
+    // runs. The oldest entry is frame number written since the last flush.
+    pending: VecDeque<Option<io::Result<Slot>>>,
+    written: usize,
+    running: usize,
+    // Slots without a frame, and the bytes of finished frames that wait for
+    // a slower one before them.
+    spare: VecDeque<Slot>,
+    parked: usize,
+    finished: (Sender<Finished>, Receiver<Finished>),
+    // The first error is final. Writers above this one can still send their
+    // buffered bytes while it travels up, and must not start more work.
+    failed: Option<String>,
     retained_mask: u8,
     current: Option<Slot>,
+    // Where the last file or run of short files in the current frame starts,
+    // or zero if nothing comes before it.
+    part: usize,
+    // A quick pass over the frame up to there, if one was needed.
+    quick: Option<super::dense::Quick>,
+    // The longest frame that files from 64 KiB on may share.
+    share: usize,
     // Keep the last serial slot initialized for direct reads. Only current
     // contains input waiting to be submitted, including across flushes.
     recycled: Option<Slot>,
@@ -654,7 +740,73 @@ impl Encoder<'_> {
         self.limit = large_slot_limit(self.plan.workers);
     }
 
+    fn check(&self) -> io::Result<()> {
+        match &self.failed {
+            Some(message) => Err(io::Error::other(message.as_str())),
+            None => Ok(()),
+        }
+    }
+
+    /// Small calls this before a file of at least 64 KiB, with the room it
+    /// needs, and after it. Such a file starts a new frame unless it resembles
+    /// what the current one holds.
+    pub(crate) fn divide(&mut self, next: u64) -> io::Result<()> {
+        self.place_part()?;
+        let filled = self.filled();
+        if filled as u64 + next > self.share.min(self.plan.size) as u64 {
+            return self.submit();
+        }
+        self.part = filled;
+        Ok(())
+    }
+
+    fn filled(&self) -> usize {
+        self.current.as_ref().map_or(0, |slot| slot.raw.len())
+    }
+
+    /// Keep the last part in the frame if a quick pass needs at least 1% less
+    /// for it there. Ask for 5% if the numbers in it have another layout, since
+    /// a frame can only group its bytes in one way. Otherwise move the part to
+    /// a frame of its own.
+    fn place_part(&mut self) -> io::Result<()> {
+        let start = self.part;
+        let Some(slot) = self.current.as_ref().filter(|_| start > 0) else {
+            return Ok(());
+        };
+        let (before, part) = slot.raw.split_at(start);
+        if part.is_empty() {
+            return Ok(());
+        }
+        let mut alone = None;
+        if slot.raw.len() <= self.share {
+            let mut stream = match self.quick.take() {
+                Some(stream) => stream,
+                None => {
+                    let mut stream = super::dense::Quick::new()?;
+                    stream.add(before)?;
+                    stream
+                }
+            };
+            let mut own = super::dense::Quick::new()?;
+            let alike = super::dense::layout(before) == super::dense::layout(part);
+            let most = if alike { 99 } else { 95 };
+            if stream.add(part)? * 100 <= own.add(part)? * most {
+                self.quick = Some(stream);
+                return Ok(());
+            }
+            alone = Some(own);
+        }
+        let part = self.buffer()?.split_off(start);
+        self.submit()?;
+        self.buffer()?.extend_from_slice(&part);
+        self.quick = alone;
+        Ok(())
+    }
+
     pub(crate) fn submit(&mut self) -> io::Result<()> {
+        self.part = 0;
+        self.quick = None;
+        self.check()?;
         let Some(slot) = self.current.take() else {
             return Ok(());
         };
@@ -675,12 +827,15 @@ impl Encoder<'_> {
             // One bit per history entry, newest in the low bit.
             const _: () = assert!(super::hybrid::WINDOW == u8::BITS as usize);
             self.retained_mask = self.retained_mask << 1 | u8::from(slot.retain);
-            let (tx, rx) = mpsc::channel();
+            let position = self.written + self.pending.len();
+            let tx = self.finished.0.clone();
             let cache = self.checkpoint.clone();
+            // Every job reports back. Rayon ends the process if one panics.
             pool.spawn_fifo(move || {
-                let _ = tx.send(slot.on_worker(cache));
+                let _ = tx.send((position, slot.on_worker(cache)));
             });
-            self.pending.push_back(rx);
+            self.pending.push_back(None);
+            self.running += 1;
         } else {
             let mut done = slot.with_checkpoint(self.checkpoint.clone())?;
             self.emit(&mut done)?;
@@ -689,23 +844,86 @@ impl Encoder<'_> {
         Ok(())
     }
 
-    fn receive(&mut self) -> io::Result<Slot> {
-        let rx = self
-            .pending
-            .pop_front()
-            .ok_or_else(|| io::Error::other("Missing QF block"))?;
-        let mut done = rx
-            .recv()
-            .map_err(|_| io::Error::other("QF worker stopped"))??;
-        self.emit(&mut done)?;
-        Ok(done)
+    /// Block until any worker finishes a frame, then file it.
+    fn wait(&mut self) -> io::Result<()> {
+        // This side keeps a sender, so an idle channel would never close.
+        let done = (self.running > 0)
+            .then(|| self.finished.1.recv().ok())
+            .flatten()
+            .ok_or_else(|| io::Error::other("QF worker stopped"))?;
+        self.settle(done)
+    }
+
+    fn settle(&mut self, done: Finished) -> io::Result<()> {
+        let result = self.file(done);
+        if let Err(e) = &result {
+            self.failed = Some(e.to_string());
+        }
+        result
+    }
+
+    /// Write a finished frame and any that waited for it. Park a frame that
+    /// still has to wait, so a slow one cannot tie up everyone's buffers.
+    fn file(&mut self, (position, result): Finished) -> io::Result<()> {
+        self.running -= 1;
+        let rotate = self.rotates();
+        if position > self.written {
+            let result = result.map(|mut slot| {
+                if rotate {
+                    return slot;
+                }
+                let waiting = slot.park();
+                self.parked += waiting.held();
+                self.spare.push_back(slot);
+                waiting
+            });
+            self.pending[position - self.written] = Some(result);
+            self.trim();
+            return Ok(());
+        }
+        self.pending.pop_front();
+        self.written += 1;
+        let mut slot = result?;
+        self.emit(&mut slot)?;
+        self.spare.push_back(slot);
+        while let Some(Some(_)) = self.pending.front() {
+            let next = self.pending.pop_front().flatten().unwrap();
+            self.written += 1;
+            let mut slot = next?;
+            self.emit(&mut slot)?;
+            if rotate {
+                self.spare.push_back(slot);
+            } else {
+                self.parked -= slot.held();
+            }
+        }
+        Ok(())
+    }
+
+    // Mixed-level plans give each slot its own level and encoder.
+    fn rotates(&self) -> bool {
+        self.plan.first_level != self.plan.later_level
+    }
+
+    /// Count the slots that may take another frame, and free any beyond that.
+    /// Waiting payloads share one allowance with the slots' own buffers. Round
+    /// them to the nearest slot, so the first short one does not cost a slot.
+    fn trim(&mut self) -> usize {
+        if self.rotates() {
+            return 0;
+        }
+        let parked = (self.parked + self.plan.size) / (2 * self.plan.size);
+        let slots = self.queue_limit().saturating_sub(parked).max(1);
+        let free = slots.saturating_sub(self.running);
+        self.spare.truncate(free);
+        free
     }
 
     fn emit(&mut self, slot: &mut Slot) -> io::Result<()> {
         if let Some(tags) = &mut self.tags {
             use super::hybrid::{PATCH, RETAIN, WINDOW, dependencies};
             if slot.kind == PATCH {
-                let mask = dependencies(slot.packed.as_slice())?;
+                let mask = dependencies(slot.payload())?;
                 for (i, tag) in tags.iter_mut().rev().take(WINDOW).enumerate() {
                     if mask & (1 << i) != 0 {
                         *tag |= RETAIN;
@@ -717,12 +935,8 @@ impl Encoder<'_> {
         }
         if let Some(frames) = &mut self.frames {
             frames.push(Frame {
-                raw: slot.raw.len() as u32,
-                packed: if slot.kind == RAW {
-                    slot.raw.len()
-                } else {
-                    slot.packed.len()
-                } as u32,
+                raw: slot.raw_len(),
+                packed: slot.payload().len() as u32,
                 crc: slot.crc.clone().finalize(),
             });
         }
@@ -785,18 +999,32 @@ impl Encoder<'_> {
     }
 
     fn next_slot(&mut self) -> io::Result<Slot> {
+        self.check()?;
         if let Some(slot) = self.recycled.take() {
             return Ok(slot);
         }
-        let limit = self.queue_limit();
-        // Drain extra slots as soon as a binary source enters the window.
-        while self.pending.len() > limit {
-            self.receive()?;
+        // Write what is ready before asking for more memory.
+        while let Ok(done) = self.finished.1.try_recv() {
+            self.settle(done)?;
         }
-        if self.pending.len() == limit {
-            return self.receive();
+        if self.rotates() {
+            // Hand the slots out in the order of their first frames.
+            let position = self.written + self.pending.len();
+            if position < self.limit {
+                return Slot::new(&self.plan, position, Vec::new());
+            }
+            while self.spare.is_empty() {
+                self.wait()?;
+            }
+        } else {
+            while self.trim() == 0 {
+                self.wait()?;
+            }
         }
-        Slot::new(&self.plan, self.pending.len(), Vec::new())
+        match self.spare.pop_front() {
+            Some(slot) => Ok(slot),
+            None => Slot::new(&self.plan, 0, Vec::new()),
+        }
     }
 
     fn buffer(&mut self) -> io::Result<&mut Vec<u8>> {
@@ -857,16 +1085,29 @@ impl Write for Encoder<'_> {
         let n = data.len().min(size - buf.len());
         buf.extend_from_slice(&data[..n]);
         if buf.len() == size {
-            self.submit()?;
+            self.place_part()?;
+            // More of the last part may follow, which a quick pass would miss.
+            self.quick = None;
+            // Moving the last part made room again.
+            if self.filled() == size {
+                self.submit()?;
+            }
         }
         Ok(n)
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        self.place_part()?;
         self.submit()?;
         while !self.pending.is_empty() {
-            self.receive()?;
+            self.wait()?;
+            // Nothing else needs these buffers.
+            if !self.rotates() {
+                self.spare.clear();
+            }
         }
+        self.spare.clear();
+        self.written = 0;
         self.out.flush()
     }
 }
@@ -942,6 +1183,37 @@ mod tests {
             Ok(frame)
         };
         assert!(encode(false)? == encode(true)?);
+        Ok(())
+    }
+
+    #[test]
+    fn small_skips_a_search_that_starts_far_behind() -> io::Result<()> {
+        let raw: Vec<_> = (0..90_000u32)
+            .flat_map(|i| format!("{} {}\n", i.wrapping_mul(2_654_435_761), i / 7).into_bytes())
+            .collect();
+        let plan = Plan::new(3, 1, 64 << 20);
+        let slot = || -> io::Result<Slot> {
+            let mut slot = Slot::new(&plan, 0, raw.clone())?;
+            slot.hybrid =
+                Some(super::super::hybrid::History::default().prepare_shared(&slot.raw, 3));
+            Ok(slot)
+        };
+        let first = slot()?.standard_inner()?;
+        assert_eq!(first.kind, ZSTD);
+        let n = first.packed.len();
+        let balanced = slot()?.standard(None)?;
+        assert!(balanced.packed.len() < n);
+        for (best, searched) in [
+            (1, false),
+            (n * 8 / 9 - 1, false),
+            (n * 8 / 9 + 1, true),
+            (usize::MAX, true),
+        ] {
+            let done = slot()?.standard(Some(best))?;
+            let expected = if searched { &balanced } else { &first };
+            assert_eq!(done.kind, ZSTD);
+            assert!(done.packed == expected.packed, "{best}");
+        }
         Ok(())
     }
 
@@ -1024,7 +1296,7 @@ mod tests {
             before = before.standard_inner()?;
             assert_eq!(before.kind, ZSTD);
             super::super::hybrid::refine(&before.raw, &mut before.packed)?;
-            after = after.standard()?;
+            after = after.standard(None)?;
             assert_eq!(after.encoder.is_none(), release);
             assert_eq!(after.kind, before.kind);
             assert!(after.packed == before.packed);
@@ -1132,18 +1404,36 @@ mod tests {
         Ok(())
     }
 
+    // Every slot of a mixed-level plan keeps its frame until the write. Other
+    // plans only count slots that still own both buffers.
+    fn slots(writer: &Encoder<'_>) -> usize {
+        writer.spare.len()
+            + if writer.rotates() {
+                writer.pending.len()
+            } else {
+                writer.running
+            }
+    }
+
     #[test]
     fn balanced_slots_preserve_mixed_level_plans() -> anyhow::Result<()> {
         for (mib, level, limit) in [(24, 5, 16), (48, 4, 10), (80, 3, 10), (256, 3, 8)] {
             let mut output = Vec::new();
             let frames = encode(&mut output, 3, 8, mib << 20, 6, |writer| {
                 assert_eq!(writer.plan.first_level, level);
-                for _ in 0..18 {
+                for i in 0..18 {
                     writer.write_all(b"text")?;
+                    // The frame after a full round returns to the first slot.
+                    let slot = writer.current.as_ref().unwrap();
+                    assert_eq!(slot.level, writer.plan.level_for(i % limit));
                     writer.submit()?;
+                    if writer.rotates() {
+                        assert_eq!(slots(writer), limit.min(i + 1));
+                    } else {
+                        assert!(slots(writer) <= limit);
+                    }
                 }
                 assert_eq!(writer.queue_limit(), limit);
-                assert_eq!(writer.pending.len(), limit);
                 Ok(())
             })?;
             assert_eq!(frames.len(), 18);
@@ -1176,7 +1466,7 @@ mod tests {
                             if (9..16).contains(&i) { 7 } else { 8 }
                         );
                         if i == 10 || i == 17 {
-                            assert_eq!(writer.pending.len(), writer.queue_limit());
+                            assert!(slots(writer) <= writer.queue_limit());
                         }
                     }
                 }
@@ -1198,7 +1488,7 @@ mod tests {
                 writer.submit()?;
             }
             assert_eq!(writer.queue_limit(), 4);
-            assert_eq!(writer.pending.len(), 4);
+            assert!(slots(writer) <= 4);
             for _ in 0..8 {
                 writer.write_all(b"text")?;
                 writer.submit()?;
@@ -1227,7 +1517,7 @@ mod tests {
                     writer.submit()?;
                 }
                 assert_eq!(writer.queue_limit(), occupied);
-                assert_eq!(writer.pending.len(), occupied);
+                assert!(slots(writer) <= occupied);
                 for _ in 0..super::super::hybrid::WINDOW {
                     writer.write_all(&text)?;
                     writer.submit()?;
@@ -1258,15 +1548,257 @@ mod tests {
             assert_eq!(writer.queue_limit(), 8);
             writer.write_all(&binary)?;
             writer.submit()?;
-            assert_eq!(writer.pending.len(), 8);
+            assert!(slots(writer) <= 8);
             assert_eq!(writer.queue_limit(), 6);
             writer.write_all(&text)?;
             writer.submit()?;
-            assert_eq!(writer.pending.len(), 6);
+            assert!(slots(writer) <= 6);
             Ok(())
         })?;
         assert_eq!(frames.len(), super::super::hybrid::WINDOW + 3);
         assert_eq!(frames[frames.len() - 2].crc, crc32fast::hash(&binary));
+        Ok(())
+    }
+
+    #[test]
+    fn running_and_waiting_frames_share_one_slot_allowance() -> anyhow::Result<()> {
+        encode(&mut Vec::new(), 3, 8, 256 << 20, 6, |writer| {
+            let pair = 2 * writer.plan.size;
+            assert_eq!(writer.limit, 8);
+            // Set the state by hand, so the counts do not depend on timing.
+            for (running, parked, retained, free) in [
+                (0, 0, 0, 8),
+                (5, 0, 0, 3),
+                (8, 0, 0, 0),
+                (5, pair / 2 - 1, 0, 3),
+                (5, pair / 2, 0, 2),
+                (5, pair, 0, 2),
+                (5, pair + pair / 2, 0, 1),
+                // One slot always remains, or nothing could finish.
+                (0, 20 * pair, 0, 1),
+                (1, 20 * pair, 0, 0),
+                (2, 0, 0b11, 5),
+                (2, 0, 0b1111, 4),
+                (2, 0, 0xff, 2),
+                (2, pair, 0xff, 1),
+                (6, 0, 0xff, 0),
+            ] {
+                for _ in 0..10 {
+                    let slot = Slot::new(&writer.plan, 0, Vec::new())?;
+                    writer.spare.push_back(slot);
+                }
+                (writer.running, writer.parked) = (running, parked);
+                writer.retained_mask = retained;
+                assert_eq!(writer.trim(), free, "{running} {parked} {retained:b}");
+                assert_eq!(writer.spare.len(), free);
+                writer.spare.clear();
+            }
+            // With every slot busy, a new frame takes the buffers of the
+            // first one to finish, even while older frames still run.
+            let text = mixed_frames().swap_remove(0);
+            (writer.running, writer.parked, writer.retained_mask) = (8, 0, 0);
+            writer.pending.extend((0..8).map(|_| None));
+            let mut inputs = Vec::new();
+            for position in [3, 5] {
+                let slot = Slot::new(&writer.plan, 0, text.clone())?.compress()?;
+                inputs.push(slot.raw.as_ptr());
+                writer.finished.0.send((position, Ok(slot))).unwrap();
+            }
+            assert_eq!(writer.next_slot()?.raw.as_ptr(), inputs[0]);
+            assert_eq!((writer.written, writer.running), (0, 6));
+            assert!(writer.spare.len() == 1 && writer.parked > 0);
+            writer.spare.clear();
+            (writer.running, writer.parked) = (0, 0);
+            writer.pending.clear();
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    fn mixed_frames() -> Vec<Vec<u8>> {
+        let mut seed = 389u32;
+        let mut random = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let noise: Vec<u8> = (0..1 << 20).map(|_| random() as u8).collect();
+        let words = ["river", "letter", "quiet", "under", "stone", "window"];
+        let mut text = String::new();
+        while text.len() < 1 << 20 {
+            text.push_str(words[random() as usize % words.len()]);
+            text.push(' ');
+        }
+        // Mostly noise, so the payload fills most of its output buffer.
+        let dense = [&noise[..700 << 10], &text.as_bytes()[..300 << 10]].concat();
+        vec![text.into_bytes(), noise, vec![0; 1 << 20], dense]
+    }
+
+    #[test]
+    fn parked_frames_release_their_buffers_and_keep_their_bytes() -> io::Result<()> {
+        let plan = Plan::new(3, 8, 256 << 20);
+        for (raw, kind, copied) in mixed_frames()
+            .into_iter()
+            .zip([ZSTD, RAW, ZSTD, ZSTD])
+            .zip([true, false, true, false])
+            .map(|((raw, kind), copied)| (raw, kind, copied))
+        {
+            let mut slot = Slot::new(&plan, 0, raw.clone())?;
+            let mut history = super::super::hybrid::History::default();
+            slot.hybrid = Some(history.prepare_shared(&slot.raw, slot.level));
+            drop(history);
+            slot = slot.compress()?;
+            assert_eq!(slot.kind, kind);
+            let mut expected = Vec::new();
+            slot.emit(&mut expected, &mut crc32fast::Hasher::new())?;
+            let (input, output) = (slot.raw.as_ptr(), slot.packed.as_ptr());
+            let mut waiting = slot.park();
+            // A short payload is copied, so both buffers stay with the slot.
+            // Anything else moves out and is replaced by the next frame.
+            assert_eq!(slot.raw.as_ptr() == input, kind != RAW);
+            assert_eq!(slot.packed.as_ptr() == output, copied || kind == RAW);
+            assert_eq!(slot.constant.is_some(), raw[1..] == raw[..raw.len() - 1]);
+            if copied {
+                assert_eq!(waiting.held(), waiting.packed.len());
+            }
+            assert!(waiting.held() <= zstd::zstd_safe::compress_bound(raw.len()));
+            let mut frame = Vec::new();
+            waiting.emit(&mut frame, &mut crc32fast::Hasher::new())?;
+            assert!(frame == expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn frames_finishing_out_of_order_are_written_in_order() -> anyhow::Result<()> {
+        use std::io::Read;
+        let parts = mixed_frames();
+        // Compress on this thread and report in a chosen order.
+        let finish = |writer: &mut Encoder<'_>, i: usize| -> io::Result<()> {
+            let slot = Slot::new(&writer.plan, 0, parts[i].clone())?.compress()?;
+            writer.settle((i, Ok(slot)))
+        };
+        for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1], [1, 3, 0, 2]] {
+            let mut output = Vec::new();
+            let frames = encode(&mut output, 3, 8, 256 << 20, 6, |writer| {
+                for _ in &parts {
+                    writer.pending.push_back(None);
+                    writer.running += 1;
+                }
+                let mut seen = [false; 4];
+                for i in order {
+                    finish(writer, i)?;
+                    seen[i] = true;
+                    let ready = seen.iter().take_while(|&&s| s).count();
+                    assert_eq!(writer.written, ready);
+                    assert_eq!(writer.pending.len(), parts.len() - ready);
+                    let waiting = writer.pending.iter().flatten().flatten();
+                    assert_eq!(writer.parked, waiting.map(Slot::held).sum::<usize>());
+                }
+                assert_eq!((writer.running, writer.parked), (0, 0));
+                Ok(())
+            })?;
+            assert_eq!(frames.len(), parts.len());
+            let mut restored = Vec::new();
+            super::super::Decoder::open(&output[..], 2, Some(frames), 0)?
+                .read_to_end(&mut restored)?;
+            assert!(restored == parts.concat());
+        }
+        // A later failure waits for its turn. An earlier one still wins.
+        for (first, expected) in [(true, "second"), (false, "first")] {
+            let mut head = None;
+            let error = encode(&mut Vec::new(), 3, 8, 256 << 20, 6, |writer| {
+                writer.pending.extend([None, None]);
+                writer.running = 2;
+                writer.settle((1, Err(io::Error::other("second"))))?;
+                assert_eq!(writer.written, 0);
+                head = Some(());
+                if first {
+                    finish(writer, 0)?;
+                } else {
+                    writer.settle((0, Err(io::Error::other("first"))))?;
+                }
+                Ok(())
+            })
+            .map(drop)
+            .unwrap_err();
+            assert!(head.is_some());
+            assert_eq!(error.to_string(), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_frame_ends_the_archive() -> anyhow::Result<()> {
+        // Mixed levels at 24 MiB, one level at 256 MiB.
+        for (total, limit) in [(24 << 20, 16), (256 << 20, 8)] {
+            for failing in [0, 1, 5] {
+                let mut output = Vec::new();
+                let mut length = 0;
+                let result = encode(&mut output, 3, 8, total, 6, |writer| {
+                    assert_eq!(writer.limit, limit);
+                    writer.pending.extend((0..limit).map(|_| None));
+                    writer.running = limit;
+                    // Later frames finish first, then the ones before them.
+                    let mut failure = None;
+                    for position in (0..limit).rev() {
+                        let result = if position == failing {
+                            Err(io::Error::other("no space"))
+                        } else {
+                            Slot::new(&writer.plan, position, b"text".to_vec())?.compress()
+                        };
+                        if let Err(e) = writer.settle((position, result)) {
+                            assert_eq!(position, 0);
+                            failure = Some(e);
+                        }
+                    }
+                    assert_eq!(writer.written, failing + 1);
+                    // A buffered writer flushes what it still holds.
+                    for _ in 0..3 {
+                        let late = writer.write_all(&[7; 9000]).unwrap_err();
+                        assert_eq!(late.to_string(), "no space");
+                        assert_eq!(writer.flush().unwrap_err().to_string(), "no space");
+                        let late = writer.ingest(&[7; 9000][..], 9000).unwrap_err();
+                        assert_eq!(late.to_string(), "no space");
+                    }
+                    assert!(writer.wait().is_err());
+                    length = writer.frames.as_ref().unwrap().len();
+                    Err(failure.unwrap().into())
+                });
+                assert_eq!(result.map(drop).unwrap_err().to_string(), "no space");
+                assert_eq!(length, failing);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn queue_allowance_changes_speed_but_not_archive_bytes() -> anyhow::Result<()> {
+        let parts = mixed_frames();
+        let run = |total: u64, limit: Option<usize>| -> anyhow::Result<Vec<u8>> {
+            let mut output = Vec::new();
+            encode(&mut output, 3, 8, total, 6, |writer| {
+                if let Some(limit) = limit {
+                    writer.limit = limit;
+                }
+                for i in 0..24 {
+                    writer.write_all(&parts[i * 5 % 4])?;
+                    writer.submit()?;
+                    assert!(writer.running <= writer.limit);
+                }
+                Ok(())
+            })?;
+            Ok(output)
+        };
+        for total in [80 << 20, 128 << 20, 256 << 20] {
+            let expected = run(total, None)?;
+            for limit in [4, 24] {
+                assert!(run(total, Some(limit))? == expected);
+            }
+        }
+        // Mixed levels follow the slot, so repeat the plan as it stands.
+        assert!(run(24 << 20, None)? == run(24 << 20, None)?);
         Ok(())
     }
 
@@ -1365,6 +1897,151 @@ mod tests {
             reader.read_to_end(&mut out)?;
             assert_eq!(out, expected);
         }
+        Ok(())
+    }
+
+    /// Files as the Small writer stores them. Returns the frame lengths.
+    fn divided(files: &[&[u8]], threads: usize, bytes: u64) -> anyhow::Result<Vec<u32>> {
+        use std::io::Read;
+        let mut wire = Vec::new();
+        let frames = encode(&mut wire, 12, threads, bytes, 6, |stream| {
+            for file in files {
+                let long = file.len() >= 64 << 10;
+                if long {
+                    stream.divide(file.len() as u64)?;
+                }
+                // The source reader delivers short pieces.
+                for piece in file.chunks(50_000) {
+                    stream.write_all(piece)?;
+                }
+                if long {
+                    stream.divide(0)?;
+                }
+            }
+            Ok(())
+        })?;
+        let lengths = frames.iter().map(|f| f.raw).collect();
+        let mut restored = Vec::new();
+        super::super::Decoder::open(&wire[..], threads, Some(frames), 0)?
+            .read_to_end(&mut restored)?;
+        assert!(restored == files.concat());
+        Ok(lengths)
+    }
+
+    /// Records drawn from a table. Tables with the same seed share contents.
+    fn records(table: u32, order: u32, bytes: usize) -> Vec<u8> {
+        let next = |x: &mut u32| {
+            *x ^= *x << 13;
+            *x ^= *x >> 17;
+            *x ^= *x << 5;
+            *x
+        };
+        let (mut seed, mut pick) = (table, order);
+        let words: Vec<[u8; 32]> = (0..2048)
+            .map(|_| std::array::from_fn(|_| next(&mut seed) as u8))
+            .collect();
+        let mut out = Vec::with_capacity(bytes + 32);
+        while out.len() < bytes {
+            out.extend_from_slice(&words[next(&mut pick) as usize % words.len()]);
+        }
+        out.truncate(bytes);
+        out
+    }
+
+    #[test]
+    fn small_shares_frames_between_similar_files_only() -> anyhow::Result<()> {
+        const K: usize = 1 << 10;
+        let first = records(1, 11, 100 * K);
+        let second = records(1, 12, 90 * K);
+        let third = records(1, 13, 80 * K);
+        let other = records(2, 14, 70 * K);
+        let more = records(2, 15, 66 * K);
+        let short: Vec<_> = (0..4).map(|i| records(1, 20 + i, 10 * K)).collect();
+        for threads in [1, 3] {
+            let divide = |files: &[&[u8]]| -> anyhow::Result<Vec<usize>> {
+                let total = files.iter().map(|f| f.len() as u64).sum();
+                let lengths = divided(files, threads, total)?;
+                Ok(lengths.iter().map(|&n| n as usize / K).collect())
+            };
+            assert_eq!(divide(&[&first, &second, &third])?, [270]);
+            assert_eq!(divide(&[&first, &other, &second])?, [100, 70, 90]);
+            assert_eq!(divide(&[&first, &second, &other, &more])?, [190, 136]);
+            // A run of short files is judged as a whole.
+            let [a, b, c, d] = &short[..] else {
+                unreachable!()
+            };
+            assert_eq!(divide(&[&first, a, b, &second, c, d])?, [230]);
+            assert_eq!(divide(&[&other, a, b, &more, c, d])?, [70, 20, 66, 20]);
+            assert_eq!(divide(&[a, b, c, d])?, [40]);
+            assert_eq!(divide(&[&[], &first, &[], &other, &[]])?, [100, 70]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn small_moves_a_run_that_outgrows_a_shared_frame() -> anyhow::Result<()> {
+        const K: usize = 1 << 10;
+        let first = records(1, 11, 600 * K);
+        let second = records(1, 12, 500 * K);
+        let short = records(1, 13, 60 * K);
+        // Jobs up to 8 MiB share at most 1 MiB.
+        assert_eq!(
+            divided(&[&first, &second], 2, 1100 << 10)?,
+            [600 << 10, 500 << 10]
+        );
+        let run: Vec<&[u8]> = std::iter::once(&first[..])
+            .chain(std::iter::repeat_n(&short[..], 80))
+            .collect();
+        for (threads, expected) in [(1, vec![600, 2048, 2048, 704]), (2, vec![600, 4096, 704])] {
+            let lengths = divided(&run, threads, 5400 << 10)?;
+            let lengths: Vec<_> = lengths.iter().map(|n| n >> 10).collect();
+            assert_eq!(lengths, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn small_keeps_other_number_layouts_apart() -> anyhow::Result<()> {
+        let header = records(1, 11, 2400);
+        let file = |seed: u32, wide: bool| -> Vec<u8> {
+            let mut state = seed;
+            let mut value = 100.0f64;
+            let mut data = header.clone();
+            while data.len() < 100_000 {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                value += f64::from(state >> 16) / 6_553_600.0 - 0.005;
+                if wide {
+                    data.extend_from_slice(&value.to_le_bytes());
+                } else {
+                    data.extend_from_slice(&(value as f32).to_le_bytes());
+                }
+            }
+            data.truncate(100_000);
+            data
+        };
+        // The equal header alone saves more than 1% in each file.
+        let files = [file(1, false), file(2, true), file(3, true)];
+        let files = files.each_ref().map(|file| &file[..]);
+        let lengths = divided(&files, 1, 8 << 20)?;
+        assert_eq!(lengths, [100_000, 200_000]);
+        Ok(())
+    }
+
+    #[test]
+    fn small_judges_a_file_by_everything_in_its_frame() -> anyhow::Result<()> {
+        const K: usize = 1 << 10;
+        // The first short files fill the frame and move to the next one. The
+        // last file only resembles the short files after that.
+        let first = records(1, 11, 600 * K);
+        let filler = records(2, 12, 50 * K);
+        let short = records(3, 13, 50 * K);
+        let last = records(3, 14, 100 * K);
+        let mut files = vec![&first[..]];
+        files.extend(std::iter::repeat_n(&filler[..], 30));
+        files.extend(std::iter::repeat_n(&short[..], 4));
+        files.push(&last);
+        let lengths = divided(&files, 1, 32 << 20)?;
+        assert_eq!(lengths, [600 << 10, 1800 << 10]);
         Ok(())
     }
 
