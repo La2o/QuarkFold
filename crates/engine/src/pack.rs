@@ -4,6 +4,7 @@ use rayon::prelude::*;
 use zip::{ZipArchive, ZipWriter, write::FileOptions};
 
 mod auto;
+mod carry;
 mod preview;
 pub use preview::{Preview, preview, preview_presets};
 mod dedup;
@@ -298,7 +299,15 @@ fn build(
     // An edit reads the original into a private staging area. Only the final
     // archive is published, after validating the newly encoded output.
     let workspace;
-    let (mut sources, index) = if let Some((archive, changes)) = edits {
+    let mut carried = None;
+    if let Some((archive, changes)) = edits
+        && v6
+    {
+        carried = carry::plan(archive, changes, job)?;
+    }
+    let (mut sources, index) = if let Some((_, index)) = &mut carried {
+        (Vec::new(), std::mem::take(index))
+    } else if let Some((archive, changes)) = edits {
         workspace = edit::workspace()?;
         edit::plan(archive, changes, &output, workspace.path(), job)?
     } else {
@@ -364,8 +373,10 @@ fn build(
             Zip => write_zip(&mut file, &sources, job)?,
             Seven => seven::write(&mut file, &sources, job)?,
             Qf => {
-                let write = |out: &mut dyn Write| {
-                    if indexed {
+                let mut write = |out: &mut dyn Write| {
+                    if let Some((plan, _)) = carried.take() {
+                        plan.write(out, job)
+                    } else if indexed {
                         v5::write(out, &sources, job, v6, pair)
                     } else {
                         write_tar(out, &sources, format, job)?;

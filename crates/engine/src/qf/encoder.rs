@@ -740,6 +740,66 @@ impl Encoder<'_> {
         self.limit = large_slot_limit(self.plan.workers);
     }
 
+    /// Prepare for frames from another archive, which hold up to 4 MiB.
+    pub(crate) fn accept_frames(&mut self) {
+        self.widen_history();
+        // One level for the whole stream lets any slot take any frame.
+        self.plan.first_level = self.plan.later_level;
+    }
+
+    /// The number of frames submitted so far.
+    pub(crate) fn position(&self) -> usize {
+        self.frames.as_ref().map_or(0, Vec::len) + self.pending.len()
+    }
+
+    /// Write a frame that is already compressed. Its content is needed only
+    /// if one of the next frames may refer to it.
+    pub(crate) fn carry(
+        &mut self,
+        kind: u8,
+        payload: Vec<u8>,
+        frame: &Frame,
+        content: Option<Vec<u8>>,
+    ) -> io::Result<()> {
+        const WAITING: usize = 16 << 20;
+        self.submit()?;
+        self.check()?;
+        self.retained_mask = self.retained_mask << 1 | u8::from(content.is_some());
+        if let Some(history) = &mut self.history {
+            match content {
+                Some(raw) => drop(history.prepare_shared(&Arc::new(raw), self.plan.later_level)),
+                None => history.skip(),
+            }
+        }
+        let (raw, packed) = if kind == RAW {
+            (payload, Vec::new())
+        } else {
+            (Vec::new(), payload)
+        };
+        let mut slot = Slot {
+            serial: false,
+            restore_overhead: 0,
+            hybrid: None,
+            retain: false,
+            level: self.plan.later_level,
+            constant: None,
+            raw: Arc::new(raw),
+            packed,
+            encoder: None,
+            kind,
+            crc: crc32fast::Hasher::new_with_initial_len(frame.crc, u64::from(frame.raw)),
+        };
+        while !self.pending.is_empty() && self.parked + slot.held() > WAITING {
+            self.wait()?;
+        }
+        if self.pending.is_empty() {
+            return self.emit(&mut slot);
+        }
+        self.parked += slot.held();
+        self.pending.push_back(Some(Ok(slot)));
+        Ok(())
+    }
+
     fn check(&self) -> io::Result<()> {
         match &self.failed {
             Some(message) => Err(io::Error::other(message.as_str())),
@@ -760,7 +820,7 @@ impl Encoder<'_> {
         Ok(())
     }
 
-    fn filled(&self) -> usize {
+    pub(crate) fn filled(&self) -> usize {
         self.current.as_ref().map_or(0, |slot| slot.raw.len())
     }
 

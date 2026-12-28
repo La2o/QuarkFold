@@ -215,6 +215,15 @@ quarkfold test backup.qfold
 quarkfold bench projects --extended
 ```
 
+### Remove or rename entries
+
+```sh
+quarkfold edit backup.qfold smaller.qfold --remove projects/old
+quarkfold edit backup.qfold renamed.qfold --rename projects/notes.txt projects/ideas.txt
+```
+
+The original stays unchanged. For an unencrypted v6 archive the development version [copies the compressed blocks that stay the same](QFOLD-V6.md#edits-that-copy-compressed-blocks) and keeps the archive's compression. Add `--preset` to compress everything again instead. All other edits unpack the archive to temporary storage and rebuild it.
+
 ### QFold matching options
 
 **Adaptive** checks samples before scanning files for shared sections. This can miss isolated repeats. **Thorough** scans every eligible file for repeats. Use Thorough for edited backups when matching is more important than creation speed.

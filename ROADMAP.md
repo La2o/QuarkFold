@@ -59,6 +59,8 @@ Everything still open is listed here in execution order. Older sections keep the
 - [ ] Run the [live in-app update check](packaging/windows/UPDATES.md) with the next release.
 - [ ] Repeat large-file and low-storage tests on a physical ARM64 phone. Test interruptions with cloud document providers before promoting the Android preview. A provider can leave empty or partial files. Interrupted jobs must be restarted.
 - [ ] Check the mounted AppImage and desktop graphics on a native second distribution, and physical monitor transitions on a multi-display system.
+- [ ] Say in the app that removing or renaming entries of a v6 archive needs no space to unpack it, in all five languages. The note in the editor still describes the full rebuild, which other edits need.
+- [ ] Extend the faster edits to added files and password-protected archives.
 
 ### 7. v7 research
 
@@ -70,6 +72,11 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 - [ ] Establish a repeatable serial lead across CPUs. Profile OSDB’s third frame and inverse sorting separately. Measure the text penalty before adopting a wider symbol list. Recheck the same archive hashes on another CPU.
 - [ ] Close the gap to Fast. Profile serial decoding, Mozilla, and text reconstruction and reusable workspaces on Webster. Reduce peak memory on Webster under Linux. Measure isolated creation cost across all groups before selecting a writer.
 - [ ] Reduce the v7 recovery gap to standalone v6 on nine of ten real patch targets.
+
+## Development · Faster edits
+
+- [x] [Remove and rename entries without a full rebuild](benchmarks/fast-remove/README.md). Blocks that stay the same are copied in their compressed form. Removing one file from six Balanced archives takes 1.6 instead of 11.0 seconds together, and from six Small archives 6.4 instead of 69.6 seconds. The new archive is still verified before it is saved. The format did not change.
+- [x] Restore 128 edited archives of 15 test sets byte for byte with 0.15.1. Pass all 509 workspace and research tests that run on this PC (ten ignored), Clippy, formatting and the compatibility script with 0.4.0 and 0.5.0. Not measured on other processors.
 
 ## Development · A smaller, faster Small
 

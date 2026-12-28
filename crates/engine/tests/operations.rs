@@ -122,6 +122,7 @@ fn edits_are_transactional_and_include_subtrees() -> Result<()> {
             add: vec![new.clone()],
             remove: vec!["docs/old".into()],
             rename: vec![("docs/sub".into(), "docs/renamed".into())],
+            ..Edits::default()
         };
         let summary = edit(&archive, &output, &changes, &job)?;
         let out = root.join(ext);

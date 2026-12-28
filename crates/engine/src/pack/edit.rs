@@ -1,5 +1,6 @@
 //! Copy-on-write edits. Archive member names are logical strings and never
 //! used as filesystem paths by the editor. All staging goes through extract().
+//! Edits that need no staging are in carry.rs.
 use super::*;
 use std::collections::HashMap;
 
@@ -11,6 +12,88 @@ pub struct Edits {
     pub remove: Vec<String>,
     /// Original path and new archive path, applied simultaneously.
     pub rename: Vec<(String, String)>,
+    /// Compress everything again with the chosen preset. Otherwise an edit of
+    /// an unencrypted QFold v6 archive that adds nothing copies the compressed
+    /// data that stays the same.
+    pub recompress: bool,
+}
+
+pub(super) type Actions<'a> = HashMap<&'a str, Option<&'a str>>;
+
+pub(super) fn actions(changes: &Edits) -> Result<Actions<'_>> {
+    let mut actions = HashMap::new();
+    for (name, target) in changes
+        .remove
+        .iter()
+        .map(|n| (n, None))
+        .chain(changes.rename.iter().map(|(a, b)| (a, Some(b.as_str()))))
+    {
+        ensure!(
+            actions.insert(name.as_str(), target).is_none(),
+            "Conflicting edits for {name}"
+        );
+    }
+    for path in actions.keys() {
+        for (n, _) in path.match_indices('/') {
+            ensure!(
+                !actions.contains_key(&path[..n]),
+                "Overlapping edits for {path}"
+            );
+        }
+    }
+    Ok(actions)
+}
+
+pub(super) fn names<'a>(actions: &Actions<'a>) -> HashSet<&'a str> {
+    actions.keys().copied().collect()
+}
+
+pub(super) fn all_found(missing: &HashSet<&str>) -> Result<()> {
+    if let Some(name) = missing.iter().next() {
+        anyhow::bail!("Missing archive path: {name}");
+    }
+    Ok(())
+}
+
+/// The new name of an entry, or nothing if it is removed.
+pub(super) fn relocate(
+    name: &str,
+    actions: &Actions<'_>,
+    missing: &mut HashSet<&str>,
+) -> Option<String> {
+    let prefix = name
+        .match_indices('/')
+        .map(|(n, _)| n)
+        .chain([name.len()])
+        .find(|&n| actions.contains_key(&name[..n]));
+    let Some(n) = prefix else {
+        return Some(name.to_owned());
+    };
+    missing.remove(&name[..n]);
+    actions[&name[..n]].map(|to| format!("{to}{}", &name[n..]))
+}
+
+pub(super) fn check_tree<'a>(
+    entries: impl Iterator<Item = &'a Entry> + Clone,
+    index: &Index,
+) -> Result<()> {
+    ensure!(
+        entries.clone().next().is_some(),
+        "An edit must leave at least one entry"
+    );
+    let files: HashSet<_> = entries
+        .filter(|entry| !entry.dir)
+        .map(|entry| entry.name.nfc().collect::<String>().to_lowercase())
+        .collect();
+    for name in &index.names {
+        for (n, _) in name.match_indices('/') {
+            ensure!(
+                !files.contains(&name[..n]),
+                "File used as a directory in {name}"
+            );
+        }
+    }
+    Ok(())
 }
 
 pub fn edit(archive: &Path, output: &Path, changes: &Edits, job: &Job) -> Result<Summary> {
@@ -51,26 +134,7 @@ pub(super) fn plan(
     workspace: &Path,
     job: &Job,
 ) -> Result<(Vec<Source>, Index)> {
-    let mut actions = HashMap::new();
-    for (name, target) in changes
-        .remove
-        .iter()
-        .map(|n| (n, None))
-        .chain(changes.rename.iter().map(|(a, b)| (a, Some(b.as_str()))))
-    {
-        ensure!(
-            actions.insert(name.as_str(), target).is_none(),
-            "Conflicting edits for {name}"
-        );
-    }
-    for path in actions.keys() {
-        for (n, _) in path.match_indices('/') {
-            ensure!(
-                !actions.contains_key(&path[..n]),
-                "Overlapping edits for {path}"
-            );
-        }
-    }
+    let actions = actions(changes)?;
     let mut sources = if changes.add.is_empty() {
         vec![]
     } else {
@@ -87,43 +151,19 @@ pub(super) fn plan(
     } else {
         collect(&roots, None, job)?.0
     };
-    let mut missing: HashSet<_> = actions.keys().copied().collect();
+    let mut missing = names(&actions);
     for mut source in existing {
-        let name = &source.entry.name;
-        missing.remove(name.as_str());
-        let prefix = name
-            .match_indices('/')
-            .map(|(n, _)| n)
-            .chain([name.len()])
-            .find(|&n| actions.contains_key(&name[..n]));
-        if let Some(n) = prefix {
-            let Some(to) = actions[&name[..n]] else {
-                continue;
-            };
-            source.entry.name = format!("{to}{}", &name[n..]);
+        if let Some(name) = relocate(&source.entry.name, &actions, &mut missing) {
+            source.entry.name = name;
+            sources.push(source);
         }
-        sources.push(source);
     }
-    if let Some(name) = missing.iter().next() {
-        anyhow::bail!("Missing archive path: {name}");
-    }
-    ensure!(!sources.is_empty(), "An edit must leave at least one entry");
+    all_found(&missing)?;
     let mut index = Index::default();
-    let mut files = HashSet::new();
     for s in &sources {
         index.register(&s.entry, job)?;
-        if !s.entry.dir {
-            files.insert(s.entry.name.nfc().collect::<String>().to_lowercase());
-        }
     }
-    for name in &index.names {
-        for (n, _) in name.match_indices('/') {
-            ensure!(
-                !files.contains(&name[..n]),
-                "File used as a directory in {name}"
-            );
-        }
-    }
+    check_tree(sources.iter().map(|s| &s.entry), &index)?;
     job.begin("Rebuilding", Format::detect(output)?);
     job.archive_bytes(0);
     Ok((sources, index))

@@ -40,6 +40,28 @@ fn inspect(input: &mut (impl Read + Seek), (offset, frame): (u64, Frame)) -> io:
     hybrid::dependencies(input.take(u64::from(frame.packed)))
 }
 
+/// Check a frame's header against the directory. Return its kind and one bit
+/// per distance for the frames that a patch refers to.
+pub(crate) fn describe(
+    input: &mut (impl Read + Seek),
+    offset: u64,
+    frame: &Frame,
+) -> io::Result<(u8, u8)> {
+    input.seek(SeekFrom::Start(offset))?;
+    let [tag] = take(input)?;
+    let mut word = || Ok::<_, io::Error>(u32::from_le_bytes(take(input)?));
+    if (word()?, word()?, word()?) != (frame.raw, frame.packed, frame.crc) {
+        return Err(invalid());
+    }
+    let kind = tag & !RETAIN;
+    let sources = if kind == PATCH {
+        hybrid::dependencies(input.take(u64::from(frame.packed)))?
+    } else {
+        0
+    };
+    Ok((kind, sources))
+}
+
 fn enqueue(pending: &mut BTreeSet<usize>, i: usize, mask: u8) -> io::Result<()> {
     for n in 0..WINDOW {
         if mask & (1 << n) != 0 {

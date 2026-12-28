@@ -115,6 +115,43 @@ fn large_containers(sources: &[Source], total: u64, limit: u64, job: &Job) -> Re
     Ok(false)
 }
 
+pub(super) fn workers(options: Options, v6: bool, wide: bool, total: u64) -> usize {
+    let threads = options.qfold_workers(false);
+    if v6 && options.preset == Preset::Small {
+        // The model and the match finder run sequentially in each worker.
+        let budget = if options.memory_mib == 0 {
+            256
+        } else {
+            options.memory_mib
+        };
+        threads.min((budget.saturating_sub(16) / 72).max(1))
+    } else if v6
+        && (wide || total >= 96 << 20)
+        && options.memory_mib != 0
+        && options.preset == Preset::Balanced
+    {
+        // Reserve room for the rolling history and two waves of larger frames.
+        threads.min((options.memory_mib.saturating_sub(32) / 32).max(1))
+    } else {
+        threads
+    }
+}
+
+/// Where to mark the frames that a patch refers to, and the marked tags.
+pub(super) fn retained(tags: Vec<u8>, frames: &[crate::indexed::Frame]) -> Vec<(u64, u8)> {
+    // Header locations come exclusively from frames we just wrote. No input
+    // file data or user-supplied offset is ever used to seek the stage.
+    let mut offset = crate::indexed::V6.len() as u64;
+    let mut edits = Vec::new();
+    for (tag, frame) in tags.into_iter().zip(frames) {
+        if tag & qf::RETAIN != 0 {
+            edits.push((offset, tag));
+        }
+        offset += 13 + u64::from(frame.packed);
+    }
+    edits
+}
+
 pub(super) fn write(
     out: &mut dyn Write,
     sources: &[Source],
@@ -140,25 +177,7 @@ pub(super) fn write(
         && large_containers(sources, total, limit, job)?;
     let continuous = dense_window && (wide || total >= limit);
     let align = dense && !continuous;
-    let threads = job.options.qfold_workers(false);
-    let threads = if dense {
-        // The model and the match finder run sequentially in each worker.
-        let budget = if job.options.memory_mib == 0 {
-            256
-        } else {
-            job.options.memory_mib
-        };
-        threads.min((budget.saturating_sub(16) / 72).max(1))
-    } else if v6
-        && (wide || total >= 96 << 20)
-        && job.options.memory_mib != 0
-        && job.options.preset == Preset::Balanced
-    {
-        // Reserve room for the rolling history and two waves of larger frames.
-        threads.min((job.options.memory_mib.saturating_sub(32) / 32).max(1))
-    } else {
-        threads
-    };
+    let threads = workers(job.options, v6, wide, total);
     let (inline_count, repeated) = inline_lengths(sources);
     let pool = (threads > 1 && inline_count > 1)
         .then(|| {
@@ -317,17 +336,7 @@ pub(super) fn write(
     job.check()?;
     job.phase("Writing QFold index", sources.len());
     dir.finish(out, &frames)?;
-    // Header locations come exclusively from frames we just wrote. No input
-    // file data or user-supplied offset is ever used to seek the stage.
-    let mut offset = crate::indexed::V6.len() as u64;
-    let mut edits = Vec::new();
-    for (tag, frame) in tags.into_iter().zip(frames) {
-        if tag & qf::RETAIN != 0 {
-            edits.push((offset, tag));
-        }
-        offset += 13 + u64::from(frame.packed);
-    }
-    Ok(edits)
+    Ok(retained(tags, &frames))
 }
 
 #[cfg(test)]

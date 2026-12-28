@@ -197,6 +197,14 @@ impl History {
         self.prepare_shared(&Arc::new(raw.to_vec()), level)
     }
 
+    /// Make room for a frame that later ones will not refer to.
+    pub(super) fn skip(&mut self) {
+        if self.slots.len() == WINDOW {
+            self.slots.pop_front();
+        }
+        self.slots.push_back(None);
+    }
+
     pub(super) fn prepare_shared(&mut self, raw: &Arc<Vec<u8>>, level: i32) -> Task {
         // Sparse sampling keeps the CDC search off ordinary text and numeric data.
         let candidate = raw.len() >= 2 * MIN
@@ -1283,6 +1291,24 @@ pub(super) fn dependencies(mut input: impl Read) -> io::Result<u8> {
             return Ok(mask);
         }
     }
+}
+
+/// Point a checked patch at sources that are now at other distances. The entry
+/// at n holds the new distance of the frame that was n + 1 frames back.
+pub(crate) fn redirect(patch: &mut [u8], distances: &[u8; WINDOW]) -> io::Result<()> {
+    let mask = dependencies(&*patch)?;
+    let known = |n: usize| (1..=WINDOW as u8).contains(&distances[n]);
+    if (0..WINDOW).any(|n| mask & (1 << n) != 0 && !known(n)) {
+        return Err(invalid());
+    }
+    let end = 2 + copy_count(&mut &*patch)? * COPY_BYTES;
+    for command in patch[2..end].as_chunks_mut::<COPY_BYTES>().0 {
+        command[0] = distances[usize::from(command[0] - 1)];
+    }
+    if patch[end] > 1 {
+        patch[end] = distances[usize::from(patch[end] - 2)] + 1;
+    }
+    Ok(())
 }
 
 fn copy_fields(command: &[u8; COPY_BYTES]) -> (u8, usize, usize, usize) {

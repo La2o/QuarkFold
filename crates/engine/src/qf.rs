@@ -12,7 +12,7 @@ mod hybrid;
 #[cfg(feature = "v7-lab")]
 pub mod v7_lab;
 pub(crate) const LARGE: usize = 4 << 20;
-pub(crate) use hybrid::{RETAIN, diverse, use_window};
+pub(crate) use hybrid::{RETAIN, diverse, redirect, use_window};
 mod rows;
 mod shuffle;
 pub(super) use encoder::{COMPACT_LIMIT, encode, encode_tracked, single};
@@ -55,9 +55,13 @@ fn take<const N: usize>(input: &mut impl Read) -> io::Result<[u8; N]> {
     Ok(bytes)
 }
 
+pub(crate) fn is_dense(kind: u8) -> bool {
+    (dense::LZMA..=dense::SHUFFLED).contains(&kind)
+}
+
 mod decoder;
-pub(crate) use decoder::Selection;
 pub(super) use decoder::{Decoder, decode_frame};
+pub(crate) use decoder::{Selection, describe};
 
 #[cfg(test)]
 mod tests {

@@ -73,6 +73,20 @@ A patch begins with a little-endian 16-bit copy count. Each copy gives a one-byt
 
 The 0.10.0 development reader can reconstruct a queued patch in parallel once all its sources have passed their checksums. The copy table and optional dictionary determine which earlier frames it needs. Output remains ordered. This scheduling change leaves the v6 layout unchanged. [Read the comparison](benchmarks/restore-010/README.md).
 
+### Edits that copy compressed blocks
+
+The development writer removes and renames entries of an unencrypted v6 archive without unpacking it. The layout does not change, so 0.5.0 and later can read the result.
+
+- A block whose content stays the same is copied in its compressed form. If fewer blocks now lie between a patch and its sources, only the distances in the patch change.
+- A block that loses bytes is decoded, cut and compressed again. So is a patch if one of its sources changed. It keeps its content and its own block, so later patches can still refer to it.
+- If a removed file has exact copies, the first remaining copy takes over its content and its place in the directory.
+- A file that shares sections with a removed file receives those sections. If it no longer refers to any other file, it becomes an ordinary file, and other files that shared the same sections refer to it.
+- Entry numbers in partial references are updated. This changes a few bytes of the blocks that hold them, which are compressed again.
+
+The new archive contains no data of a removed file, except where a remaining file has the same bytes. Blocks that are compressed again use the Small models if the original has any, and otherwise Balanced or Fast. The whole new archive is verified before it is saved, and the original stays as it is.
+
+Adding files, choosing a preset, password protection and archives before v6 still need the full rebuild.
+
 ## Writer changes in 0.6.0 development
 
 Small tries structured encodings early. Their sizes bound the LZMA and PPMd trials. Each trial can stop once its emitted output exceeds the best allowed size, since the encoder can only append bytes. Equal sizes retain the existing codec preference. The stored frame types and reader requirements are unchanged.

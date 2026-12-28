@@ -68,7 +68,9 @@ enum Action {
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
     },
-    /// Rebuild ZIP, 7Z or QFold into a new archive. Needs temporary space for all unpacked files.
+    /// Edit ZIP, 7Z or QFold into a new archive. Needs temporary space for all unpacked files,
+    /// except to remove or rename entries of an unencrypted QFold v6 archive.
+    /// Those edits copy unchanged compressed data. Choose --preset to compress everything again.
     Edit {
         archive: PathBuf,
         output: PathBuf,
@@ -225,6 +227,8 @@ fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let mut job = Job::default();
     job.options.preset = args.effective_preset()?;
+    // Asking for a preset asks for new compression.
+    let recompress = args.preset.is_some();
     if let Some(links) = args.links {
         ensure!(
             matches!(args.action, Action::Create { .. } | Action::Extract { .. }),
@@ -302,7 +306,7 @@ fn main() -> anyhow::Result<()> {
             job.cancel();
         }
     })?;
-    let result = run(args.action, &job);
+    let result = run(args.action, recompress, &job);
     for path in job.skipped_links() {
         eprintln!("Skipped link {}", path.display());
     }
@@ -315,7 +319,7 @@ fn main() -> anyhow::Result<()> {
     })
 }
 
-fn run(action: Action, job: &Job) -> anyhow::Result<()> {
+fn run(action: Action, recompress: bool, job: &Job) -> anyhow::Result<()> {
     let start = Instant::now();
     let s = match action {
         Action::Create {
@@ -361,6 +365,7 @@ fn run(action: Action, job: &Job) -> anyhow::Result<()> {
             let changes = engine::Edits {
                 add,
                 remove,
+                recompress,
                 rename: rename
                     .as_chunks::<2>()
                     .0

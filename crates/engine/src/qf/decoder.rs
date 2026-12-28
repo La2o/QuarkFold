@@ -2,7 +2,7 @@ use super::*;
 use crate::indexed::Frame;
 #[path = "decoder_selection.rs"]
 mod selection;
-pub(crate) use selection::Selection;
+pub(crate) use selection::{Selection, describe};
 use std::{
     collections::VecDeque,
     sync::Arc,
