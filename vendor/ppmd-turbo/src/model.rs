@@ -357,6 +357,19 @@ impl Model {
     fn find_state(&self, stats: u32, ns: u32, sym: u32) -> Option<u32> {
         let end = stats as usize + ns as usize * SS;
         let mut s = stats as usize;
+        // QuarkFold: compare eight states at a time. A search that stops at
+        // an unpredictable state costs a loop one mispredicted branch.
+        #[cfg(all(target_arch = "x86_64", not(miri)))]
+        while s < end && self.a.holds(s, simd::sse2::BLOCK) {
+            // SAFETY: the block lies inside the arena, checked just above.
+            let at = unsafe { simd::sse2::find(self.a.ptr(s, simd::sse2::BLOCK), sym as u8) };
+            if let Some(at) = at {
+                // Bytes past the last state are not states.
+                s += at;
+                break;
+            }
+            s += simd::sse2::BLOCK;
+        }
         while s < end {
             if self.sym_at(s) == sym {
                 return Some(s as u32);
@@ -368,6 +381,20 @@ impl Model {
             "symbol {sym} missing from a context that must hold it"
         );
         None
+    }
+
+    /// Swaps state `s` with the one before it and gives it frequency `freq`.
+    /// Each field is stored with the width it is later loaded with.
+    #[inline(always)]
+    fn move_up(&mut self, s: u32, freq: u32) {
+        let prev = s - STATE_SIZE;
+        let (sym, successor) = (self.sym(s), self.successor(s));
+        self.a.set_u8(s + ST_SYMBOL, self.sym(prev) as u8);
+        self.set_freq(s, self.freq(prev));
+        self.set_successor(s, self.successor(prev));
+        self.a.set_u8(prev + ST_SYMBOL, sym as u8);
+        self.set_freq(prev, freq);
+        self.set_successor(prev, successor);
     }
 
     // ---- RestartModel ------------------------------------------------------
@@ -518,21 +545,21 @@ impl Model {
                     self.set_freq(s, self.freq(s) + 1);
                 }
             } else {
-                let mut s = self.stats(c);
-                if self.sym(s) != fs_sym {
-                    let Some(found) = self.find_state(s, self.num_stats(c), fs_sym) else {
-                        self.restart_model();
-                        return;
-                    };
-                    s = found;
-                    if self.freq(s) >= self.freq(s - STATE_SIZE) {
-                        self.a.swap6(s, s - STATE_SIZE);
-                        s -= STATE_SIZE;
-                    }
-                }
-                if self.freq(s) < MAX_FREQ - 9 {
-                    self.set_freq(s, self.freq(s) + 2);
-                    self.set_summ_freq(c, self.summ_freq(c) + 2);
+                let first = self.stats(c);
+                let Some(s) = self.find_state(first, self.num_stats(c), fs_sym) else {
+                    self.restart_model();
+                    return;
+                };
+                // QuarkFold: one branch decides whether the state moves, and
+                // its new frequency is stored once, after the comparison.
+                let prev = s - STATE_SIZE * u32::from(s != first);
+                let freq = self.freq(s);
+                let grown = freq + 2 * u32::from(freq < MAX_FREQ - 9);
+                self.set_summ_freq(c, self.summ_freq(c) + grown - freq);
+                if (s != prev) & (freq >= self.freq(prev)) {
+                    self.move_up(s, grown);
+                } else {
+                    self.set_freq(s, grown);
                 }
             }
         }
@@ -1066,6 +1093,8 @@ impl Model {
         if ns != 1 {
             let mut s = self.stats(mc);
             let summ_freq = self.summ_freq(mc);
+            // QuarkFold: an escape or the update reads the suffix next.
+            self.a.prefetch(self.suffix(mc));
             let mut count = rc.get_threshold(summ_freq);
             let hi_cnt = count;
 

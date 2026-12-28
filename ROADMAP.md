@@ -17,7 +17,8 @@ Everything still open is listed here in execution order. Older sections keep the
 
 ### 1. Faster restores from Small archives
 
-- [ ] Speed up PPMd decoding without changing any archive. It accounted for about 91% of combined isolated verification CPU time on two public corpora. Work on fixed streams, including the one-frame XML and source samples. Keep the exact end-of-stream checks, the archive size and the memory limits. Measure PPMd and LZMA time separately and compare with 7-Zip and the prior decoder.
+- [ ] Speed up PPMd decoding further without changing any archive. It accounted for about 91% of combined isolated verification CPU time on two public corpora. A [faster symbol search](benchmarks/ppmd-search/README.md) took off 6.5%, but only 2 to 4% on text and source. Keep the exact end-of-stream checks, the archive size and the memory limits. Repeat it on Intel and ARM processors.
+- [ ] Decide on the automatic memory target for opening archives. With 256 MiB instead of 128 MiB, eight Small archives [opened 18% faster](benchmarks/ppmd-search/README.md#opening-whole-archives) and the highest peak rose from 116 to 192 MiB.
 - [ ] Close the remaining extraction gap at one thread, at lower memory budgets and on smaller collections. Repeat Balanced controls to check for small slowdowns.
 - [ ] Open single files from shared blocks faster. [In the backup a typical file took 113 instead of 14 milliseconds](benchmarks/shared-blocks/README.md#opening).
 - [ ] Reduce the memory needed to retain potential patch sources. Verify selective and password-protected restoration after any change.
@@ -358,6 +359,7 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 - [x] [Measure PPMd reuse inside a single extraction](benchmarks/ppmd-reuse/README.md). Keep a decoder only for adjacent serial PPMd frames or one dedicated compact-batch worker. Clear it at codec and job boundaries. Preserve stream termination, output size and CRC checks. All 756 restores passed. In the final run the one-thread bundle took 3.0% less time. Eight-thread Calgary used 2.44 MiB more memory and took 1.3% longer. Single-frame extraction remains behind 7-Zip.
 - [x] [Retest Calgary on identical archives](benchmarks/compact-081/README.md). Releasing a model before much smaller jobs reduced median peak working set from 28.82 to 27.11 MiB in the pooled comparison. The original 1.3% time regression varied across passes. The new reader tied the reuse build on time and used 0.59 MiB more than the pre-reuse build.
 - [x] [Compare one-thread extraction with solid 7z](benchmarks/single-restore/README.md) with and without a size allowance. Standard Small won 10 of 23 on time. The optional 25% payload budget won 22 of 23 on time at 9.2% more total space than Small. With eight threads on Calgary it took 19.58 ms against 33.98 ms for 7-Zip at 4.8% more space. On repeat both configurations beat 7z on time and size together for eight inputs.
+- [x] [Search eight PPMd entries at once](benchmarks/ppmd-search/README.md). Decoding took 6.5% less time over 216 blocks and whole Small archives opened about 4% faster at the same memory. Archives did not change. 84,019 damaged streams behaved the same in the old and new decoder.
 - Existing one-frame PPMd streams and creation memory on large multi-frame jobs moved to [open work](#open-work).
 - Repeating compact PPMd extraction on another host moved to [open work](#open-work).
 

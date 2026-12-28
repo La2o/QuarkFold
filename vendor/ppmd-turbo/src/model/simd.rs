@@ -123,6 +123,61 @@ pub(super) mod neon {
 /// entries, so the mask goes in as a 256-bit set (bit `s` set when symbol
 /// `s` is unmasked) built with `movemask`; each symbol's byte of the set is
 /// one of two 16-byte tables and its bit a third lookup.
+/// QuarkFold: the symbol search. SSE2 is part of every x86-64 processor.
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+pub(super) mod sse2 {
+    use core::arch::x86_64::{_mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_set1_epi8};
+
+    /// Eight 6-byte states.
+    pub(crate) const BLOCK: usize = 48;
+    /// One bit for the symbol byte of each state in a block.
+    const SYMBOLS: u64 = 0x0410_4104_1041;
+
+    /// The byte offset of the first of the eight states at `p` that has
+    /// symbol `sym`.
+    ///
+    /// # Safety
+    /// `p` must be readable for [`BLOCK`] bytes.
+    #[inline(always)]
+    pub(crate) unsafe fn find(p: *const u8, sym: u8) -> Option<usize> {
+        // SAFETY: three 16-byte loads cover exactly the block.
+        let equal = unsafe {
+            let sym = _mm_set1_epi8(sym as i8);
+            let part = |i: usize| {
+                let bytes = _mm_loadu_si128(p.add(i).cast());
+                u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(bytes, sym)) as u32)
+            };
+            part(0) | part(16) << 16 | part(32) << 32
+        };
+        let found = equal & SYMBOLS;
+        (found != 0).then(|| found.trailing_zeros() as usize)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{BLOCK, find};
+
+        /// Every position, with the symbol's value also in the frequency and
+        /// successor bytes, where it must not count.
+        #[test]
+        fn finds_the_first_symbol_and_nothing_else() {
+            for sym in [0u8, 1, 127, 128, 255] {
+                for first in 0..=8 {
+                    let mut block = [sym; BLOCK];
+                    for (i, state) in block.chunks_mut(6).enumerate() {
+                        if i < first {
+                            state[0] = sym.wrapping_add(1);
+                        }
+                    }
+                    // SAFETY: the array is one block long.
+                    let at = unsafe { find(block.as_ptr(), sym) };
+                    assert_eq!(at, (first < 8).then_some(first * 6));
+                }
+            }
+        }
+    }
+}
+
 #[cfg(all(target_arch = "x86_64", not(miri)))]
 pub(super) mod x86 {
     use std::arch::x86_64::*;

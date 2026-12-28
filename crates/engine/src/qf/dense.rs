@@ -599,6 +599,70 @@ mod tests {
         Ok(())
     }
 
+    /// Text-like data: words drawn unevenly from a vocabulary, with stretches
+    /// of skewed bytes. Contexts grow, tie, reorder and saturate.
+    fn varied(seed: u32, n: usize) -> Vec<u8> {
+        let mut x = seed;
+        let mut next = |below: u32| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x % below
+        };
+        // Low values are far more likely than high ones.
+        let mut skewed = |below: u32| {
+            let top = 1 + next(below);
+            next(top)
+        };
+        let words: Vec<Vec<u8>> = (0..600)
+            .map(|_| (0..2 + skewed(9)).map(|_| 97 + skewed(26) as u8).collect())
+            .collect();
+        let mut out = Vec::with_capacity(n + 3000);
+        while out.len() < n {
+            if skewed(400) == 200 {
+                let width = 1 + skewed(256);
+                out.extend((0..skewed(3000)).map(|_| skewed(width) as u8));
+            }
+            out.extend_from_slice(&words[skewed(600) as usize]);
+            out.push(b" ,.\n"[skewed(4) as usize]);
+        }
+        out.truncate(n);
+        out
+    }
+
+    /// The model in vendor/ppmd-turbo is changed. An independent coder must
+    /// still write the same streams and read back the same bytes.
+    #[test]
+    fn ppmd_streams_match_an_independent_coder() -> io::Result<()> {
+        for (seed, n) in [(1, 300_000), (2, 300_000), (3, 40_000)] {
+            let raw = varied(seed, n);
+            let expected = ppm(&raw)?;
+            let params = Params::new(ORDER, MODEL).map_err(io::Error::other)?;
+            let mut stream = SevenZEncoder::new(params).map_err(io::Error::other)?;
+            let mut packed = vec![0; expected.len() + 16];
+            let (mut read, mut size) = (0, 0);
+            while read < n {
+                let step = stream
+                    .encode(&raw[read..], &mut packed[size..])
+                    .map_err(io::Error::other)?;
+                read += step.consumed;
+                size += step.produced;
+                assert!(step.consumed + step.produced > 0);
+            }
+            let step = stream
+                .finish(&mut packed[size..], false)
+                .map_err(io::Error::other)?;
+            assert!(step.done);
+            packed.truncate(size + step.produced);
+            assert!(packed == expected);
+
+            let mut out = Vec::new();
+            decode(PPMD, &expected, n, &mut out)?;
+            assert!(out == raw);
+        }
+        Ok(())
+    }
+
     #[test]
     fn invalid_dense_headers_do_not_allocate_output_or_models() {
         let mut out = Vec::new();

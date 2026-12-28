@@ -363,6 +363,13 @@ impl Arena {
         unsafe { *self.base.as_ptr().add(off) }
     }
 
+    /// Whether `len` bytes at `off` lie inside the arena.
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    #[inline(always)]
+    pub(crate) fn holds(&self, off: usize, len: usize) -> bool {
+        off + len <= self.len
+    }
+
     /// A read pointer to `len` bytes at `off`, for the vector passes.
     #[cfg(any(
         all(target_arch = "aarch64", target_endian = "little", not(miri)),
