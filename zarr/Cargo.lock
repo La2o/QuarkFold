@@ -1261,8 +1261,6 @@ checksum = "4edb17caef3dff99bf51ec861740f49c9f101414b977badc7799eaa8e3f5784c"
 [[package]]
 name = "ppmd-turbo"
 version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c867fd7c0cc3266ba567952a9e8d02d21229f197e2ca105cfcb14ce2386e99e7"
 
 [[package]]
 name = "primefield"

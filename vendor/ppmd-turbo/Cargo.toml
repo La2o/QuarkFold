@@ -1,0 +1,25 @@
+# ppmd-turbo 0.2.3 as published on crates.io, with the decoder change that
+# README.md in the parent folder describes. Only this manifest was shortened.
+[package]
+name = "ppmd-turbo"
+version = "0.2.3"
+edition = "2024"
+rust-version = "1.94"
+authors = ["NZB Man"]
+license = "Apache-2.0"
+repository = "https://github.com/scryer-media/ppmd-turbo"
+description = "PPMd variant H (Ppmd7) compression and decompression, bit-exact with 7-Zip and RAR, performance-first"
+readme = "README.md"
+publish = false
+
+[features]
+default = ["std"]
+std = []
+internals = []
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+# A workspace of its own: the product workspaces only depend on it.
+[workspace]
