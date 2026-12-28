@@ -1188,8 +1188,17 @@ mod tests {
 
     #[test]
     fn small_skips_a_search_that_starts_far_behind() -> io::Result<()> {
-        let raw: Vec<_> = (0..90_000u32)
-            .flat_map(|i| format!("{} {}\n", i.wrapping_mul(2_654_435_761), i / 7).into_bytes())
+        let words = [
+            "river ", "stone ", "letter ", "garden ", "window ", "summer ", "quiet ", "morning ",
+        ];
+        let mut seed = 1u32;
+        let raw: Vec<_> = (0..200_000)
+            .flat_map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                words[seed as usize % words.len()].bytes()
+            })
             .collect();
         let plan = Plan::new(3, 1, 64 << 20);
         let slot = || -> io::Result<Slot> {
