@@ -119,7 +119,7 @@ For a single regular file of at most 768 KiB with a name of at most 100 UTF-8 by
 
 For selections up to 768 KiB the writer adds 4 KiB for TAR metadata and rounds up to a multiple of 64 KiB. This usually keeps a small input in a single block so matches can span the whole file. Extra headers spill into subsequent blocks. For larger inputs Fast and Balanced target eight blocks, rounding up to multiples of 64 KiB and clamping the block size to 256 KiB–2 MiB. Small keeps the same 4 KiB allowance and 64 KiB rounding up to the existing 2 MiB limit. The larger blocks allow longer matches across files at the cost of fewer parallel jobs on medium inputs. The archive format is unchanged.
 
-The writer keeps at most two blocks per worker in flight and emits them in input order. Fast uses Zstandard level 1. Small uses level 12 with up to four workers. Fast and Balanced allow up to 16 workers. Balanced selects the search effort based on the original file sizes before TAR framing.
+The writer keeps buffers for at most two blocks per worker and emits blocks in input order. A finished block that has to wait for an earlier one keeps only its compressed bytes, unless the first blocks use another level than the rest. They count toward the same limit. Fast uses Zstandard level 1. Small uses level 12 with up to four workers. Fast and Balanced allow up to 16 workers. Balanced selects the search effort based on the original file sizes before TAR framing.
 
 | Balanced input size | Zstandard search |
 |---|---|

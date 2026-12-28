@@ -21,6 +21,15 @@
 - [ ] Confirm memory and throughput on a quiet eight-core host. Existing-archive and immediately-after-creation results differ. Track one-worker and eight-worker cases separately. Continue to keep v7 in the lab.
 - [ ] Validate Windows signing and migration with a trusted certificate and an actual declined prompt. Finish translating engine errors and job history. Review Arabic mixed-script layout with native speakers. Physical Android testing is outside this pass.
 
+## Development · A smaller, faster Small
+
+- [x] [Let similar files share a Small block](benchmarks/shared-blocks/README.md#what-changed). Below 1 GiB, files from 64 KiB to 4 MiB also move next to earlier ones with similar content. The 15 test sets are 1.83% smaller together, and none grew. A single file can take longer to open, because its whole block of up to 4 MiB has to be decoded. In the backup a typical file took 113 instead of 14 milliseconds.
+- [x] [Stop Small's losing models early](benchmarks/shared-blocks/README.md#what-changed). LZMA and PPMd give up on a block once they can no longer win. Photos and sampled byte groupings now get a full search.
+- [x] [Keep workers busy behind a slow block](benchmarks/shared-blocks/README.md#what-changed). Finished blocks now wait without their buffers, for Balanced as well. Creating the 15 sets takes 28 to 31% less time with Small in all. Balanced is about as fast as before.
+- [x] [Restore a selection in the order of its data](benchmarks/shared-blocks/README.md#opening) and decode up to four independent Small blocks of it together. Copies within a single block no longer decode it again. With new archives and the new reader, four of five folders from Small archives opened 35 to 46% faster, and one took 10% longer. With 0.15.1 as the reader, one of the five took almost twice as long.
+- [x] Keep Balanced and Fast archives byte for byte the same as in 0.15.1. The [second search for Balanced blocks](https://github.com/La2o/QuarkFold/blob/perf/balanced-020/benchmarks/balanced-20/README.md) stays on its own branch.
+- [x] Pass all 501 workspace and research tests that run on this PC (ten ignored), Clippy, formatting and the compatibility script with 0.4.0 and 0.5.0. Restore all 15 Small archives byte for byte with 0.15.1 and 0.5.0. The format did not change. The tests also [passed on GitHub](https://github.com/La2o/QuarkFold/actions/runs/52220522807) for Windows, Ubuntu and macOS, together with the Zarr checks.
+
 ## 0.15.1 · Open documents from the folder browser
 
 - [x] [Open local documents](docs/desktop/README.md#open-a-local-document) in the system's default app. On Windows the development build opened a PDF from Downloads. The desktop tests cover a folder containing just one PDF, selection across rows, unsupported files and opening an archive member in both themes at minimum size. The local file stays in place. Archive members still use temporary copies.
