@@ -1,1 +1,11 @@
+// Shortcuts and menus use the first icon, so the app's own keeps the lowest ID.
 1 ICON "../../assets/quarkfold.ico"
+// File types. packaging/windows/associations.nsh refers to these IDs.
+101 ICON "../../assets/types/qfold.ico"
+102 ICON "../../assets/types/zip.ico"
+103 ICON "../../assets/types/7z.ico"
+104 ICON "../../assets/types/rar.ico"
+105 ICON "../../assets/types/cab.ico"
+106 ICON "../../assets/types/tar.ico"
+107 ICON "../../assets/types/package.ico"
+108 ICON "../../assets/types/comic.ico"

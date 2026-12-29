@@ -20,6 +20,8 @@ Current unsigned builds request Windows administrator approval to install or upd
 
 After running Setup, right-click a ZIP and select **Open with → Choose another app → QuarkFold**. Choose **Always** to make QuarkFold the default for ZIP, or **Just once** to try it. Repeat for other extensions you want to change. Setup preserves your current choices.
 
+ZIP, 7Z, RAR, CAB, TAR, QFold, packages such as `.jar` and comic books each have their own icon. A type shows it once it opens with QuarkFold. If you chose QuarkFold in 0.15.1 or earlier, choose it again to replace the older shared icon. Maintainers can redraw the small sizes and replace the large pictures with [make.py](../../tools/icons/make.py).
+
 Windows looks at the last suffix. A file ending in `.tar.gz` shares the Open with list for `.gz`. QuarkFold supports the compressed TAR archive. A standalone gzip stream needs a different reader. Consider **Just once** if you use both.
 
 ## Create or extract from Explorer

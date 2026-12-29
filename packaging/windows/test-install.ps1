@@ -10,10 +10,12 @@ $id = '{E95527F5-874E-424F-8206-DA86763E6888}'
 $menu = "$classes\AllFilesystemObjects\shell\QuarkFold.archive"
 $server = "$classes\CLSID\$id"
 $keys = @($menu, $server)
+# Up to 0.15.1 all types shared this entry. It must keep opening files for people who chose it.
 $prog = 'QuarkFold.Archive'
+$groups = [ordered]@{ QFold = 101; Zip = 102; SevenZip = 103; Rar = 104; Cab = 105; Tar = 106; Package = 107; Comic = 108 }
 $caps = 'Software\QuarkFold\Capabilities'
 $apps = 'HKCU:\Software\RegisteredApplications'
-$owned = @($dir, $shortcut, $arp, "$classes\$prog", "HKCU:\$caps") + $keys
+$owned = @($dir, $shortcut, $arp, "$classes\$prog", "HKCU:\$caps") + $keys + @($groups.Keys | ForEach-Object { "$classes\QuarkFold.$_" })
 foreach ($path in $owned) {
     if (Test-Path -LiteralPath $path) { throw "Existing installation at $path" }
 }
@@ -50,22 +52,55 @@ function Assert-ModernMenu {
     if ((Get-FileHash $desktop).Hash -ne (Get-FileHash "$dir\quarkfold-desktop.exe").Hash) { throw 'Explorer desktop differs' }
 }
 # Check Open with independently of the classic Explorer context menu.
-$types = '.qfold','.zip','.7z','.rar','.tar','.cab','.tgz','.epub','.cbz','.gz','.xz'
+$types = [ordered]@{
+    '.qfold' = 'QFold'; '.q6lab' = 'QFold'; '.zip' = 'Zip'; '.7z' = 'SevenZip'; '.rar' = 'Rar'; '.cab' = 'Cab'
+    '.tar' = 'Tar'; '.tgz' = 'Tar'; '.gz' = 'Tar'; '.xz' = 'Tar'; '.epub' = 'Package'; '.jar' = 'Package'; '.cbz' = 'Comic'; '.cbr' = 'Comic'
+}
+Add-Type -Namespace QuarkFold -Name Icons -MemberDefinition @'
+[DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+public static extern uint ExtractIconExW(string file, int index, IntPtr[] large, IntPtr[] small, uint count);
+[DllImport("user32.dll")]
+public static extern bool DestroyIcon(IntPtr icon);
+'@
+function Assert-Icon([string]$ProgId, [int]$Number) {
+    $value = (Get-Item -LiteralPath "$classes\$ProgId\DefaultIcon").GetValue('')
+    if ($value -ne ('"{0}\quarkfold-desktop.exe",{1}' -f $dir, $Number)) { throw "Wrong icon for $ProgId $value" }
+    $icon = [IntPtr[]]::new(1)
+    [void][QuarkFold.Icons]::ExtractIconExW("$dir\quarkfold-desktop.exe", $Number, $null, $icon, 1)
+    if ($icon[0] -eq [IntPtr]::Zero) { throw "The program has no icon $Number" }
+    [void][QuarkFold.Icons]::DestroyIcon($icon[0])
+}
+# Windows protects the user's own choice per type. Setup must not touch it.
+function Get-UserChoices {
+    foreach ($ext in $types.Keys) {
+        $choice = Get-Item -LiteralPath "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$ext\UserChoice" -ErrorAction SilentlyContinue
+        if ($choice) { "$ext $($choice.GetValue('ProgId')) $($choice.GetValue('Hash'))" } else { "$ext none" }
+    }
+}
+$choices = (Get-UserChoices) -join "`n"
 $zipDefault = (Get-Item 'Registry::HKEY_CLASSES_ROOT\.zip').GetValue('')
 function Assert-Viewer([bool]$Installed) {
     if ((Get-Item 'Registry::HKEY_CLASSES_ROOT\.zip').GetValue('') -ne $zipDefault) { throw 'ZIP default changed' }
+    if (((Get-UserChoices) -join "`n") -ne $choices) { throw 'A default app choice changed' }
     $registered = Get-Item -LiteralPath $apps -ErrorAction SilentlyContinue
     $registration = if ($registered) { $registered.GetValue('QuarkFold') }
     if ($Installed) {
         if ($registration -ne $caps) { throw 'Missing Default Apps registration' }
-        $command = (Get-Item -LiteralPath "$classes\$prog\shell\open\command").GetValue('')
-        if ($command -ne ('"{0}\quarkfold-desktop.exe" "%1"' -f $dir)) { throw 'Invalid viewer command' }
+        foreach ($progId in @($prog) + @($groups.Keys | ForEach-Object { "QuarkFold.$_" })) {
+            $command = (Get-Item -LiteralPath "$classes\$progId\shell\open\command").GetValue('')
+            if ($command -ne ('"{0}\quarkfold-desktop.exe" "%1"' -f $dir)) { throw "Invalid viewer command for $progId" }
+        }
+        Assert-Icon $prog 0
+        foreach ($group in $groups.Keys) { Assert-Icon "QuarkFold.$group" (-$groups[$group]) }
         $advertised = Get-Item -LiteralPath "HKCU:\$caps\FileAssociations"
     } elseif ($registration) { throw 'Stale Default Apps registration' }
-    foreach ($ext in $types) {
+    foreach ($ext in $types.Keys) {
+        $progId = "QuarkFold.$($types[$ext])"
         $key = Get-Item -LiteralPath "$classes\$ext\OpenWithProgids" -ErrorAction SilentlyContinue
-        if ([bool]($key -and $key.GetValueNames().Contains($prog)) -ne $Installed) { throw "Wrong Open with entry for $ext" }
-        if ($Installed -and (($advertised.GetValue($ext) -eq $prog) -ne ($ext -notin '.gz','.xz'))) { throw "Wrong capability for $ext" }
+        # Exactly one entry, also after replacing the shared one.
+        $entries = @(if ($key) { $key.GetValueNames() -like 'QuarkFold.*' }) -join ' '
+        if ($entries -ne $(if ($Installed) { $progId } else { '' })) { throw "Wrong Open with entry for $ext $entries" }
+        if ($Installed -and (($advertised.GetValue($ext) -eq $progId) -ne ($ext -notin '.gz','.xz'))) { throw "Wrong capability for $ext" }
     }
 }
 # Install the published predecessor in this empty runner profile first.
@@ -80,6 +115,13 @@ $baseline = Join-Path $env:RUNNER_TEMP 'qfold-060.exe'
 Copy-Item -LiteralPath "$dir\quarkfold.exe" -Destination $baseline
 if ((Get-FileHash $baseline).Hash -ne '6a608d41a5fa42d7590f524fb8cd89f1cc68dec2f00b1d2fcddd5ebf1ad4a764') {
     throw 'Incorrect baseline CLI'
+}
+# 0.6.0 predates Open with. Add the shared entry that 0.15.1 left for every type.
+foreach ($ext in $types.Keys) {
+    $key = "$classes\$ext\OpenWithProgids"
+    # Forcing an existing key would empty it.
+    if (-not (Test-Path -LiteralPath $key)) { [void](New-Item -Path $key -Force) }
+    [void](New-ItemProperty -LiteralPath $key -Name $prog -Value '' -PropertyType String)
 }
 # Simulate the requesting process and require the actual relaunch. Waiting on
 # the whole process tree here would also wait for the reopened desktop.
