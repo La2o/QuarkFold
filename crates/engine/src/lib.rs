@@ -482,7 +482,7 @@ pub struct Summary {
 
 /// The form in which names are compared. Windows folds letter by letter, while
 /// the lower case of a whole string depends on the place of a Greek sigma.
-fn fold(name: &str) -> String {
+pub fn fold(name: &str) -> String {
     // ASCII is already NFC. Avoid the slower path for common names.
     if name.is_ascii() {
         name.to_ascii_lowercase()

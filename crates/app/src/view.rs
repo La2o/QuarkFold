@@ -8,6 +8,7 @@ mod compare;
 mod completion;
 mod dialogs;
 mod edit;
+mod in_place;
 mod links;
 mod password;
 mod picker;
@@ -28,7 +29,8 @@ pub(super) use browser::Column;
 pub(super) use compare::Compare;
 pub(super) use completion::Completion;
 use dialogs::{action_row, dialog, dialog_title, progress, result_table, selection};
-pub(super) use edit::Editor;
+pub(super) use edit::{Editor, dropped_files};
+pub(super) use in_place::{OldCopy, Undo};
 pub(super) use password::PasswordPrompt;
 pub(super) use picker::Picker;
 pub(super) use presets::PresetPreview;
@@ -306,6 +308,7 @@ impl App {
         {
             self.clear_selection();
         }
+        self.edit_keys(ctx);
         let c = Palette::new(self.dark);
         TopBottomPanel::top("tools")
             .show_separator_line(false)
@@ -628,7 +631,8 @@ impl App {
                     let width = (ui.available_width()
                         - 402.
                         - if self.selected.is_empty() { 0. } else { 160. }
-                        - if self.destination.is_some() { 90. } else { 0. })
+                        - if self.destination.is_some() { 90. } else { 0. }
+                        - self.undo_width(ui))
                     .max(80.);
                     ui.allocate_ui(vec2(width, 30.), |ui| {
                         let message = messages::status(ctx, &self.message);
@@ -640,6 +644,7 @@ impl App {
                     {
                         self.browse(p.clone());
                     }
+                    self.undo_link(ui);
                     ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
                         let idle = self.can_update();
                         self.updates.button(ui, idle);
@@ -661,7 +666,13 @@ impl App {
                         } else {
                             format!("{items}  {total}    ·    {selected}  {count}")
                         };
-                        ui.label(RichText::new(counts).size(13.).color(c.muted));
+                        let font = FontId::proportional(13.);
+                        let counts = ui.painter().layout_no_wrap(counts, font, c.muted);
+                        // The links beside the message can need the space.
+                        let gap = ui.spacing().item_spacing.x;
+                        if counts.size().x <= ui.available_width() + gap {
+                            ui.label(counts);
+                        }
                     });
                 });
             });
@@ -759,7 +770,11 @@ impl App {
         self.preview_panel(ctx, c);
         CentralPanel::default()
             .frame(Frame::new().fill(c.surface))
-            .show(ctx, |ui| self.table(ctx, ui));
+            .show(ctx, |ui| {
+                let area = ui.max_rect();
+                self.table(ctx, ui);
+                self.drop_zone(ctx, area);
+            });
     }
 
     fn begin_member(&mut self, ctx: &Context, index: usize) {
@@ -881,7 +896,12 @@ impl App {
             && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A))
         {
             self.selected = if hierarchy && self.archive.is_some() {
-                (0..self.rows.len()).collect()
+                let folders = if self.editing().is_some() {
+                    self.tree.implied()
+                } else {
+                    0
+                };
+                (0..self.rows.len() + folders).collect()
             } else {
                 indices.iter().copied().collect()
             };
@@ -890,8 +910,15 @@ impl App {
         let mut local_to_open = None;
         let mut member_to_open = None;
         let mut expand = None;
+        // Changes to the archive work on folders without an entry as well.
+        let editing = self.editing().is_some();
+        let mut change = None;
+        let drag = edit::drag_position(ctx).filter(|_| {
+            let held = |i: &InputState| !i.raw.hovered_files.is_empty();
+            editing && ctx.input(|i| held(i) || !i.raw.dropped_files.is_empty())
+        });
         ui.spacing_mut().item_spacing.y = 0.;
-        ScrollArea::vertical()
+        let shown = ScrollArea::vertical()
             .id_salt((&self.folder, &self.archive))
             .auto_shrink([false, false])
             .show_rows(ui, 34., indices.len(), |ui, range| {
@@ -905,6 +932,7 @@ impl App {
                     let idx = indices[visible];
                     let e = self.tree.entry(&self.rows, idx);
                     let member = idx < self.rows.len();
+                    let selectable = member || editing;
                     let packed = self.archive.is_some();
                     let name = if hierarchy {
                         tree::leaf(&e.name, packed)
@@ -943,6 +971,20 @@ impl App {
                     res.widget_info(|| {
                         WidgetInfo::labeled(WidgetType::SelectableLabel, true, name)
                     });
+                    if editing {
+                        if res.secondary_clicked() && !self.selected.contains(&idx) {
+                            self.selected = [idx].into();
+                            self.anchor = Some(visible);
+                        }
+                        let count = self.selected.len();
+                        res.context_menu(|ui| {
+                            let mode = Self::row_menu(ui, Some(count));
+                            change = change.or(mode.map(|mode| (mode, Some(idx))));
+                        });
+                        if drag.is_some_and(|at| r.contains(at)) {
+                            self.drop_into = Some(edit::folder_of(e));
+                        }
+                    }
                     let p = ui.painter();
                     if self.selected.contains(&idx) {
                         p.rect_filled(r.shrink2(vec2(6., 1.)), 7., c.pale);
@@ -1082,7 +1124,7 @@ impl App {
                         );
                     }
                     let mut activate = false;
-                    if member && res.clicked_by(PointerButton::Primary)
+                    if selectable && res.clicked_by(PointerButton::Primary)
                         && ctx.input(|i| i.modifiers == Modifiers::NONE)
                         && let Some(pos) = res.interact_pointer_pos()
                     {
@@ -1097,11 +1139,11 @@ impl App {
                         }
                     }
                     if branch
-                        && ((!member && res.clicked()) || (packed && activate))
+                        && ((!selectable && res.clicked()) || (packed && activate))
                     {
                         expand = Some(idx);
                     }
-                    if member && res.clicked() {
+                    if selectable && res.clicked() {
                         let mods = ctx.input(|i| i.modifiers);
                         if !mods.command {
                             self.selected.clear();
@@ -1113,11 +1155,20 @@ impl App {
                                 indices[a.min(visible)..=a.max(visible)]
                                     .iter()
                                     .copied()
-                                    .filter(|&i| i < self.rows.len()),
+                                    .filter(|&i| editing || i < self.rows.len()),
                             );
                         } else {
                             if !self.selected.insert(idx) {
                                 self.selected.remove(&idx);
+                                if packed {
+                                    // A selected folder takes its contents
+                                    // along, and those of a folded one are
+                                    // out of sight.
+                                    self.selected.retain(|&i| {
+                                        let other = self.tree.entry(&self.rows, i);
+                                        !tree::nested(&e.name, &other.name)
+                                    });
+                                }
                             }
                             self.anchor = Some(visible);
                         }
@@ -1157,6 +1208,19 @@ impl App {
                     }
                 }
             });
+        if editing {
+            let mut rest = shown.inner_rect;
+            rest.min.y += shown.content_size.y;
+            if rest.height() > 0. {
+                ui.interact(rest, ui.id().with("below-rows"), Sense::click())
+                    .context_menu(|ui| change = Self::row_menu(ui, None).map(|mode| (mode, None)));
+            }
+        }
+        if let Some((mode, row)) = change {
+            let folder = row.map(|id| edit::folder_of(self.tree.entry(&self.rows, id)));
+            let folder = folder.unwrap_or_default();
+            self.open_editor(mode, true, folder);
+        }
         if let Some(id) = expand {
             self.toggle_branch(id);
         }
@@ -1816,6 +1880,8 @@ fn logo_opens_creator_credit_at_compact_and_normal_widths() {
     }
 }
 
+#[cfg(test)]
+mod edit_tests;
 #[cfg(test)]
 mod member_ui;
 #[cfg(test)]

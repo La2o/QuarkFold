@@ -420,7 +420,13 @@ fn build(
         };
         let mut file = BufWriter::with_capacity(256 << 10, target);
         match format {
-            Zip => write_zip(&mut file, &sources, job)?,
+            Zip => {
+                let comment = match edits {
+                    Some((archive, _)) => ZipArchive::new(File::open(archive)?)?.comment().into(),
+                    None => Box::default(),
+                };
+                write_zip(&mut file, &sources, comment, job)?;
+            }
             Seven => seven::write(&mut file, &sources, job)?,
             Qf => {
                 let mut write = |out: &mut dyn Write| {
@@ -718,12 +724,18 @@ fn zip_entry<W: Write + Seek>(zip: &mut ZipWriter<W>, s: &Source, job: &Job) -> 
     Ok(())
 }
 
-fn write_zip(out: impl Write + Seek, sources: &[Source], job: &Job) -> Result<()> {
+fn write_zip(
+    out: impl Write + Seek,
+    sources: &[Source],
+    comment: Box<[u8]>,
+    job: &Job,
+) -> Result<()> {
     ensure!(
         job.password().is_none() || sources.iter().any(|s| !s.entry.dir),
         "ZIP cannot encrypt folder names. Add a file or use 7Z."
     );
     let mut zip = ZipWriter::new(out);
+    zip.set_raw_comment(comment)?;
     let threads = job.options.threads.min(sources.len());
     // Merge independent ZIP streams in input order. Large entries stay on the streaming path.
     let pool = if threads > 1 {

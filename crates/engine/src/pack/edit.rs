@@ -205,7 +205,7 @@ pub(super) fn plan(
 ) -> Result<(Vec<Source>, Index)> {
     let actions = actions(changes)?;
     let tree = workspace.join("contents");
-    let modes = crate::read::extract_with_modes(archive, &tree, job)?;
+    let (modes, mut stored) = crate::read::extract_with_modes(archive, &tree, job)?;
     job.unpacked.store(true, Relaxed);
     let mut roots = fs::read_dir(&tree)?
         .map(|item| item.map(|v| v.path()))
@@ -219,7 +219,13 @@ pub(super) fn plan(
     let mut missing = names(&actions);
     let folders = folders(changes);
     for mut source in existing {
-        source.mode = modes.get(&fold(&source.entry.name)).copied();
+        let key = fold(&source.entry.name);
+        source.mode = modes.get(&key).copied();
+        // On many drives, folders whose names differ only in case became one.
+        // In the archive they stay apart.
+        if let Some(name) = stored.remove(&key) {
+            source.entry.name = name;
+        }
         if let Some(name) = relocate(&source.entry.name, &actions, &mut missing)
             && !(source.entry.dir && folders.contains(name.as_str()))
         {

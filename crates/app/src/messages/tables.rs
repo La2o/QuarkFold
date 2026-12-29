@@ -260,6 +260,15 @@ pub(super) const APP: &[&str] = &[
     "Could not start the verified installer",
     "Close other QuarkFold jobs and retry",
     "Use the installer for this copy",
+    "Archive saved",
+    "Renamed to {0}",
+    "Deleted {0} from the archive",
+    "Deleted {0} items from the archive",
+    "Added {0} to the archive",
+    "Added {0} items to the archive",
+    "The last change was undone",
+    "The previous version was kept as {0}",
+    "{0} is in use. QuarkFold will try again to remove it.",
 ];
 
 /// The last field is another message.

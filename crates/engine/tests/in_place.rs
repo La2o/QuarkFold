@@ -446,3 +446,64 @@ fn edits_below_a_renamed_folder_use_the_original_path() -> Result {
     }
     Ok(())
 }
+
+/// A ZIP of stored files without folder entries, as other programs write it.
+fn plain_zip(archive: &Path, names: &[&str], comment: &[u8]) -> Result {
+    let mut zip = zip::ZipWriter::new(fs::File::create(archive)?);
+    zip.set_raw_comment(comment.into())?;
+    for name in names {
+        zip.start_file(*name, zip::write::SimpleFileOptions::default())?;
+        std::io::Write::write_all(&mut zip, name.as_bytes())?;
+    }
+    zip.finish()?;
+    Ok(())
+}
+
+#[test]
+fn a_zip_keeps_its_comment() -> Result {
+    let dir = tempfile::tempdir()?;
+    let archive = dir.path().join("a.zip");
+    let output = dir.path().join("b.zip");
+    let comment = b"About this archive \xff";
+    plain_zip(&archive, &["a", "b"], comment)?;
+    edit(&archive, &output, &remove("a"), &Job::default())?;
+    let new = zip::ZipArchive::new(fs::File::open(&output)?)?;
+    assert_eq!(new.comment(), comment);
+    Ok(())
+}
+
+/// Drives that keep such names apart refuse the edit.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn folders_that_differ_only_in_case_stay_apart() -> Result {
+    let dir = tempfile::tempdir()?;
+    let job = Job::default();
+    let archive = dir.path().join("a.zip");
+    plain_zip(
+        &archive,
+        &["Trip/a", "trip/b", "Trip/x/c", "trip/X/d", "e"],
+        b"",
+    )?;
+    let rename = Edits {
+        rename: vec![("trip".into(), "Holiday".into())],
+        ..Edits::default()
+    };
+    let output = dir.path().join("b.zip");
+    for (changes, expected) in [
+        (remove("Trip"), &["e", "trip/X/d", "trip/b"][..]),
+        (remove("trip"), &["Trip/a", "Trip/x/c", "e"]),
+        (remove("e"), &["Trip/a", "Trip/x/c", "trip/X/d", "trip/b"]),
+        (
+            rename,
+            &["Holiday/X/d", "Holiday/b", "Trip/a", "Trip/x/c", "e"],
+        ),
+    ] {
+        edit(&archive, &output, &changes, &job)?;
+        let files = list(&output, &job)?.into_iter().filter(|e| !e.dir);
+        let mut files: Vec<_> = files.map(|e| e.name).collect();
+        files.sort();
+        assert_eq!(files, expected);
+        fs::remove_file(&output)?;
+    }
+    Ok(())
+}

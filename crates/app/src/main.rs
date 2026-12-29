@@ -132,6 +132,14 @@ struct App {
     member_preview: view::MemberPreview,
     member_prompt: Option<Member>,
     editor: Option<view::Editor>,
+    /// The editor of the change that is being saved, in case that fails.
+    unsaved: Option<view::Editor>,
+    /// The archive from before the last change. Gone when the archive is left.
+    undo: Option<view::Undo>,
+    /// Older ones that another program kept in use.
+    old_copies: Vec<view::OldCopy>,
+    /// The folder of the archive under files that are held over the window.
+    drop_into: Option<String>,
     rows: Vec<Entry>,
     last_row_click: Option<(usize, Pos2, f64)>,
     tree: view::Tree,
@@ -224,6 +232,10 @@ impl App {
             member_preview: Default::default(),
             member_prompt: None,
             editor: None,
+            unsaved: None,
+            undo: None,
+            old_copies: Vec::new(),
+            drop_into: None,
             rows: vec![],
             last_row_click: None,
             tree: Default::default(),
@@ -291,6 +303,7 @@ impl App {
         self.destination = None;
         self.space = None;
         self.secret = None;
+        self.unsaved = None;
         self.scroll_to = None;
         self.batch.reset();
         self.update.reset();
@@ -325,11 +338,42 @@ impl App {
         self.reset();
         self.folder = dir;
         self.archive = None;
+        let notice = self.leave_undo();
         self.archive_stamp = None;
         self.archive_indexed = false;
         self.archive_protected = false;
         self.rows = rows;
-        self.message = "Ready".into();
+        self.message = notice.unwrap_or_else(|| "Ready".into());
+    }
+    /// Returns what the user has to know about a copy for Undo.
+    fn show_archive(
+        &mut self,
+        path: PathBuf,
+        rows: Vec<Entry>,
+        indexed: bool,
+        protected: bool,
+    ) -> Option<String> {
+        let stamp = Self::archive_stamp(&path);
+        // Reading the same file again does not leave the archive. Some
+        // ZIP files list their names without the password.
+        let same = self.archive.as_ref() == Some(&path);
+        let secret = self
+            .secret
+            .take()
+            .filter(|_| same && self.archive_stamp == stamp);
+        self.keep_copy(&path);
+        // Undo cannot bring back what another program has changed.
+        let stays = same && self.undo.as_ref().is_none_or(view::Undo::fits);
+        let notice = if stays { None } else { self.leave_undo() };
+        self.reset();
+        self.remember(&path);
+        self.rows = rows;
+        self.archive_stamp = stamp;
+        self.archive = Some(path);
+        self.archive_indexed = indexed;
+        self.archive_protected = protected || secret.is_some();
+        self.secret = secret;
+        notice
     }
     fn remember(&mut self, path: &Path) {
         self.recent.retain(|p| p != path);
@@ -594,23 +638,11 @@ impl App {
                 self.message = "File opened in the default app.".into();
             }
             Ok(Done::Open(p, rows, indexed)) => {
-                let stamp = Self::archive_stamp(&p);
-                // Reading the same file again does not leave the archive. Some
-                // ZIP files list their names without the password.
-                let secret = self
-                    .secret
-                    .take()
-                    .filter(|_| self.archive.as_ref() == Some(&p) && self.archive_stamp == stamp);
-                self.reset();
-                self.remember(&p);
-                self.rows = rows;
-                self.archive_stamp = stamp;
-                self.archive = Some(p);
-                self.archive_indexed = indexed;
-                self.archive_protected = protected || secret.is_some();
-                self.secret = secret;
+                let notice = self.show_archive(p, rows, indexed, protected);
                 self.keep_password(reads.as_deref(), password.as_ref());
-                self.message = if indexed {
+                self.message = if let Some(notice) = notice {
+                    notice
+                } else if indexed {
                     "Indexed archive   ·   Select items to extract".into()
                 } else {
                     "Viewing archive".into()
@@ -731,11 +763,17 @@ impl App {
     }
     fn extract_task(&self, archive: PathBuf, output: PathBuf) -> Task {
         if self.extracting_selection() && self.archive.as_ref() == Some(&archive) {
-            let names = self
-                .selected
-                .iter()
-                .map(|&i| self.rows[i].name.clone())
-                .collect();
+            let mut names = Vec::new();
+            for &i in &self.selected {
+                if let Some(row) = self.rows.get(i) {
+                    names.push(row.name.clone());
+                    continue;
+                }
+                // The archive has no entry for this folder, only its contents.
+                let below = format!("{}/", self.tree.entry(&self.rows, i).name);
+                let inside = self.rows.iter().filter(|e| e.name.starts_with(&below));
+                names.extend(inside.map(|e| e.name.clone()));
+            }
             Task::ExtractSelected(archive, output, names)
         } else {
             Task::Extract(archive, output)
@@ -878,13 +916,10 @@ impl eframe::App for App {
             self.drives = drives::roots();
         }
         if self.browser_ready() && !self.queue.showing() {
-            let dropped = ctx.input(|i| {
-                i.raw
-                    .dropped_files
-                    .iter()
-                    .filter_map(|f| f.path.clone())
-                    .collect::<Vec<_>>()
-            });
+            let mut dropped = view::dropped_files(ctx);
+            if self.takes_files() {
+                dropped.clear(); // They go into the open archive.
+            }
             if dropped.len() == 1 && dropped[0].is_file() && Format::detect(&dropped[0]).is_ok() {
                 self.start(ctx, Task::Open(dropped[0].clone()));
             } else if !dropped.is_empty() {

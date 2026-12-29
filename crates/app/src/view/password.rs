@@ -75,10 +75,15 @@ impl PasswordPrompt {
                 }
                 ui.colored_label(c.amber, tr(ui.ctx(), "Saves a temporary copy without password protection."));
             }
-            if let Task::Edit(path, ..) = &self.task
-                && let Ok(format) = Format::detect(path)
-            {
-                ui.colored_label(c.amber, tr(ui.ctx(), edit::protected_notice(format, true)));
+            let warning = match &self.task {
+                Task::Edit(path, ..) => {
+                    edit::editable(path).map(|format| edit::protected_notice(format, true))
+                }
+                Task::Module(work) => work.warning,
+                _ => None,
+            };
+            if let Some(warning) = warning {
+                edit::note(ui, tr(ui.ctx(), warning), 14., c.amber);
                 ui.add_space(6.);
             }
             if creating {
@@ -202,6 +207,7 @@ impl App {
                 } else {
                     let stopped = match &prompt.task {
                         Task::Module(work) => work.stopped,
+                        Task::Edit(..) => Self::edit_stopped,
                         _ => Self::report_stopped,
                     };
                     let reason = match end {

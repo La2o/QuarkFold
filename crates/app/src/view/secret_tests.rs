@@ -130,8 +130,8 @@ fn protected_archives_can_be_edited_with_one_password() -> anyhow::Result<()> {
         assert!(app.editor.is_some(), "{ext}");
         let output = settled(&mut app, &ctx);
         visible_label(&output, "Save as new archive…");
-        assert_eq!(shown(&output, "gets the same password"), ext != "zip");
-        assert_eq!(shown(&output, "Current QFold archives"), ext == "qfold");
+        assert_eq!(shown(&output, "The password stays the same"), ext != "zip");
+        assert_eq!(shown(&output, "Older QFold archives"), ext == "qfold");
         app.editor = None;
 
         let added = dir.path().join("added.txt");

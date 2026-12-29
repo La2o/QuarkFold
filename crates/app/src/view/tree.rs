@@ -9,6 +9,8 @@ pub(crate) struct Tree {
     children: HashMap<usize, Vec<usize>>,
     roots: Vec<usize>,
     expanded: HashSet<usize>,
+    /// Folders to unfold in the next list, which can have other numbers.
+    pub(super) unfold: Option<HashSet<String>>,
     loaded: HashSet<usize>,
     pub(super) guides: Vec<(usize, u32)>,
 }
@@ -25,8 +27,22 @@ pub(super) fn leaf(name: &str, archive: bool) -> &str {
     split(name, archive).map_or(name, |(_, leaf)| leaf)
 }
 
+/// Whether one of two paths in an archive lies below the other.
+pub(super) fn nested(a: &str, b: &str) -> bool {
+    let (a, b) = (a.trim_end_matches('/'), b.trim_end_matches('/'));
+    let (above, below) = if a.len() < b.len() { (a, b) } else { (b, a) };
+    let rest = below.strip_prefix(above);
+    rest.is_some_and(|rest| rest.starts_with('/'))
+}
+
 impl Tree {
-    pub(super) fn entry<'a>(&'a self, entries: &'a [Entry], id: usize) -> &'a Entry {
+    /// How many folders exist only as a part of longer names. Their numbers
+    /// follow those of the entries.
+    pub(super) fn implied(&self) -> usize {
+        self.implied.len()
+    }
+
+    pub(crate) fn entry<'a>(&'a self, entries: &'a [Entry], id: usize) -> &'a Entry {
         entries
             .get(id)
             .unwrap_or_else(|| &self.implied[id - entries.len()])
@@ -34,6 +50,11 @@ impl Tree {
 
     pub(super) fn open(&self, id: usize) -> bool {
         self.expanded.contains(&id)
+    }
+
+    pub(super) fn unfolded<'a>(&'a self, rows: &'a [Entry]) -> impl Iterator<Item = &'a str> {
+        let ids = self.expanded.iter();
+        ids.map(|&id| self.entry(rows, id).name.as_str())
     }
 
     pub(super) fn branch(&self, id: usize, archive: bool) -> bool {
@@ -111,7 +132,17 @@ impl Tree {
                 list[n..].reverse();
             }
         }
-        if first && archive && self.roots.len() == 1 && self.children.contains_key(&self.roots[0]) {
+        if let Some(names) = self.unfold.take() {
+            let entry = |i: usize| rows.get(i).unwrap_or_else(|| &self.implied[i - rows.len()]);
+            let folders = self.children.keys().copied();
+            self.expanded = folders
+                .filter(|&i| names.contains(entry(i).name.trim_end_matches('/')))
+                .collect();
+        } else if first
+            && archive
+            && self.roots.len() == 1
+            && self.children.contains_key(&self.roots[0])
+        {
             self.expanded.insert(self.roots[0]);
         }
     }

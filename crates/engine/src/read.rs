@@ -110,21 +110,25 @@ pub fn extract(path: &Path, output: &Path, job: &Job) -> Result<Summary> {
     staged(output, job, |scan| scan.run(path))
 }
 
-/// Extract for an edit. Returns the Unix permissions of ZIP entries by folded
-/// name, because the extracted files do not have all of them.
+/// Extract for an edit. Returns the Unix permissions of ZIP entries and the
+/// exact names of entries that were read in order, both by folded name. The
+/// extracted files do not have all of them.
 pub(crate) fn extract_with_modes(
     path: &Path,
     output: &Path,
     job: &Job,
-) -> Result<HashMap<String, u32>> {
+) -> Result<(HashMap<String, u32>, HashMap<String, String>)> {
     let mut modes = HashMap::new();
+    let mut names = HashMap::new();
     staged(output, job, |scan| {
         scan.modes = Some(HashMap::new());
+        scan.exact = Some(HashMap::new());
         let summary = scan.run(path)?;
         modes = scan.modes.take().unwrap_or_default();
+        names = scan.exact.take().unwrap_or_default();
         Ok(summary)
     })?;
-    Ok(modes)
+    Ok((modes, names))
 }
 
 /// Extract for a repack. Returns what the extracted files do not show.
@@ -422,6 +426,8 @@ struct Scan<'a> {
     indexed: bool,
     index: Index,
     modes: Option<HashMap<String, u32>>,
+    /// Names as the archive spells them.
+    exact: Option<HashMap<String, String>>,
     kept: Option<Kept>,
 }
 impl<'a> Scan<'a> {
@@ -444,6 +450,7 @@ impl<'a> Scan<'a> {
                 Index::default()
             },
             modes: None,
+            exact: None,
             kept: None,
         }
     }
@@ -578,6 +585,9 @@ impl<'a> Scan<'a> {
         self.index.register(&entry, self.job)?;
         if let Some(kept) = &mut self.kept {
             kept.add(clean, dir, metadata.0);
+        }
+        if let Some(names) = &mut self.exact {
+            names.insert(fold(clean), clean.to_owned());
         }
         self.job.file_item(
             self.index.names.len() - 1,

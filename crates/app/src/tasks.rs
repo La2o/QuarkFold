@@ -39,7 +39,7 @@ pub enum Task {
     Repair(PathBuf, PathBuf, PathBuf),
     Bench(Vec<PathBuf>),
     Save(Arc<engine::VerifiedArchives>, PathBuf),
-    #[allow(dead_code)] // For the batch, update, repack and preview modules.
+    /// For the modules of the window.
     Module(Box<Work>),
 }
 
@@ -100,10 +100,11 @@ pub struct Work {
     pub action: &'static str,
     pub decline: Option<&'static str>,
     pub note: Option<&'static str>,
+    /// What to know before entering the password.
+    pub warning: Option<&'static str>,
 }
 
 impl Work {
-    #[allow(dead_code)] // See Task::Module.
     pub fn new(
         label: &'static str,
         archive: PathBuf,
@@ -121,6 +122,7 @@ impl Work {
             action: "Continue",
             decline: None,
             note: None,
+            warning: None,
         }
     }
 }
@@ -235,6 +237,7 @@ impl Running {
         let reads = task.reads().map(Path::to_owned);
         let (detail, stopped) = match &task {
             Task::Module(work) => (work.detail.clone(), work.stopped),
+            Task::Edit(..) => (String::new(), crate::App::edit_stopped as _),
             _ => (String::new(), crate::App::report_stopped as _),
         };
         let label = match &task {

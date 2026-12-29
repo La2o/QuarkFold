@@ -522,6 +522,8 @@ impl App {
         self.queue.prompting = false;
         self.password_prompt = None;
         self.secret = None;
+        self.unsaved = None;
+        self.leave_undo();
         self.batch.close();
         self.update.close();
         self.repack.close();
