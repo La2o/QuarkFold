@@ -213,7 +213,7 @@ impl Blocks {
         compared: &mut u64,
         job: &Job,
     ) -> Result<bool> {
-        let mut input = File::open(source)?;
+        let mut input = open_source(source)?;
         let mut bytes = Vec::new();
         let mut done = first.len() as u64;
         Read::by_ref(&mut input)
@@ -564,7 +564,7 @@ fn known(
         job.check()?;
         let source = &added[i];
         let mut start = Vec::new();
-        File::open(&source.path)?
+        open_source(&source.path)?
             .take(v5::INLINE)
             .read_to_end(&mut start)?;
         let key = (source.entry.size, crc32fast::hash(&start));

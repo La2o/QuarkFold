@@ -76,6 +76,25 @@ impl Difference {
     }
 }
 
+/// One button for each group of paths, with its size. Empty groups are disabled.
+pub(super) fn tabs(
+    ui: &mut Ui,
+    groups: &[(&str, Color32)],
+    counts: &[usize],
+    selected: &mut usize,
+) {
+    ui.spacing_mut().button_padding = vec2(7., 5.);
+    for (i, (&(label, color), &n)) in groups.iter().zip(counts).enumerate() {
+        let text = format!("{}  {n}", tr(ui.ctx(), label));
+        let active = n > 0 && i == *selected;
+        let ink = if active { Color32::WHITE } else { color };
+        let button = Button::new(RichText::new(text).color(ink)).selected(active);
+        if ui.add_enabled(n > 0, button).clicked() {
+            *selected = i;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Report {
     groups: [Vec<Difference>; 4],
@@ -136,22 +155,8 @@ impl Report {
             ("Unverified", c.muted),
         ];
         rtl::wrapped(ui, |ui| {
-            ui.spacing_mut().button_padding = vec2(7., 5.);
-            for (i, (label, color)) in categories.into_iter().enumerate() {
-                let n = self.groups[i].len();
-                let text = format!("{}  {n}", tr(ui.ctx(), label));
-                let selected = n > 0 && i == self.selected;
-                let ink = if selected { Color32::WHITE } else { color };
-                if ui
-                    .add_enabled(
-                        n > 0,
-                        Button::new(RichText::new(text).color(ink)).selected(selected),
-                    )
-                    .clicked()
-                {
-                    self.selected = i;
-                }
-            }
+            let counts = self.groups.each_ref().map(Vec::len);
+            tabs(ui, &categories, &counts, &mut self.selected);
         });
         if self.groups[..3].iter().all(Vec::is_empty) {
             ui.label(tr(ui.ctx(), "No differences in names, types or sizes."));

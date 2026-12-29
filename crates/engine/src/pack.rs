@@ -38,6 +38,11 @@ struct Source {
     unpacked: bool,
 }
 
+/// The system's message about a file in use or without access does not name it.
+fn open_source(path: &Path) -> Result<File> {
+    File::open(path).with_context(|| path.display().to_string())
+}
+
 fn scan_link(path: &Path, meta: &fs::Metadata, job: &Job) -> Result<Option<String>> {
     match job.options.links {
         LinkPolicy::Reject => anyhow::bail!(

@@ -525,3 +525,33 @@ fn links_are_reported_and_never_count_as_deleted() -> Result {
     assert!(format!("{error:#}").contains("is a link"), "{error:#}");
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn a_file_in_use_is_named() -> Result {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir()?;
+    let job = Job::default();
+    let data = dir.path().join("data");
+    fs::create_dir(&data)?;
+    let sources = [data.clone()];
+    // Small, larger and possibly equal files are opened in different places.
+    for size in [10, 70_000, 3_000_000] {
+        for twin in [false, true] {
+            fs::write(data.join("held.bin"), vec![7; size])?;
+            fs::write(data.join("other.bin"), vec![7; size + usize::from(!twin)])?;
+            let held = fs::File::options()
+                .read(true)
+                .share_mode(0)
+                .open(data.join("held.bin"))?;
+            let archive = dir.path().join(format!("{size}-{twin}.qfold"));
+            let error = create(&archive, &sources, &job).err().unwrap();
+            assert!(
+                format!("{error:#}").contains("held.bin"),
+                "{size} {twin}: {error:#}"
+            );
+            drop(held);
+        }
+    }
+    Ok(())
+}

@@ -243,6 +243,8 @@ pub(super) const APP: &[&str] = &[
     "Test passed   ·   {0} entries   ·   {1}",
     "Settings folder unavailable",
     "Comparison stopped",
+    "{0} was not found. Check that its drive is connected.",
+    "{0} is in the backup, but not in {1}. Choose the folder that holds everything in this backup. If it was deleted, remove it from the backup with Edit archive first.",
     "Choose an item below the drive root",
     "Choose a file or folder",
     "Choose an archive to extract.",

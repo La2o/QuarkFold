@@ -97,10 +97,10 @@ impl Recipe {
         }
     }
 
-    pub(super) fn reader<'a>(&'a self, s: &Source, job: &'a Job) -> io::Result<impl Read + 'a> {
+    pub(super) fn reader<'a>(&'a self, s: &Source, job: &'a Job) -> Result<impl Read + 'a> {
         Ok(RecipeReader {
             source: if self.operations.iter().any(|op| op.origin.is_none()) {
-                Some(File::open(&s.path)?)
+                Some(open_source(&s.path)?)
             } else {
                 None
             },
@@ -150,7 +150,7 @@ fn scan_small(
     known_ordinary: impl FnOnce(Digest32) -> bool,
 ) -> Result<Fingerprint> {
     let mut data = vec![0; s.entry.size as usize];
-    let mut input = Tracked(File::open(&s.path)?, job);
+    let mut input = Tracked(open_source(&s.path)?, job);
     input.read_exact(&mut data)?;
     ensure!(
         input.read(&mut [0])? == 0,
@@ -188,7 +188,7 @@ fn scan_large(
 ) -> Result<Option<Digest32>> {
     let mut digest = hash.then(Sha256::new);
     let mut seen = 0;
-    let file = Tracked(File::open(&s.path)?, job).take(s.entry.size + 1);
+    let file = Tracked(open_source(&s.path)?, job).take(s.entry.size + 1);
     for part in StreamCDC::new(file, target / 4, target, target * 4) {
         job.check()?;
         let part = part?;
@@ -261,8 +261,8 @@ fn refine_edges(recipe: &mut Recipe, current: &Source, sources: &[Source]) -> Re
         return Ok(());
     }
 
-    let mut old = File::open(&base.path)?;
-    let mut new = File::open(&current.path)?;
+    let mut old = open_source(&base.path)?;
+    let mut new = open_source(&current.path)?;
     let mut buffers = vec![0; 2 * left.max(right) as usize];
     let mut compare = |x, y, len: u64, reverse: bool| -> io::Result<u32> {
         if len < MIN as u64 {

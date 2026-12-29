@@ -184,11 +184,13 @@ pub(super) fn crumbs(
         .ancestors()
         .filter(|node| !node.as_os_str().is_empty())
     {
-        let text = p.layout_no_wrap(
+        let mut job = text::LayoutJob::simple_singleline(
             filename(node),
             FontId::proportional(14.),
             if parts.is_empty() { c.ink } else { c.muted },
         );
+        job.wrap = text::TextWrapping::truncate_at_width((width - 14.).max(0.));
+        let text = p.layout_job(job);
         let w = text.size().x + 14.;
         if total + w > width && !parts.is_empty() {
             break;
@@ -214,10 +216,7 @@ pub(super) fn crumbs(
         if res.hovered() || res.has_focus() {
             p.rect_filled(button, 6., c.pale);
         }
-        let start = pos2(
-            (x + 7.).min(x + w - 7. - text.size().x),
-            y - text.size().y * 0.5,
-        );
+        let start = pos2(x + 7., y - text.size().y * 0.5);
         p.with_clip_rect(button.shrink(2.))
             .galley(start, text, c.ink);
         if res

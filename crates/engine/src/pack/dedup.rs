@@ -38,7 +38,7 @@ pub(super) fn references(sources: &[Source], job: &Job) -> Result<HashMap<usize,
                     job.check()?;
                     job.parallel_item(j, &s.entry.name);
                     let mut bytes = [0u8; 8192];
-                    let mut file = File::open(&s.path)?;
+                    let mut file = open_source(&s.path)?;
                     file.read_exact(&mut bytes[..4096])?;
                     file.seek(SeekFrom::Start(s.entry.size - 4096))?;
                     file.read_exact(&mut bytes[4096..])?;
@@ -73,7 +73,7 @@ pub(super) fn references(sources: &[Source], job: &Job) -> Result<HashMap<usize,
                 |buffer, (j, (_, s))| {
                     job.check()?;
                     job.parallel_item(j, &s.entry.name);
-                    let mut input = Tracked(File::open(&s.path)?, job).take(s.entry.size + 1);
+                    let mut input = Tracked(open_source(&s.path)?, job).take(s.entry.size + 1);
                     let mut digest = Sha256::new();
                     loop {
                         let n = input.read(buffer)?;

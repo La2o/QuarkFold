@@ -46,7 +46,7 @@ fn inline_lengths(sources: &[Source]) -> (usize, Vec<u64>) {
 fn read_inline(s: &Source, repeated: &[u64]) -> Result<(Option<[u8; 32]>, Vec<u8>)> {
     let size = s.entry.size as usize;
     let mut bytes = vec![0; size];
-    let mut f = File::open(&s.path)?;
+    let mut f = open_source(&s.path)?;
     f.read_exact(&mut bytes)?;
     ensure!(f.read(&mut [0])? == 0, "Source length changed");
     let hash = repeated
@@ -103,7 +103,7 @@ fn large_containers(sources: &[Source], total: u64, limit: u64, job: &Job) -> Re
     for s in candidates {
         job.check()?;
         let mut magic = [0; 4];
-        File::open(&s.path)?.read_exact(&mut magic)?;
+        open_source(&s.path)?.read_exact(&mut magic)?;
         if &magic == b"PK\x03\x04" {
             count += 1;
             bytes += s.entry.size;
@@ -375,7 +375,7 @@ pub(super) fn append(
                 );
                 Kind::Recipe(recipe.length)
             } else {
-                let mut file = Tracked(File::open(&s.path)?, job);
+                let mut file = Tracked(open_source(&s.path)?, job);
                 #[cfg(test)]
                 let size = if dense && split_lab::enabled(size) {
                     let mut raw = vec![0; size as usize];

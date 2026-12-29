@@ -42,7 +42,7 @@ fn source_syntax(bytes: &[u8]) -> bool {
 }
 
 fn sample(source: &Source, job: &Job, fine: bool) -> Result<([u64; WINDOWS], bool)> {
-    let mut input = File::open(&source.path)?;
+    let mut input = open_source(&source.path)?;
     let tail = source.entry.size - WINDOW as u64;
     // Move inside the edges to avoid shared headers, licenses and trailers.
     let margin = (source.entry.size / 8).min(TARGET as u64);
