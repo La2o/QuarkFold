@@ -1,504 +1,427 @@
-//! QFR1 protects the stored bytes of a file without parsing or decrypting it.
-//! Keep the sidecar private: parity alone reveals a single-chunk stripe.
-//! Checksums detect damage, but cannot authenticate an untrusted sidecar.
-//!
-//! Header: 8-byte magic, original byte count (little-endian u64).
-//! Stripe: SHA-256 of each chunk, XOR parity, SHA-256(header || zero-based
-//! stripe index as little-endian u64 || chunk hashes || parity).
-//! Footer: SHA-256(header || all stripe checksums in order).
-use crate::{Job, destination, volumes::open_file};
-use anyhow::{Context, Result, ensure};
+//! Recovery records (.qfr) protect the stored bytes of a file without parsing
+//! or decrypting it. [`v2`] describes the format. Files of version 1 still
+//! repair, but are no longer written.
+//! Keep the records of an unprotected archive private: they reveal content.
+//! Checksums detect damage, but cannot authenticate untrusted records.
+use crate::{Format, Job, destination, stage::Stage, volumes::open_file};
+use anyhow::{Context, Result, bail, ensure};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{File, Metadata},
-    io::{Read, Write},
-    path::Path,
+    io::{BufReader, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
     sync::atomic::Ordering::Relaxed,
 };
-use tempfile::NamedTempFile;
 
-const MAGIC: &[u8; 8] = b"QFR1\r\n\x1a\n";
-const CHUNK: usize = 1 << 20;
-const STRIPE: usize = 64 * CHUNK;
+mod gf;
+mod v1;
+mod v2;
+
 const HASH: usize = 32;
+const CHECKING: &str = "Checking for damage";
+/// The largest directory of a QFold archive. No other index is compared beyond it.
+const MAX_INDEX: u64 = 128 << 20;
 type Hash = [u8; HASH];
 
-struct Layout {
-    length: u64,
-    stripes: usize,
-    header: [u8; 16],
+/// How much repair data to write. The archive is divided into pieces of 4 to
+/// 32 KiB, and even one bad byte costs a whole piece. Archives above 512 MiB
+/// have several groups of pieces, each with its own share of the repair data.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Amount {
+    /// 3 to 4% of the archive, but at least 21 KB. Repairs one stretch of 2.5%,
+    /// or 512 separate spots in a full group.
+    #[default]
+    Normal,
+    /// 10 to 11% of the archive, but at least 37 KB. Repairs one stretch of 9%,
+    /// or 1,664 separate spots in a full group.
+    Strong,
 }
 
-impl Layout {
-    fn new(length: u64, job: &Job) -> Result<Self> {
-        ensure!(
-            length <= job.options.max_bytes
-                && length.div_ceil(CHUNK as u64) <= job.options.max_entries as u64,
-            "File exceeds recovery limits"
-        );
-        let stripes = usize::try_from(length.div_ceil(STRIPE as u64))?;
-        let mut header = [0; 16];
-        header[..8].copy_from_slice(MAGIC);
-        header[8..].copy_from_slice(&length.to_le_bytes());
-        Ok(Self {
-            length,
-            stripes,
-            header,
-        })
-    }
-
-    fn sidecar_size(&self) -> u64 {
-        let full = self.length / STRIPE as u64;
-        let tail = self.length % STRIPE as u64;
-        let parity = full * CHUNK as u64 + tail.min(CHUNK as u64);
-        let hashes = self.stripes as u64 + self.length.div_ceil(CHUNK as u64) + 1;
-        self.header.len() as u64 + parity + hashes * HASH as u64
-    }
-
-    fn stripe_len(&self, index: usize) -> usize {
-        (self.length - index as u64 * STRIPE as u64).min(STRIPE as u64) as usize
-    }
-
-    fn checksum(&self, index: usize, record: &[u8]) -> Hash {
-        Sha256::new()
-            .chain_update(self.header)
-            .chain_update((index as u64).to_le_bytes())
-            .chain_update(record)
-            .finalize()
-            .into()
-    }
+/// What [`check`] found out without writing anything.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Every byte is as it was. Damaged records should be made again.
+    Undamaged {
+        records_damaged: bool,
+    },
+    /// [`repair`] can restore the archive.
+    Repairable {
+        /// Separate damaged stretches, including a missing or added end.
+        places: usize,
+        pieces: usize,
+        /// Nothing rules out that the archive was changed on purpose after the
+        /// records were made. False only for a ZIP, 7Z or QFold archive that
+        /// fails its test and still has its length and its original index.
+        unsure: bool,
+    },
+    TooMuch,
+    /// The archive passes its test but was changed, or it is another file.
+    OtherVersion,
 }
 
-// Reuse one stripe and one record regardless of the archive size. Hashing
-// independent chunks in parallel avoids one serial SHA pass over a large file.
-struct Workspace {
-    data: Vec<u8>,
-    record: Vec<u8>,
-    pool: Option<rayon::ThreadPool>,
+/// What a comparison of an archive with its records found.
+#[derive(Default)]
+struct Found {
+    /// Damaged or missing pieces in ascending order. Incomplete if hopeless.
+    lost: Vec<u64>,
+    /// Pieces of the archive that were compared, and how many of them matched.
+    present: u64,
+    matched: u64,
+    /// The file is longer than the original.
+    extra: bool,
+    same_length: bool,
+    hopeless: bool,
+    /// Same length and same checksum as the original.
+    whole: bool,
+    records_damaged: bool,
 }
 
-impl Workspace {
-    fn new(layout: &Layout, job: &Job, phase: &'static str) -> Result<Self> {
-        job.check()?;
-        job.done.store(0, Relaxed);
-        job.total.store(layout.length, Relaxed);
-        job.phase(phase, layout.stripes);
-        let size = layout.length.min(STRIPE as u64) as usize;
-        let threads = job.options.threads.min(8).min(size.div_ceil(CHUNK));
-        let pool = if threads > 1 {
-            Some(
-                rayon::ThreadPoolBuilder::new()
-                    .num_threads(threads)
-                    .build()?,
-            )
-        } else {
-            None
-        };
-        Ok(Self {
-            data: vec![0; size],
-            record: vec![0; record_size(size)],
-            pool,
-        })
+/// Finished records that have no name yet, so that a caller can publish an
+/// archive and its records together. Dropping them leaves nothing behind.
+#[must_use]
+pub struct Records {
+    stage: Stage,
+    path: PathBuf,
+    size: u64,
+}
+
+impl Records {
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// Never replaces an existing file.
+    pub fn publish(self) -> Result<()> {
+        self.stage
+            .publish(&self.path)
+            .with_context(|| format!("Cannot save {}", self.path.display()))
     }
 }
 
-fn record_size(bytes: usize) -> usize {
-    bytes.div_ceil(CHUNK) * HASH + bytes.min(CHUNK)
+/// Write a separate file of records without changing the original.
+pub fn create(archive: &Path, records: &Path, job: &Job) -> Result<()> {
+    create_with(archive, records, Amount::Normal, job)
 }
 
-fn read_stripe(file: &mut File, data: &mut [u8], job: &Job) -> Result<()> {
-    for chunk in data.chunks_mut(CHUNK) {
-        job.check()?;
-        file.read_exact(chunk)?;
-        job.done.fetch_add(chunk.len() as u64, Relaxed);
-    }
-    Ok(())
+pub fn create_with(archive: &Path, records: &Path, amount: Amount, job: &Job) -> Result<()> {
+    job.check()?;
+    destination(records)?;
+    let mut input = open_file(archive)?;
+    let initial = input.metadata()?;
+    let made = create_from(&mut input, records, amount, job)
+        .with_context(|| format!("Reading {}", archive.display()))?;
+    unchanged(&input, &initial)?;
+    job.check()?;
+    made.publish()
 }
 
-fn hashes(data: &[u8], pool: Option<&rayon::ThreadPool>) -> Vec<Hash> {
-    fn digest(chunk: &[u8]) -> Hash {
-        Sha256::digest(chunk).into()
+/// Make records from an open file, which can still be without a name. Moves
+/// the position of `file`. The caller must keep others from writing to it.
+pub fn create_from(file: &mut File, records: &Path, amount: Amount, job: &Job) -> Result<Records> {
+    job.check()?;
+    let path = destination(records)?;
+    let layout = v2::Layout::new(file.metadata()?.len(), amount, job)?;
+    let mut stage = Stage::new(path.parent().unwrap())?;
+    let out = stage.file_mut();
+    with_workers(job, || v2::write(file, out, &layout, job))?;
+    let size = out.metadata()?.len();
+    Ok(Records { stage, path, size })
+}
+
+/// Compare an archive with its records. Only reads. Set the password of a
+/// protected archive in the job to recognize one that was changed on purpose.
+pub fn check(archive: &Path, records: &Path, job: &Job) -> Result<Verdict> {
+    Ok(examine(archive, records, job)?.verdict)
+}
+
+/// Write a repaired copy and return the number of repaired pieces. Fails
+/// without writing if there is nothing to repair or too much is damaged.
+pub fn repair(archive: &Path, records: &Path, output: &Path, job: &Job) -> Result<usize> {
+    match repair_copy(archive, records, output, job)? {
+        Verdict::Repairable { pieces, .. } => Ok(pieces),
+        verdict => bail!("{verdict}"),
     }
-    if let Some(pool) = pool {
-        pool.install(|| data.par_chunks(CHUNK).map(digest).collect())
+}
+
+/// Like [`repair`], but return what [`check`] found. A copy was written if and
+/// only if that is [`Verdict::Repairable`].
+pub fn repair_copy(archive: &Path, records: &Path, output: &Path, job: &Job) -> Result<Verdict> {
+    job.check()?;
+    let output = destination(output)?;
+    let mut open = examine(archive, records, job)?;
+    if !matches!(open.verdict, Verdict::Repairable { .. }) {
+        return Ok(open.verdict);
+    }
+    let mut stage = Stage::new(output.parent().unwrap())?;
+    let out = stage.file_mut();
+    let (input, side) = (&mut open.input, &mut open.side);
+    with_workers(job, || match &open.layout {
+        Some(layout) => v2::rebuild(input, side, layout, &open.found.lost, out, job),
+        None => {
+            let write = |_, data: &[u8]| Ok(out.write_all(data)?);
+            let found = v1::run(input, side, "Verifying and repairing", write, job)?;
+            ensure!(!found.hopeless, "Input changed during recovery operation");
+            Ok(())
+        }
+    })
+    .with_context(|| format!("Cannot repair {}", archive.display()))?;
+    unchanged(&open.input, &open.initial)?;
+    unchanged(&open.side, &open.side_initial)?;
+    job.check()?;
+    stage
+        .publish(&output)
+        .with_context(|| format!("Cannot save {}", output.display()))?;
+    Ok(open.verdict)
+}
+
+impl std::fmt::Display for Verdict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Undamaged { .. } => {
+                f.write_str("The archive is not damaged. There is nothing to repair.")
+            }
+            Self::Repairable { places: 1, .. } => {
+                f.write_str("The archive is damaged in 1 place. It can be repaired.")
+            }
+            Self::Repairable { places, .. } => write!(
+                f,
+                "The archive is damaged in {places} places. All can be repaired."
+            ),
+            Self::TooMuch => {
+                f.write_str("Too much is damaged. These recovery records cannot repair it.")
+            }
+            Self::OtherVersion => {
+                f.write_str("These recovery records belong to another version of the archive")
+            }
+        }
+    }
+}
+
+struct Examined {
+    input: File,
+    side: File,
+    initial: Metadata,
+    side_initial: Metadata,
+    /// None for version 1.
+    layout: Option<v2::Layout>,
+    found: Found,
+    verdict: Verdict,
+}
+
+fn examine(archive: &Path, records: &Path, job: &Job) -> Result<Examined> {
+    job.check()?;
+    let mut input = open_file(archive)?;
+    let mut side = open_file(records)?;
+    let initial = input.metadata()?;
+    let side_initial = side.metadata()?;
+    let layout = if v1::matches(&mut side)? {
+        None
     } else {
-        data.chunks(CHUNK).map(digest).collect()
+        let layout = v2::Layout::read(&mut side, job);
+        Some(layout.with_context(|| format!("Reading {}", records.display()))?)
+    };
+    let found = with_workers(job, || match &layout {
+        Some(layout) => v2::scan(&mut input, &mut side, layout, job),
+        None => v1::run(&mut input, &mut side, CHECKING, |_, _| Ok(()), job),
+    })
+    .with_context(|| format!("Comparing {}", archive.display()))?;
+    let same_index = |format| {
+        with_workers(job, || {
+            same_index(format, &mut input, &mut side, layout.as_ref(), &found, job)
+        })
+        .with_context(|| format!("Comparing {}", archive.display()))
+    };
+    let verdict = judge(&found, archive, same_index, job)?;
+    unchanged(&input, &initial)?;
+    unchanged(&side, &side_initial)?;
+    Ok(Examined {
+        input,
+        side,
+        initial,
+        side_initial,
+        layout,
+        found,
+        verdict,
+    })
+}
+
+fn judge(
+    found: &Found,
+    archive: &Path,
+    same_index: impl FnOnce(Format) -> Result<bool>,
+    job: &Job,
+) -> Result<Verdict> {
+    if found.whole {
+        return Ok(Verdict::Undamaged {
+            records_damaged: found.records_damaged,
+        });
+    }
+    let passed = crate::test(archive, job).is_ok();
+    job.check()?;
+    if found.hopeless {
+        // Damage leaves something in place. A protected archive that was
+        // changed without its password at hand shows only here.
+        return Ok(if passed || found.matched * 10 < found.present {
+            Verdict::OtherVersion
+        } else {
+            Verdict::TooMuch
+        });
+    }
+    // Old records would silently bring back the archive from before an edit.
+    // A failed test does not rule that out, because an edited archive can be
+    // damaged as well. But every edit changes the index.
+    let unsure = match Format::detect(archive) {
+        Ok(format) if !passed || has_checksums(archive) => {
+            let certain = matches!(format, Format::Zip | Format::Seven | Format::Qf);
+            let same = found.same_length && (passed || certain) && same_index(format)?;
+            let only_added = found.extra && found.lost.is_empty();
+            if passed && !same && !only_added {
+                return Ok(Verdict::OtherVersion);
+            }
+            passed || !same || !certain
+        }
+        _ => true,
+    };
+    let gaps = found.lost.windows(2).filter(|w| w[0] + 1 != w[1]).count();
+    let end = usize::from(found.extra);
+    Ok(Verdict::Repairable {
+        places: gaps + usize::from(!found.lost.is_empty()) + end,
+        pieces: found.lost.len() + end,
+        unsure,
+    })
+}
+
+/// Whether the index is the original one, byte for byte. A lost piece can hold
+/// both the index and damaged content, so this restores it in memory.
+fn same_index(
+    format: Format,
+    input: &mut File,
+    side: &mut File,
+    layout: Option<&v2::Layout>,
+    found: &Found,
+    job: &Job,
+) -> Result<bool> {
+    let Some((start, index)) = read_index(format, input) else {
+        return Ok(false);
+    };
+    let range = start..start + index.len() as u64;
+    let mut same = true;
+    let compare = |at: u64, original: &[u8]| {
+        let from = at.max(range.start);
+        let to = (at + original.len() as u64).min(range.end);
+        if from < to {
+            let part = |start| (from - start) as usize..(to - start) as usize;
+            same &= original[part(at)] == index[part(range.start)];
+        }
+        Ok(())
+    };
+    match layout {
+        Some(layout) => v2::originals(input, side, layout, &found.lost, &range, compare, job)?,
+        None => drop(v1::run(input, side, CHECKING, compare, job)?),
+    }
+    Ok(same)
+}
+
+/// Position and bytes of the part that names or covers all content with
+/// checksums. None if it is damaged or the format has none.
+fn read_index(format: Format, file: &mut File) -> Option<(u64, Vec<u8>)> {
+    let size = file.metadata().ok()?.len();
+    let range = match format {
+        // Up to the end, so that the same bytes lead to the same directory.
+        Format::Zip => {
+            let archive = zip::ZipArchive::new(BufReader::new(&*file)).ok()?;
+            archive.central_directory_start()..size
+        }
+        // The start has the checksum of the header at the end.
+        Format::Seven => 0..32,
+        // The checksum of the directory, or of all content before version 5.
+        Format::Qf => size.checked_sub(56)?..size,
+        // Checksum of the content and what follows it. An archive of several
+        // streams or blocks has more of them, so this alone is not certain.
+        Format::Gzip | Format::Zstd | Format::Lz4 | Format::Bzip2 | Format::Xz | Format::Lzip => {
+            size.saturating_sub(64)..size
+        }
+        _ => return None,
+    };
+    let length = range.end.checked_sub(range.start)?;
+    if length > MAX_INDEX {
+        return None;
+    }
+    let mut index = vec![0; length as usize];
+    read_at(file, range.start, &mut index).ok()?;
+    Some((range.start, index))
+}
+
+/// Whether a passed test proves that no content byte is damaged.
+fn has_checksums(archive: &Path) -> bool {
+    match Format::detect(archive) {
+        Ok(Format::Tar | Format::Brotli | Format::Lzma) | Err(_) => false,
+        // Optional in both. The same bit of the same byte tells.
+        Ok(Format::Zstd | Format::Lz4) => {
+            let mut start = [0; 5];
+            let read = File::open(archive).and_then(|mut f| f.read_exact(&mut start));
+            read.is_ok() && start[4] & 4 != 0
+        }
+        Ok(_) => true,
     }
 }
 
-// Missing bytes of a short final chunk contribute zero to the parity.
-fn xor(parity: &mut [u8], data: &[u8]) {
-    for (dst, byte) in parity.iter_mut().zip(data) {
-        *dst ^= *byte;
+fn with_workers<T: Send>(job: &Job, f: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(job.options.threads.clamp(1, 8))
+        .build()?
+        .install(f)
+}
+
+fn begin(job: &Job, phase: &'static str, bytes: u64) {
+    job.done.store(0, Relaxed);
+    job.total.store(bytes, Relaxed);
+    job.phase(phase, 1);
+}
+
+trait Source: Read + Seek + Send {}
+impl<T: Read + Seek + Send> Source for T {}
+
+fn read_at(file: &mut impl Source, start: u64, data: &mut [u8]) -> std::io::Result<()> {
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(data)
+}
+
+/// Read neighboring pieces. A drive reports one bad sector as an error for the
+/// whole request, so ask again for each piece and return the unreadable ones.
+fn read_pieces(
+    file: &mut impl Source,
+    start: u64,
+    data: &mut [u8],
+    piece: usize,
+    job: &Job,
+) -> Result<Vec<usize>> {
+    let mut bad = Vec::new();
+    job.check()?;
+    if read_at(file, start, data).is_err() {
+        for (i, part) in data.chunks_mut(piece).enumerate() {
+            job.check()?;
+            if read_at(file, start + (i * piece) as u64, part).is_err() {
+                bad.push(i);
+            }
+        }
     }
+    job.done.fetch_add(data.len() as u64, Relaxed);
+    Ok(bad)
+}
+
+fn digests(data: &[u8], piece: usize) -> Vec<Hash> {
+    data.par_chunks(piece)
+        .map(|piece| Sha256::digest(piece).into())
+        .collect()
 }
 
 fn unchanged(file: &File, initial: &Metadata) -> Result<()> {
-    let final_meta = file.metadata()?;
+    let current = file.metadata()?;
     ensure!(
-        initial.len() == final_meta.len() && initial.modified()? == final_meta.modified()?,
+        initial.len() == current.len() && initial.modified()? == current.modified()?,
         "Input changed during recovery operation"
     );
     Ok(())
-}
-
-fn publish(mut stage: NamedTempFile, path: &Path, job: &Job) -> Result<()> {
-    stage.flush()?;
-    job.check()?;
-    stage.persist_noclobber(path)?;
-    Ok(())
-}
-
-/// Write a separate recovery file without changing the original.
-pub fn create(archive: &Path, records: &Path, job: &Job) -> Result<()> {
-    job.check()?;
-    let output = destination(records)?;
-    let mut input = open_file(archive)?;
-    let initial = input.metadata()?;
-    let layout = Layout::new(initial.len(), job)?;
-    let mut stage = NamedTempFile::new_in(output.parent().unwrap())?;
-    stage.write_all(&layout.header)?;
-    let mut root = Sha256::new().chain_update(layout.header);
-    let mut work = Workspace::new(&layout, job, "Creating recovery records")?;
-    let name = archive.file_name().unwrap_or_default().to_string_lossy();
-    for i in 0..layout.stripes {
-        job.item(i, &name);
-        let len = layout.stripe_len(i);
-        let data = &mut work.data[..len];
-        read_stripe(&mut input, data, job)?;
-        let record = &mut work.record[..record_size(len)];
-        let (table, parity) = record.split_at_mut(len.div_ceil(CHUNK) * HASH);
-        parity.fill(0);
-        for ((chunk, entry), hash) in data
-            .chunks(CHUNK)
-            .zip(table.as_chunks_mut::<HASH>().0)
-            .zip(hashes(data, work.pool.as_ref()))
-        {
-            job.check()?;
-            entry.copy_from_slice(&hash);
-            xor(parity, chunk);
-        }
-        let checksum = layout.checksum(i, record);
-        stage.write_all(record)?;
-        stage.write_all(&checksum)?;
-        root.update(checksum);
-    }
-    stage.write_all(&root.finalize())?;
-    unchanged(&input, &initial)?;
-    publish(stage, &output, job)
-}
-
-fn read_hash(file: &mut File) -> Result<Hash> {
-    let mut hash = [0; HASH];
-    file.read_exact(&mut hash)
-        .context("Truncated recovery records")?;
-    Ok(hash)
-}
-
-// All checksums and parity have already been checked against the stripe tag.
-// Healthy stripes need no XOR pass. A damaged stripe needs no second disk read.
-fn restore(
-    data: &mut [u8],
-    present: usize,
-    record: &mut [u8],
-    pool: Option<&rayon::ThreadPool>,
-    job: &Job,
-) -> Result<usize> {
-    let (table, parity) = record.split_at_mut(data.len().div_ceil(CHUNK) * HASH);
-    let mut missing = None;
-    let mut repaired = 0;
-    let mut full_zero_digest: Option<Hash> = None;
-    for (i, (hash, expected)) in hashes(data, pool)
-        .iter()
-        .zip(table.as_chunks::<HASH>().0)
-        .enumerate()
-    {
-        job.check()?;
-        if ((i + 1) * CHUNK).min(data.len()) > present || hash.as_slice() != expected {
-            repaired += 1;
-            // A proven zero chunk contributes nothing to XOR. Restore it
-            // without consuming the single parity equation. The stored digest
-            // covers the exact original length, including a short final chunk.
-            let start = i * CHUNK;
-            let end = (start + CHUNK).min(data.len());
-            let chunk = &mut data[start..end];
-            chunk.fill(0);
-            let zeros: Hash = if chunk.len() == CHUNK {
-                *full_zero_digest.get_or_insert_with(|| Sha256::digest(&*chunk).into())
-            } else {
-                Sha256::digest(&*chunk).into()
-            };
-            if zeros.as_slice() == expected {
-                continue;
-            }
-            ensure!(
-                missing.is_none(),
-                "Multiple damaged chunks of unknown content in one stripe. Only one can be repaired."
-            );
-            missing = Some(i);
-        }
-    }
-    let Some(index) = missing else {
-        return Ok(repaired);
-    };
-    for (i, chunk) in data.chunks(CHUNK).enumerate() {
-        job.check()?;
-        if i != index {
-            xor(parity, chunk);
-        }
-    }
-    let start = index * CHUNK;
-    let len = (data.len() - start).min(CHUNK);
-    let recovered = &parity[..len];
-    let hash: Hash = Sha256::digest(recovered).into();
-    ensure!(
-        hash.as_slice() == &table[index * HASH..(index + 1) * HASH],
-        "Repaired chunk failed SHA-256 verification"
-    );
-    data[start..start + len].copy_from_slice(recovered);
-    Ok(repaired)
-}
-
-/// Recover verified zero chunks plus at most one unknown chunk per stripe.
-/// Write a new file and return the number of repaired chunks.
-pub fn repair(archive: &Path, records: &Path, output: &Path, job: &Job) -> Result<usize> {
-    job.check()?;
-    let output = destination(output)?;
-    let mut input = open_file(archive)?;
-    let mut sidecar = open_file(records)?;
-    let initial = input.metadata()?;
-    let sidecar_meta = sidecar.metadata()?;
-    let mut header = [0u8; 16];
-    sidecar
-        .read_exact(&mut header)
-        .context("Truncated recovery header")?;
-    ensure!(&header[..8] == MAGIC, "Invalid recovery format or version");
-    let layout = Layout::new(u64::from_le_bytes(header[8..].try_into()?), job)?;
-    ensure!(
-        layout.sidecar_size() == sidecar_meta.len(),
-        "Incorrect recovery file size"
-    );
-    ensure!(
-        initial.len() <= layout.length,
-        "Input is larger than the original archive"
-    );
-    let mut root = Sha256::new().chain_update(header);
-    let mut stage = NamedTempFile::new_in(output.parent().unwrap())?;
-    let mut work = Workspace::new(&layout, job, "Verifying and repairing")?;
-    let name = archive.file_name().unwrap_or_default().to_string_lossy();
-    let mut repaired = 0;
-    let mut remaining = initial.len();
-    for i in 0..layout.stripes {
-        job.check()?;
-        job.item(i, &name);
-        let len = layout.stripe_len(i);
-        let record = &mut work.record[..record_size(len)];
-        sidecar
-            .read_exact(record)
-            .context("Truncated recovery stripe")?;
-        let expected = read_hash(&mut sidecar)?;
-        ensure!(
-            layout.checksum(i, record) == expected,
-            "Damaged recovery records for stripe {}",
-            i + 1
-        );
-        root.update(expected);
-        let data = &mut work.data[..len];
-        let present = remaining.min(len as u64) as usize;
-        remaining -= present as u64;
-        read_stripe(&mut input, &mut data[..present], job)?;
-        data[present..].fill(0);
-        repaired += restore(data, present, record, work.pool.as_ref(), job)
-            .with_context(|| format!("Cannot repair stripe {}", i + 1))?;
-        job.done.fetch_add((len - present) as u64, Relaxed);
-        for chunk in data.chunks(CHUNK) {
-            job.check()?;
-            stage.write_all(chunk)?;
-        }
-    }
-    let actual: Hash = root.finalize().into();
-    ensure!(
-        actual == read_hash(&mut sidecar)?,
-        "Damaged recovery file checksum"
-    );
-    unchanged(&input, &initial)?;
-    unchanged(&sidecar, &sidecar_meta)?;
-    publish(stage, &output, job)?;
-    Ok(repaired)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{
-        fs,
-        io::{Seek, SeekFrom},
-    };
-
-    #[test]
-    fn repairs_one_chunk_in_each_stripe_including_truncated_tail() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let input = dir.path().join("file.qfold");
-        let records = dir.path().join("file.qfr");
-        let output = dir.path().join("fixed.qfold");
-        let mut job = Job::default();
-        job.track_items();
-        let mut file = File::create(&input)?;
-        file.write_all(b"abc")?;
-        file.seek(SeekFrom::Start(CHUNK as u64))?;
-        file.write_all(b"xyz")?;
-        file.seek(SeekFrom::Start(STRIPE as u64))?;
-        file.write_all(b"end")?;
-        drop(file);
-        create(&input, &records, &job)?;
-        let mut file = File::options().write(true).open(&input)?;
-        file.write_all(b"bad")?;
-        file.set_len(STRIPE as u64)?;
-        drop(file);
-        assert_eq!(repair(&input, &records, &output, &job)?, 2);
-        assert_eq!(job.progress().unwrap().items, 2);
-        assert_eq!(job.done.load(Relaxed), (STRIPE + 3) as u64);
-        assert_eq!(fs::metadata(&input)?.len(), STRIPE as u64);
-        let mut file = File::open(&output)?;
-        let mut bytes = [0; 3];
-        for (offset, expected) in [(0, b"abc"), (CHUNK, b"xyz"), (STRIPE, b"end")] {
-            file.seek(SeekFrom::Start(offset as u64))?;
-            file.read_exact(&mut bytes)?;
-            assert_eq!(&bytes, expected);
-        }
-        assert_eq!(file.metadata()?.len(), (STRIPE + 3) as u64);
-        Ok(())
-    }
-
-    #[test]
-    fn verifies_clean_empty_and_small_files_without_overwriting() -> Result<()> {
-        let job = Job::default();
-        for bytes in [b"".as_slice(), b"abc"] {
-            let dir = tempfile::tempdir()?;
-            let input = dir.path().join("store");
-            let records = dir.path().join("store.qfr");
-            let output = dir.path().join("copy");
-            fs::write(&input, bytes)?;
-            create(&input, &records, &job)?;
-            assert!(create(&input, &records, &job).is_err());
-            assert!(repair(&input, &records, &input, &job).is_err());
-            assert_eq!(repair(&input, &records, &output, &job)?, 0);
-            assert_eq!(fs::read(&output)?, bytes);
-            assert!(repair(&input, &records, &output, &job).is_err());
-            assert_eq!(fs::read(&input)?, bytes);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn zero_chunks_leave_parity_available_and_cancellation_allows_retry() -> Result<()> {
-        let temp = tempfile::tempdir()?;
-        let source = temp.path().join("source");
-        let side = temp.path().join("source.qfr");
-        let out = temp.path().join("fixed");
-        let mut original = vec![0; 3 * CHUNK + 173];
-        original[CHUNK + 7] = 17;
-        fs::write(&source, &original)?;
-        create(&source, &side, &Job::default())?;
-        let damaged = vec![99; CHUNK + 128];
-        fs::write(&source, &damaged)?;
-        let cancelled = Job::default();
-        cancelled.cancel();
-        assert!(repair(&source, &side, &out, &cancelled).is_err());
-        assert!(!out.exists());
-        assert_eq!(repair(&source, &side, &out, &Job::default())?, 4);
-        assert_eq!(fs::read(&source)?, damaged);
-        assert_eq!(fs::read(&out)?, original);
-        fs::write(&source, &original[..2 * CHUNK])?;
-        let tail = temp.path().join("tail");
-        assert_eq!(repair(&source, &side, &tail, &Job::default())?, 2);
-        assert_eq!(fs::read(tail)?, original);
-        Ok(())
-    }
-
-    #[test]
-    fn multiple_losses_in_one_stripe_fail_without_publication() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let input = dir.path().join("store");
-        let records = dir.path().join("store.qfr");
-        let output = dir.path().join("copy");
-        let mut job = Job::default();
-        job.options.threads = 1;
-        let mut data = vec![7; CHUNK + 3];
-        fs::write(&input, &data)?;
-        create(&input, &records, &job)?;
-        data[5] ^= 1;
-        data[CHUNK] ^= 2;
-        fs::write(&input, &data)?;
-        let err = repair(&input, &records, &output, &job).unwrap_err();
-        assert!(format!("{err:#}").contains("Multiple damaged chunks"));
-        assert_eq!(fs::read(&input)?, data);
-        assert!(!output.exists());
-        data[5] ^= 1;
-        fs::write(&input, &data)?;
-        assert_eq!(repair(&input, &records, &output, &job)?, 1);
-        data[CHUNK] ^= 2;
-        assert_eq!(fs::read(&output)?, data);
-        Ok(())
-    }
-
-    #[test]
-    fn invalid_records_or_incorrect_reconstruction_publish_nothing() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let input = dir.path().join("store");
-        let records = dir.path().join("store.qfr");
-        let output = dir.path().join("copy");
-        let job = Job::default();
-        fs::write(&input, b"abc")?;
-        create(&input, &records, &job)?;
-        let mut bytes = fs::read(&records)?;
-        fs::write(&input, b"bad")?;
-        for i in [0, 8, 16, 16 + HASH, 16 + HASH + 3, bytes.len() - 1] {
-            bytes[i] ^= 1;
-            fs::write(&records, &bytes)?;
-            assert!(repair(&input, &records, &output, &job).is_err());
-            bytes[i] ^= 1;
-        }
-        fs::write(&records, &bytes[..bytes.len() - 1])?;
-        assert!(repair(&input, &records, &output, &job).is_err());
-        // Recompute both tags for deliberately incorrect parity. The
-        // recovered chunk must still match its original independent digest.
-        let layout = Layout::new(3, &job)?;
-        let end = 16 + HASH + 3;
-        bytes[16 + HASH] ^= 1;
-        let tag = layout.checksum(0, &bytes[16..end]);
-        bytes[end..end + HASH].copy_from_slice(&tag);
-        let root = Sha256::new()
-            .chain_update(layout.header)
-            .chain_update(tag)
-            .finalize();
-        bytes[end + HASH..].copy_from_slice(&root);
-        fs::write(&records, &bytes)?;
-        let err = repair(&input, &records, &output, &job).unwrap_err();
-        assert!(format!("{err:#}").contains("failed SHA-256 verification"));
-        assert_eq!(fs::read_dir(dir.path())?.count(), 2);
-        assert_eq!(fs::read(input)?, b"bad");
-        Ok(())
-    }
-
-    #[test]
-    fn limits_and_cancellation_apply_before_processing() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let input = dir.path().join("store");
-        let records = dir.path().join("store.qfr");
-        let output = dir.path().join("copy");
-        fs::write(&input, b"abc")?;
-        let mut job = Job::default();
-        job.options.max_bytes = 2;
-        assert!(create(&input, &records, &job).is_err());
-        let cancelled = Job::default();
-        cancelled.cancel();
-        assert!(create(&input, &records, &cancelled).is_err());
-        create(&input, &records, &Job::default())?;
-        assert!(repair(&input, &records, &output, &job).is_err());
-        assert!(repair(&input, &records, &output, &cancelled).is_err());
-        assert!(!output.exists());
-        Ok(())
-    }
 }

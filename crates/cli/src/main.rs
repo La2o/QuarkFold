@@ -1,6 +1,9 @@
 use anyhow::{Context, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
-use quarkfold_engine::{self as engine, Format, Job, Preset};
+use quarkfold_engine::{
+    self as engine, Format, Job, Preset,
+    recovery::{self, Verdict},
+};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -30,7 +33,7 @@ struct Args {
     /// QFold worker memory target in MiB (64-65536). Total process memory can be higher.
     #[arg(long, global=true, value_parser=clap::value_parser!(u32).range(64..=65536))]
     memory_mib: Option<u32>,
-    /// Prompt privately for a ZIP, 7Z or QFold password on create, edit, update, repack, list, test or extract.
+    /// Prompt privately for a ZIP, 7Z or QFold password on create, edit, update, repack, list, test, extract or repair.
     /// ZIP filenames remain visible. Never put the password on the command line.
     #[arg(long, global = true)]
     password: bool,
@@ -49,6 +52,12 @@ enum Level {
     Fast,
     Balanced,
     Small,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Amount {
+    Normal,
+    Strong,
 }
 
 #[derive(Subcommand)]
@@ -137,14 +146,22 @@ enum Action {
     },
     /// Write a separate file of recovery records for an existing archive
     Recovery {
+        /// Normal repairs a stretch of 2.5% and adds 3 to 4%, at least 21 KB.
+        /// Strong repairs a stretch of 9% and adds 10 to 11%, at least 37 KB.
+        #[arg(long, value_enum, default_value = "normal")]
+        amount: Amount,
         archive: PathBuf,
         records: PathBuf,
     },
     /// Reconstruct a damaged file using its recovery records and a new output
     Repair {
+        /// Only read, and say whether the file is damaged and can be repaired
+        #[arg(long, conflicts_with = "output")]
+        check: bool,
         archive: PathBuf,
         records: PathBuf,
-        output: PathBuf,
+        #[arg(required_unless_present = "check")]
+        output: Option<PathBuf>,
     },
     /// Compare archive formats using temporary files
     Bench {
@@ -188,17 +205,17 @@ fn prompt_password(
         }
         Action::Edit { archive, .. } | Action::Update { archive, .. } => (archive, true),
         Action::Repack { output, .. } => (output, true),
-        Action::List { archive } | Action::Test { archive } | Action::Extract { archive, .. } => {
-            (archive, false)
-        }
+        Action::List { archive }
+        | Action::Test { archive }
+        | Action::Extract { archive, .. }
+        | Action::Repair { archive, .. } => (archive, false),
         Action::Recovery { .. }
-        | Action::Repair { .. }
         | Action::Formats
         | Action::Bench { .. }
         | Action::Split { .. }
         | Action::Join { .. } => {
             anyhow::bail!(
-                "Use --password only with create, edit, update, repack, list, test or extract."
+                "Use --password only with create, edit, update, repack, list, test, extract or repair."
             )
         }
     };
@@ -608,8 +625,16 @@ fn run(action: Action, recompress: bool, job: &Job) -> anyhow::Result<()> {
                 engine::extract_selected(&archive, &destination, &select, job)?
             }
         }
-        Action::Recovery { archive, records } => {
-            engine::recovery::create(&archive, &records, job)?;
+        Action::Recovery {
+            amount,
+            archive,
+            records,
+        } => {
+            let amount = match amount {
+                Amount::Normal => recovery::Amount::Normal,
+                Amount::Strong => recovery::Amount::Strong,
+            };
+            recovery::create_with(&archive, &records, amount, job)?;
             println!(
                 "Recovery records created in {:.3} s",
                 start.elapsed().as_secs_f64()
@@ -617,15 +642,37 @@ fn run(action: Action, recompress: bool, job: &Job) -> anyhow::Result<()> {
             return Ok(());
         }
         Action::Repair {
+            check: _,
             archive,
             records,
             output,
         } => {
-            let n = engine::recovery::repair(&archive, &records, &output, job)?;
-            println!(
-                "Repaired {n} chunks in {:.3} s",
-                start.elapsed().as_secs_f64()
-            );
+            let verdict = match &output {
+                Some(output) => recovery::repair_copy(&archive, &records, output, job)?,
+                None => recovery::check(&archive, &records, job)?,
+            };
+            match verdict {
+                Verdict::Undamaged { records_damaged } => {
+                    if records_damaged {
+                        eprintln!("The recovery records are damaged. Create them again.");
+                    }
+                    ensure!(output.is_none(), "{verdict} No copy was saved.");
+                    println!("{verdict}");
+                }
+                Verdict::Repairable { pieces, unsure, .. } => {
+                    if unsure {
+                        eprintln!(
+                            "QuarkFold cannot rule out that this file was changed after the records were made. A repaired copy has the earlier content."
+                        );
+                    }
+                    ensure!(output.is_some(), "{verdict}");
+                    println!(
+                        "Repaired {pieces} chunks in {:.3} s",
+                        start.elapsed().as_secs_f64()
+                    );
+                }
+                _ => anyhow::bail!("{verdict}"),
+            }
             return Ok(());
         }
         Action::List { archive } => {
@@ -771,6 +818,24 @@ mod tests {
                     .contains("https://github.com/La2o/QuarkFold")
             );
         }
+    }
+
+    #[test]
+    fn repair_needs_an_output_unless_it_only_checks() -> anyhow::Result<()> {
+        let parse = |args: &[&str]| Args::try_parse_from([&["qf"], args].concat());
+        assert!(parse(&["repair", "a.zip", "a.qfr"]).is_err());
+        assert!(parse(&["repair", "a.zip", "a.qfr", "b.zip", "--check"]).is_err());
+        parse(&["repair", "a.zip", "a.qfr", "b.zip"])?;
+        parse(&["repair", "--check", "a.zip", "a.qfr"])?;
+        let strong = parse(&["recovery", "a.zip", "a.qfr", "--amount", "strong"])?;
+        assert!(matches!(
+            strong.action,
+            Action::Recovery {
+                amount: Amount::Strong,
+                ..
+            }
+        ));
+        Ok(())
     }
 
     #[test]

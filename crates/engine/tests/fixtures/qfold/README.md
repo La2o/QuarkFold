@@ -18,4 +18,6 @@ Each writer ran `create --threads 1` on the default Balanced preset with four in
 3. `edited.bin` contains `base.bin` followed by the six ASCII bytes `append`.
 4. `zero` is empty.
 
-From the repository root run `cargo test --locked --release -p quarkfold-engine --test reliability`. The [tests](../../reliability.rs) also check randomized trees, rejected malformed archives and reconstruction of a damaged archive from recovery records.
+From the repository root run `cargo test --locked --release -p quarkfold-engine --test reliability`. The [tests](../../reliability.rs) also check randomized trees, rejected malformed archives.
+
+`../recovery/v1.qfr` holds the recovery records of `v6.qfold`, written by the 0.15.1 CLI with `recovery v6.qfold v1.qfr`. The [recovery tests](../../recovery_v2.rs) repair a damaged copy with it.

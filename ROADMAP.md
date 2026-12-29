@@ -79,6 +79,14 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 - [x] [Update a v6 backup from its folder](GUIDE.md#update-a-backup). Compare the result with a new archive of the same folder and check that blocks without changed files are copied.
 - [ ] Offer both in the app. Test the swap on a real FAT drive and after a power loss. Copy other access rights on Windows, where an edit in place refuses such archives now.
 
+## Development · Stronger recovery records
+
+- [x] Write version 2 of the `.qfr` file. With records of 3–4% or 10–11%, it restores a damaged stretch of 2.5% or 9%, separate spots up to a limit for each group, a missing end and damage in the records themselves. Version 1 could fail on 20 bytes across a chunk border. Old files still repair.
+- [x] Refuse to bring back an archive from before an edit, warn if an edit cannot be ruled out, and write no copy if nothing is damaged. Damaged stretches, cuts and 300 to 1,000 scattered spots in a 1.3 GiB file were restored byte for byte on Windows.
+- [ ] Offer the amount, the check and its answer in the desktop app, which always writes the normal amount now.
+- [ ] Damage in a ZIP index that the test accepts, such as a changed date, looks like an edit and is refused.
+- [ ] Try a drive with real bad sectors. Unreadable places were only simulated.
+
 ## Development · Faster edits
 
 - [x] [Remove and rename entries without a full rebuild](benchmarks/fast-remove/README.md). Blocks that stay the same are copied in their compressed form. Removing one file from six Balanced archives takes 1.6 instead of 11.0 seconds together, and from six Small archives 6.4 instead of 69.6 seconds. The new archive is still verified before it is saved. The format did not change.

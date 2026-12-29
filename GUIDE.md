@@ -275,11 +275,25 @@ Select a healthy archive and choose **File tools → Recovery → Create recover
 
 ```sh
 quarkfold recovery backup.qfold backup.qfold.qfr
+quarkfold repair --check damaged.qfold backup.qfold.qfr
 quarkfold repair damaged.qfold backup.qfold.qfr repaired.qfold
 quarkfold test repaired.qfold
 ```
 
-Recovery can reconstruct one unknown 1 MiB chunk in each aligned 64 MiB region. The development build can also restore additional chunks in that region when their stored SHA-256 digests match all-zero content of the original length. Two unknown chunks in one region still exceed the parity limit. Large archives need about 1.57% extra storage. Records can reveal stored bytes, particularly in a short final region. They cannot authenticate an untrusted source. Keep independent backups.
+The records divide the archive into pieces of 4 to 32 KiB. They restore lost pieces from one long stretch, a missing end or separate bad spots. Unreadable sectors count as lost pieces.
+
+| Amount | Size | Repairs |
+| --- | --- | --- |
+| `--amount normal` (default) | 3 to 4%, at least 21 KB | Up to 2.5% of the archive in one stretch |
+| `--amount strong` | 10 to 11%, at least 37 KB | Up to 9% of the archive in one stretch |
+
+A single bad byte costs a whole piece, so many separate spots use up the records sooner than one stretch. Archives above 512 MiB are divided into several groups. A full group can lose 512 pieces, or 1,664 with `strong`, and one group with more than that makes the archive irreparable. The smallest size makes records take a larger share of an archive below 512 KiB. Damage in the records themselves uses up part of what they can repair. Inserted or removed bytes in the middle of an archive cannot be repaired, because everything after them moves.
+
+`repair --check` only reads. It says that the archive is not damaged, can be repaired, has too much damage, or belongs to another version. If an archive passes its own test but its index has changed, it was edited after the records were made, and `repair` refuses to bring the earlier version back. A protected archive needs `--password` for this test.
+
+An edited archive can also be damaged. QuarkFold is sure that only damage is repaired if a ZIP, 7Z or QFold archive fails its test but still has its length and its original index. In all other cases it warns that it cannot tell, and the repaired copy may be an earlier version. This includes a missing end, a damaged index, compressed TAR files and file types that QuarkFold does not know. If nothing is damaged, no copy is written.
+
+Older `.qfr` files still repair one unknown 1 MiB chunk in each 64 MiB. Create new records to get the stronger protection. QuarkFold 0.15.1 and earlier cannot read them. Records of an unprotected archive reveal stored bytes. They cannot authenticate an untrusted source. Keep independent backups.
 
 ### Find matching sections
 

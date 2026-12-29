@@ -2,7 +2,7 @@
 //! Run with cargo test -p quarkfold-engine --release --test reliability.
 use anyhow::{Result, ensure};
 use quarkfold_engine::{
-    Job, Preset, QfoldMode, create, extract, extract_selected, list_with_index, recovery, test,
+    Job, Preset, QfoldMode, create, extract, extract_selected, list_with_index, test,
 };
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path};
@@ -272,54 +272,5 @@ fn invalid_v5_directories_fail_even_with_an_intact_checksum() -> Result<()> {
         damaged.extend(b"QF5IDX\r\n");
         reject(&damaged)?;
     }
-    Ok(())
-}
-
-#[test]
-fn recovery_restores_a_real_indexed_archive_and_refuses_double_damage() -> Result<()> {
-    const CHUNK: usize = 1 << 20;
-    let tmp = tempfile::tempdir()?;
-    let root = tmp.path();
-    let source = root.join("sample.bin");
-    let bytes = Rng(915).bytes(2 * CHUNK + 8192);
-    fs::write(&source, &bytes)?;
-    let archive = root.join("backup.qfold");
-    let records = root.join("backup.qfr");
-    let job = Job::default();
-    let saved = create(&archive, &[source], &job)?;
-    let original = fs::read(&archive)?;
-    assert!(original.len() > 2 * CHUNK);
-    recovery::create(&archive, &records, &job)?;
-
-    let damaged = root.join("damaged.qfold");
-    for index in [0, 1] {
-        let mut broken = original.clone();
-        if index == 0 {
-            broken[CHUNK] ^= 1;
-            broken[2 * CHUNK - 1] ^= 1;
-        } else {
-            broken.truncate(2 * CHUNK);
-        }
-        fs::write(&damaged, &broken)?;
-        assert!(test(&damaged, &job).is_err());
-        let fixed = root.join(format!("fixed-{index}.qfold"));
-        assert_eq!(recovery::repair(&damaged, &records, &fixed, &job)?, 1);
-        assert!(fs::read(&fixed)? == original);
-        assert!(fs::read(&damaged)? == broken);
-        assert_eq!(test(&fixed, &job)?, saved);
-        let out = root.join(format!("out-{index}"));
-        assert_eq!(extract(&fixed, &out, &job)?, saved);
-        assert!(fs::read(out.join("sample.bin"))? == bytes);
-    }
-
-    let mut broken = original.clone();
-    broken[CHUNK - 1] ^= 1;
-    broken[CHUNK] ^= 1;
-    fs::write(&damaged, &broken)?;
-    let output = root.join("unrecoverable.qfold");
-    assert!(recovery::repair(&damaged, &records, &output, &job).is_err());
-    assert!(!output.exists());
-    assert!(fs::read(damaged)? == broken);
-    assert!(fs::read(archive)? == original);
     Ok(())
 }

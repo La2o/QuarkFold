@@ -212,7 +212,7 @@ impl App {
             ui.add_space(6.);
         }
         ui.strong(tr(ui.ctx(), "Repair a damaged file"));
-        ui.label(tr(ui.ctx(), "Each 64 MiB region can recover one unknown 1 MiB chunk plus any chunks verified as all zeros."));
+        ui.label(tr(ui.ctx(), "New records repair one damaged stretch of up to about 2.5% of the file, or a limited number of separate spots. Older .qfr files repair one 1 MiB chunk in each 64 MiB."));
         ui.label(if records.is_some() {
             tr(ui.ctx(), "Choose the damaged file that matches these recovery records. QuarkFold saves a new copy.")
         } else {
