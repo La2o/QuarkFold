@@ -6,6 +6,7 @@ mod icons;
 mod indexed_tests;
 mod launch;
 mod locale;
+mod messages;
 mod open_member;
 use locale::tr;
 #[cfg(windows)]
@@ -259,7 +260,7 @@ impl App {
         };
         if let Err(e) = app.launch(ctx, args) {
             app.browse(home());
-            app.error = Some(e.to_string());
+            app.error = Some(format!("{e:#}"));
         }
         app
     }
@@ -444,7 +445,6 @@ impl App {
         };
         let duration = format!("{:.2} s", r.elapsed().as_secs_f32());
         let protected = r.job.has_password();
-        let opening_member = r.opening_member;
         let cancelled = r.job.cancelled.load(std::sync::atomic::Ordering::Relaxed);
         let links = r.job.options.links;
         if matches!(
@@ -484,12 +484,7 @@ impl App {
             }
             Err(e) => {
                 self.message = "Stopped".into();
-                let message = format!("{e:#}");
-                self.error = Some(if opening_member {
-                    locale::open_error(ctx, &message)
-                } else {
-                    message
-                });
+                self.error = Some(format!("{e:#}"));
             }
             Ok(Done::ConfirmMember(member)) => {
                 if cancelled {
@@ -552,11 +547,12 @@ impl App {
             }
             Ok(Done::Repaired(path, count)) => {
                 self.reveal(&path);
-                let unit = if count == 1 { "chunk" } else { "chunks" };
-                self.message = format!(
-                    "Saved {}   ·   Repaired {count} {unit} in {duration}",
-                    filename(&path)
-                );
+                let name = filename(&path);
+                self.message = if count == 1 {
+                    format!("Saved {name}   ·   Repaired {count} chunk in {duration}")
+                } else {
+                    format!("Saved {name}   ·   Repaired {count} chunks in {duration}")
+                };
             }
             Ok(Done::Tested(_, _)) if cancelled => self.message = "Cancelled".into(),
             Ok(Done::Tested(path, s)) => {
@@ -617,7 +613,7 @@ impl App {
     fn open_dialog(&mut self, ctx: &Context) {
         if let Some(p) = FileDialog::new()
             .set_directory(&self.folder)
-            .set_title("Open archive")
+            .set_title(locale::native(ctx, "Open archive"))
             .pick_file()
         {
             self.start(ctx, Task::Open(p));
@@ -648,7 +644,7 @@ impl App {
         };
         if let Some(out) = FileDialog::new()
             .set_directory(p.parent().unwrap_or(&self.folder))
-            .set_title(title)
+            .set_title(locale::native(ctx, title))
             .set_file_name(extraction_name(&name, f))
             .save_file()
         {

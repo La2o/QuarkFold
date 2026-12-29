@@ -227,10 +227,13 @@ impl App {
                         .unwrap_or_default()
                         .to_string_lossy();
                     target = FileDialog::new()
-                        .set_title(tr(ui.ctx(), "Save edited archive as a new file"))
+                        .set_title(locale::native(
+                            ui.ctx(),
+                            "Save edited archive as a new file",
+                        ))
                         .set_directory(editor.archive.parent().unwrap_or(&self.folder))
                         .set_file_name(format!("{stem} - edited.{ext}"))
-                        .add_filter(tr(ui.ctx(), "Archive"), &[ext])
+                        .add_filter(locale::native(ui.ctx(), "Archive"), &[ext])
                         .save_file();
                 }
                 cancel = ui.button(tr(ui.ctx(), "Cancel")).clicked();

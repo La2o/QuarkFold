@@ -215,7 +215,7 @@ impl Picker {
             let label = tr(ui.ctx(), "Select folders…");
             if ui.button(label).clicked()
                 && let Some(folders) = FileDialog::new()
-                    .set_title(label)
+                    .set_title(locale::native(ui.ctx(), "Select folders…"))
                     .set_directory(&self.dir)
                     .pick_folders()
             {
@@ -226,7 +226,7 @@ impl Picker {
         });
         ui.separator();
         if let Some(err) = &self.error {
-            ui.colored_label(c.amber, err);
+            ui.colored_label(c.amber, messages::translate(ui.ctx(), err));
         }
         let h = (ui.ctx().content_rect().height() - 260.).clamp(95., 368.);
         let row_height = ui.spacing().interact_size.y;

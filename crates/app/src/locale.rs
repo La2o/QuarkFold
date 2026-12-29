@@ -96,6 +96,25 @@ fn load(ctx: &Context, file: &Path) {
     }
 }
 
+#[cfg(test)]
+pub fn set_language(ctx: &Context, code: &str) {
+    let found = LANGUAGES.iter().find(|(_, tag, _)| *tag == code);
+    select(ctx, found.expect("known language").0);
+}
+
+/// Text for native windows and file dialogs. The system orders Arabic itself,
+/// so it must not receive the strings prepared for the app's own renderer.
+pub fn native<'a>(ctx: &Context, key: &'a str) -> &'a str {
+    static ARABIC: LazyLock<Catalog> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../locales/ar.json")).expect("bundled language catalog")
+    });
+    if rtl(ctx) {
+        ARABIC.get(key).map(String::as_str).unwrap_or(key)
+    } else {
+        tr(ctx, key)
+    }
+}
+
 pub fn tr<'a>(ctx: &Context, key: &'a str) -> &'a str {
     let lang = current(ctx);
     if lang == Language::English {
@@ -109,7 +128,7 @@ pub fn tr<'a>(ctx: &Context, key: &'a str) -> &'a str {
 
 // Only translate known application messages. A system error can include
 // filenames, localized OS diagnostics or a second error separated by ": ".
-const OPEN_ERRORS: &[&str] = &[
+pub(crate) const OPEN_ERRORS: &[&str] = &[
     "QuarkFold cannot open this file type directly.",
     "Only regular files can be opened directly.",
     "Only supported documents can be opened directly",
@@ -121,16 +140,6 @@ const OPEN_ERRORS: &[&str] = &[
     crate::view::ARCHIVE_CHANGED,
     "Cancelled",
 ];
-
-pub fn open_error(ctx: &Context, message: &str) -> String {
-    let heading = message.split_once(": ").map_or(message, |(key, _)| key);
-    if !OPEN_ERRORS.contains(&heading) {
-        return message.to_owned();
-    }
-    let mut text = tr(ctx, heading).to_owned();
-    text.push_str(&message[heading.len()..]);
-    text
-}
 
 /// Substitute numbered fields after translation and Arabic shaping. Never parse
 /// inserted values again, even when a filename looks like a placeholder.
@@ -250,27 +259,35 @@ mod tests {
             }
             for key in OPEN_ERRORS {
                 let detail = r": C:\ملفات\Open file-{0}.pdf: Permission denied";
-                assert_eq!(
-                    open_error(&ctx, &format!("{key}{detail}")),
+                let expected = if rtl(&ctx) {
+                    format!("{} :{}", &detail[2..], tr(&ctx, key))
+                } else {
                     format!("{}{detail}", tr(&ctx, key))
+                };
+                assert_eq!(
+                    crate::messages::translate(&ctx, &format!("{key}{detail}")),
+                    expected
                 );
-                assert_eq!(open_error(&ctx, key), tr(&ctx, key));
+                assert_eq!(crate::messages::translate(&ctx, key), tr(&ctx, key));
             }
             // Valid catalog labels are not necessarily file opening errors.
             for raw in ["Open file", "Open file: sample.pdf", "document.pdf"] {
-                assert_eq!(open_error(&ctx, raw), raw);
+                assert_eq!(crate::messages::translate(&ctx, raw), raw);
             }
         }
     }
 
     #[test]
     fn translated_templates_preserve_fields_and_user_text() {
-        fn fields(template: &str) -> Vec<usize> {
-            let mut indices = template
+        fn order(template: &str) -> Vec<usize> {
+            template
                 .split('{')
                 .skip(1)
                 .map(|part| part.split_once('}').unwrap().0.parse::<usize>().unwrap())
-                .collect::<Vec<_>>();
+                .collect()
+        }
+        fn fields(template: &str) -> Vec<usize> {
+            let mut indices = order(template);
             indices.sort_unstable();
             indices
         }
@@ -278,6 +295,17 @@ mod tests {
         for catalog in LABELS.iter().chain([&arabic]) {
             for (key, text) in catalog {
                 assert_eq!(fields(key), fields(text), "{key} -> {text}");
+            }
+        }
+        // Keys whose translation has to name the fields in another order. A new
+        // one goes here, so that a swap by mistake does not pass.
+        const REORDERED: &[&str] = &[];
+        // The first catalog holds Arabic in display order, so read its source.
+        for catalog in LABELS.iter().skip(1).chain([&arabic]) {
+            for (key, text) in catalog {
+                if !REORDERED.contains(&key.as_str()) {
+                    assert!(order(text).is_sorted(), "{key} -> {text}");
+                }
             }
         }
         let ctx = Context::default();

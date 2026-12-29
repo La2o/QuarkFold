@@ -248,7 +248,7 @@ impl Compare {
                 }
                 if button.clicked()
                     && let Some(p) = FileDialog::new()
-                        .set_title(title)
+                        .set_title(locale::native(col.ctx(), key))
                         .set_directory(path.and_then(Path::parent).unwrap_or(folder))
                         .pick_file()
                 {
@@ -300,7 +300,13 @@ impl Compare {
                             tr(ctx, "Comparison requires two archives that open without a password.")
                                 .to_owned()
                         } else {
-                            format!("{} · {e:#}", tr(ctx, "Comparison stopped"))
+                            let error = messages::translate(ctx, &format!("{e:#}"));
+                            let heading = tr(ctx, "Comparison stopped");
+                            if locale::rtl(ctx) {
+                                format!("{error} · {heading}")
+                            } else {
+                                format!("{heading} · {error}")
+                            }
                         };
                         ui.add(Label::new(RichText::new(msg.as_str()).color(c.amber)).truncate())
                             .on_hover_text(msg);

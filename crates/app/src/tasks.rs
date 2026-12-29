@@ -64,6 +64,7 @@ pub struct Running {
     paused_at: Option<Instant>,
     paused_for: Duration,
     pub creating: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub opening_member: bool,
     pub compact: bool,
     pub estimate: crate::estimate::Estimate,

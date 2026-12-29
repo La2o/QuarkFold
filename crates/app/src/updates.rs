@@ -132,7 +132,7 @@ impl Updates {
         if let Self::Ready(package) = self {
             match package.launch() {
                 Ok(()) => *self = Self::Installing,
-                Err(err) => *self = Self::Failed(err.to_string()),
+                Err(err) => *self = Self::Failed(format!("{err:#}")),
             }
         }
         if matches!(self, Self::Installing) {
@@ -146,11 +146,12 @@ impl Updates {
         self.poll();
         let label = match self {
             Self::Available(release) => {
-                let label = format!("Update to v{}", release.version);
-                let label = if label.len() <= 22 {
-                    &label
+                let version = release.version.to_string();
+                // Long versions would crowd the status bar.
+                let label = if format!("Update to v{version}").len() <= 22 {
+                    super::locale::render(ui.ctx(), "Update to v{0}", &[&version])
                 } else {
-                    "Update available"
+                    super::tr(ui.ctx(), "Update available").to_owned()
                 };
                 let color = super::Palette::new(ui.visuals().dark_mode).green;
                 let text = egui::RichText::new(label).strong().color(color);
@@ -165,33 +166,34 @@ impl Updates {
                     };
                     if ui
                         .add_enabled(_idle, egui::Link::new(text))
-                        .on_hover_text(tip)
+                        .on_hover_text(super::tr(ui.ctx(), tip))
                         .clicked()
                     {
                         *self = match windows::Transfer::start(installer.clone(), ui.ctx().clone())
                         {
                             Ok(job) => Self::Fetching(job),
-                            Err(e) => Self::Failed(e.to_string()),
+                            Err(e) => Self::Failed(format!("{e:#}")),
                         };
                     }
                     return;
                 }
-                ui.hyperlink_to(text, DOWNLOAD)
-                    .on_hover_text("Open GitHub releases for a manual update");
+                ui.hyperlink_to(text, DOWNLOAD).on_hover_text(super::tr(
+                    ui.ctx(),
+                    "Open GitHub releases for a manual update",
+                ));
                 return;
             }
             #[cfg(all(windows, target_arch = "x86_64"))]
             Self::Fetching(job) => {
-                if ui
-                    .link(format!("{}% · Cancel update", job.percent()))
-                    .clicked()
-                {
+                let percent = job.percent().to_string();
+                let label = super::locale::render(ui.ctx(), "{0}% · Cancel update", &[&percent]);
+                if ui.link(label).clicked() {
                     job.cancel();
                     *self = Self::Idle;
                 } else if let Some(result) = job.poll() {
                     *self = match result {
                         Ok(p) => Self::Ready(p),
-                        Err(e) => Self::Failed(e.to_string()),
+                        Err(e) => Self::Failed(format!("{e:#}")),
                     };
                     ui.ctx().request_repaint();
                 } else {
@@ -202,8 +204,11 @@ impl Updates {
             #[cfg(all(windows, target_arch = "x86_64"))]
             Self::Ready(_) => {
                 if ui
-                    .link("Update queued · Cancel")
-                    .on_hover_text("Installs when all jobs and dialogs finish")
+                    .link(super::tr(ui.ctx(), "Update queued · Cancel"))
+                    .on_hover_text(super::tr(
+                        ui.ctx(),
+                        "Installs when all jobs and dialogs finish",
+                    ))
                     .clicked()
                 {
                     *self = Self::Idle;
@@ -214,8 +219,8 @@ impl Updates {
             Self::Failed(reason) => {
                 ui.hyperlink_to("GitHub", DOWNLOAD);
                 if ui
-                    .link("Update failed · Retry")
-                    .on_hover_text(reason.as_str())
+                    .link(super::tr(ui.ctx(), "Update failed · Retry"))
+                    .on_hover_text(super::messages::translate(ui.ctx(), reason))
                     .clicked()
                 {
                     self.start(ui.ctx(), true);
@@ -224,7 +229,7 @@ impl Updates {
             }
             #[cfg(all(windows, target_arch = "x86_64"))]
             Self::Installing => {
-                ui.label("Installing…");
+                ui.label(super::tr(ui.ctx(), "Installing…"));
                 return;
             }
             Self::Checking { manual: true, .. } => {
@@ -372,5 +377,64 @@ fn update_link_stays_visible_and_clickable_after_scale_changes() -> Result<()> {
 #[ignore = "live GitHub API check"]
 fn latest_public_release() -> Result<()> {
     println!("Latest stable QuarkFold release {}", check()?.version);
+    Ok(())
+}
+
+#[test]
+fn status_bar_texts_do_not_overlap_in_any_language() -> Result<()> {
+    use super::view::compact_input;
+    let ctx = egui::Context::default();
+    super::locale::initialize(&ctx);
+    let temp = tempfile::tempdir()?;
+    std::fs::write(temp.path().join("a.txt"), b"a")?;
+    let mut app = super::App::with_args(&ctx, std::iter::once(temp.path().to_owned()));
+    app.message = "Long archive name ".repeat(40);
+    app.destination = Some(temp.path().to_owned());
+    let release = r#"{"draft":false,"prerelease":false,"tag_name":"v14.10.200"}"#;
+    let mut states = vec![Updates::Available(parse_release(release)?)];
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    states.push(Updates::Failed("offline".into()));
+    let mut overlaps = Vec::new();
+    for state in states {
+        app.updates = state;
+        for code in ["en", "ar", "es", "fr", "de"] {
+            super::locale::set_language(&ctx, code);
+            for selected in [false, true] {
+                app.selected.clear();
+                if selected {
+                    app.selected.insert(0);
+                }
+                let _ = ctx.run(compact_input(1.), |ctx| app.panels(ctx));
+                let output = ctx.run(compact_input(1.), |ctx| app.panels(ctx));
+                let texts = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| match &shape.shape {
+                        // What the clip hides, such as the sidebar list, is left out.
+                        egui::Shape::Text(t) => Some((
+                            t.galley.text().to_owned(),
+                            t.galley
+                                .rect
+                                .translate(t.pos.to_vec2())
+                                .intersect(shape.clip_rect),
+                        )),
+                        _ => None,
+                    })
+                    .filter(|(_, rect)| rect.is_positive() && rect.center().y > 431.)
+                    .collect::<Vec<_>>();
+                assert!(texts.len() > 3, "{code}: {texts:?}");
+                for (n, (a, left)) in texts.iter().enumerate() {
+                    for (b, right) in &texts[n + 1..] {
+                        if left.shrink(0.5).intersects(*right) {
+                            overlaps.push(format!(
+                                "{code} {selected}: {a:.20} {left:?} / {b:.20} {right:?}"
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(overlaps.is_empty(), "{overlaps:#?}");
     Ok(())
 }

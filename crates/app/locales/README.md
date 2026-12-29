@@ -10,7 +10,7 @@ Choose the globe beside the theme button to switch languages immediately. Englis
 | Français | [French](fr.json) |
 | Deutsch | [German](de.json) |
 
-The badge counts selectable desktop languages. Coverage is partial. The browser, archive editor, prompts for opening files in another app, progress estimates, queue controls, comparison tools and file tools include translations. Some engine messages, error details and job history still use English. Arabic mirrors the toolbar, navigation, file picker, dialog headers and action rows. Paths, filenames and measurements keep their original text. The CLI and Android preview have separate interfaces.
+The badge counts selectable desktop languages. Coverage is partial. The browser, archive editor, prompts for opening files in another app, progress estimates, queue controls, comparison tools and file tools include translations. Job history and the common engine errors are translated when they are shown. Rare internal and update errors, and messages from the system or from format libraries, stay in English and are always shown in full. Arabic mirrors the toolbar, navigation, file picker, dialog headers and action rows. Paths, filenames and measurements keep their original text. The CLI and Android preview have separate interfaces.
 
 ## Improve a translation
 
@@ -22,6 +22,8 @@ The badge counts selectable desktop languages. Coverage is partial. The browser,
 python -m pip install arabic-reshaper==3.0.0 python-bidi==0.6.7
 python crates/app/locales/prepare_arabic.py
 ```
+
+4. The app recognizes finished engine and app messages in [messages.rs](../src/messages.rs). When you reword one, update [its list](../src/messages/tables.rs) and the catalog keys. The tests report a message that no longer matches the source.
 
 ## Add a language
 

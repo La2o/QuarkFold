@@ -365,7 +365,11 @@ impl App {
                                 Sense::click(),
                             );
                             response.widget_info(|| {
-                                WidgetInfo::labeled(WidgetType::Button, true, "About QuarkFold")
+                                WidgetInfo::labeled(
+                                    WidgetType::Button,
+                                    true,
+                                    tr(ctx, "About QuarkFold"),
+                                )
                             });
                             if response.hovered() || response.has_focus() {
                                 ui.painter().rect_filled(rect, 7., c.pale);
@@ -588,10 +592,9 @@ impl App {
                         - if self.destination.is_some() { 90. } else { 0. })
                     .max(80.);
                     ui.allocate_ui(vec2(width, 30.), |ui| {
-                        ui.add(
-                            Label::new(RichText::new(tr(ctx, &self.message)).size(13.)).truncate(),
-                        )
-                        .on_hover_text(tr(ctx, &self.message));
+                        let message = messages::status(ctx, &self.message);
+                        ui.add(Label::new(RichText::new(&message).size(13.)).truncate())
+                            .on_hover_text(message);
                     });
                     if let Some(p) = &self.destination
                         && ui.link(tr(ctx, "Show files")).clicked()
@@ -1148,7 +1151,9 @@ impl App {
                 ui.set_width(390.);
                 dialog_title(ui, Icon::Box, "Operation stopped", c);
                 ui.add_space(10.);
-                ui.label(message);
+                let text = messages::translate(ctx, &message);
+                let font = TextStyle::Body.resolve(ui.style());
+                ui.label(rtl::wrap(ui, &text, font));
                 ui.add_space(10.);
                 if primary(ui, "Close") {
                     self.error = None;

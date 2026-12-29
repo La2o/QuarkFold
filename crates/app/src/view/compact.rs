@@ -22,7 +22,7 @@ pub(super) fn show(ctx: &Context, r: &mut Running, c: Palette) {
     let id = ViewportId::from_hash_of(("progress", Arc::as_ptr(&r.job)));
     let title = format!("QuarkFold · {}", tr(ctx, r.label));
     let builder = ViewportBuilder::default()
-        .with_title(&title)
+        .with_title(format!("QuarkFold · {}", locale::native(ctx, r.label)))
         .with_inner_size(SIZE)
         .with_resizable(false)
         .with_maximize_button(false)

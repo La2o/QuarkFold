@@ -235,7 +235,8 @@ impl Queue {
                         report.push_str(&path.to_string_lossy());
                     }
                     if skipped.len() > 20 {
-                        report.push_str("\nShowing the first 20 skipped links.");
+                        report.push('\n');
+                        report.push_str("Showing the first 20 skipped links.");
                     }
                     report
                 };
@@ -334,11 +335,12 @@ impl Queue {
                     } else if let Some(last) = self.history.front() {
                         let (label, color) = last.outcome.label(c);
                         ui.colored_label(color, tr(ui.ctx(), label));
+                        let detail = messages::translate(ctx, &last.detail);
+                        let line = detail.replace('\n', " ");
                         ui.add(
-                            Label::new(format!("{}   ·   {}", filename(&last.path), last.detail))
-                                .truncate(),
+                            Label::new(format!("{}   ·   {line}", filename(&last.path))).truncate(),
                         )
-                        .on_hover_text(&last.detail);
+                        .on_hover_text(detail);
                     }
                 });
             });
@@ -679,10 +681,9 @@ impl App {
                             ui.add(Label::new(filename(&record.path)).truncate())
                                 .on_hover_text(record.path.display().to_string());
                         });
-                        ui.add(
-                            Label::new(RichText::new(&record.detail).size(13.).color(c.muted))
-                                .wrap(),
-                        );
+                        let detail = messages::translate(ctx, &record.detail);
+                        let detail = rtl::wrap(ui, &detail, FontId::proportional(13.));
+                        ui.add(Label::new(RichText::new(detail).size(13.).color(c.muted)).wrap());
                         ui.separator();
                     }
                 });
@@ -914,5 +915,51 @@ mod tests {
         drain(&mut app, &ctx);
         assert_eq!(app.queue.history.len(), 2);
         Ok(())
+    }
+}
+
+#[test]
+fn history_rows_follow_the_selected_language() {
+    let ctx = Context::default();
+    let mut app = App::with_args(&ctx, std::iter::empty());
+    let failed = "Source changed during compression: docs/a.txt";
+    let unknown = "Something new happened: C:\\data";
+    for (name, outcome, detail) in [
+        ("a.zip", Outcome::Failed, failed),
+        ("b.zip", Outcome::Cancelled, "Creation cancelled"),
+        ("c.zip", Outcome::Failed, unknown),
+    ] {
+        app.queue
+            .record(PathBuf::from(name), outcome, detail.into());
+    }
+    app.queue.page = Page::Jobs;
+    for code in ["en", "fr", "ar"] {
+        locale::set_language(&ctx, code);
+        let mut draw = || {
+            ctx.run(compact_input(1.), |ctx| {
+                app.queue_dialog(ctx, Palette::new(false))
+            })
+        };
+        let _ = draw();
+        let _ = draw();
+        let output = draw();
+        let shown = |text: &str| {
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text() == text))
+        };
+        let expected = match code {
+            "en" => [failed, "Creation cancelled"],
+            "fr" => [
+                "La source a changé pendant la compression : docs/a.txt",
+                "Création annulée",
+            ],
+            _ => ["docs/a.txt :ﻂﻐﻀﻟﺍ ﺀﺎﻨﺛﺃ ﺭﺪﺼﻤﻟﺍ ﻒﻠﻤﻟﺍ ﺮﻴﻐﺗ", "ﺀﺎﺸﻧﻹﺍ ﻲﻐﻟﺃ"],
+        };
+        for text in expected {
+            assert!(shown(text), "{code}: {text}");
+        }
+        assert!(shown(unknown), "{code}");
     }
 }

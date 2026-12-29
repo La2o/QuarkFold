@@ -546,7 +546,7 @@ pub(super) fn result_table(ui: &mut Ui, results: &[Measurement], c: Palette) {
                         ui.strong("QFold v6").on_hover_text(tr(ui.ctx(), ".qfold · Indexed archive"));
                     } else {
                         ui.strong(format!(".{}", m.format.ext()))
-                            .on_hover_text(m.format.method());
+                            .on_hover_text(tr(ui.ctx(), m.format.method()));
                     }
                     for (rate, best, elapsed, action) in [
                         (m.create_mib_per_sec(), fastest, m.packing, "Created in {0} · Original size divided by elapsed time"),
@@ -630,7 +630,7 @@ impl App {
             };
             if ui.button(tr(ui.ctx(), label)).clicked()
                 && let Some(folder) = FileDialog::new()
-                    .set_title(tr(
+                    .set_title(locale::native(
                         ui.ctx(),
                         "Choose a private folder outside the inputs for unencrypted checkpoints",
                     ))
@@ -678,7 +678,8 @@ impl App {
         });
         let previous = (self.format, self.preset);
         let auto = "QuarkFold Auto";
-        let label = |f: Format| format!(".{}    ·    {}", f.ext(), f.method());
+        let ctx = ui.ctx().clone();
+        let label = |f: Format| format!(".{}    ·    {}", f.ext(), tr(&ctx, f.method()));
         ComboBox::from_id_salt("format")
             .width(ui.available_width() - 8.)
             .height(246.)
@@ -815,12 +816,15 @@ impl App {
                     RichText::new(locale::render(
                         ui.ctx(),
                         "Recommended   {0}   ·   {1}",
-                        &[&format!(".{}", choice.format.ext()), choice.method()],
+                        &[
+                            &format!(".{}", choice.format.ext()),
+                            tr(ui.ctx(), choice.method()),
+                        ],
                     ))
                     .color(c.blue)
                     .strong(),
                 );
-                ui.label(choice.reason);
+                ui.label(tr(ui.ctx(), choice.reason));
                 if choice.sampled > 0 {
                     ui.small(locale::render(
                         ui.ctx(),

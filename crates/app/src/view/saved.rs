@@ -334,7 +334,7 @@ impl App {
                     if ui.add_enabled_ui(enabled, |ui| primary(ui, "Save job")).inner {
                         match save(&definition(&saved.dir, name), self, &saved.include) {
                             Ok(()) => {
-                                self.message = tr(ctx, "Job saved").into();
+                                self.message = "Job saved".into();
                                 close = true;
                             }
                             Err(error) => {

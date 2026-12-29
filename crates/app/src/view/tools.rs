@@ -146,7 +146,7 @@ impl App {
                 && let Some(path) = selected.or_else(|| FileDialog::new().set_directory(&self.folder).pick_file())
                 && let Some(out) = FileDialog::new()
                     .set_directory(path.parent().unwrap_or(&self.folder))
-                    .set_title(tr(ui.ctx(), "Save parts in a new folder"))
+                    .set_title(locale::native(ui.ctx(), "Save parts in a new folder"))
                     .set_file_name(format!("{} - parts",filename(&path))).save_file() {
                 self.parts_dialog = false;
                 self.start(ctx, Task::Split(path, out, bytes));
@@ -163,7 +163,7 @@ impl App {
                         Ok(name) => {
                             if let Some(out) = FileDialog::new()
                                 .set_directory(folder.parent().unwrap_or(&self.folder))
-                                .set_title(tr(ui.ctx(), "Save reassembled file under a new name"))
+                                .set_title(locale::native(ui.ctx(), "Save reassembled file under a new name"))
                                 .set_file_name(name).save_file() {
                                 self.parts_dialog = false;
                                 self.start(ctx, Task::Join(folder, out));
@@ -192,12 +192,12 @@ impl App {
                 && let Some(source) = file.map(Path::to_owned).or_else(|| {
                     FileDialog::new()
                         .set_directory(&self.folder)
-                        .set_title(tr(ui.ctx(), "Choose a healthy file"))
+                        .set_title(locale::native(ui.ctx(), "Choose a healthy file"))
                         .pick_file()
                 })
                 && let Some(mut out) = FileDialog::new()
                     .set_directory(source.parent().unwrap_or(&self.folder))
-                    .set_title(tr(ui.ctx(), "Save recovery records"))
+                    .set_title(locale::native(ui.ctx(), "Save recovery records"))
                     .set_file_name(format!("{}.qfr", filename(&source)))
                     .save_file()
             {
@@ -223,7 +223,7 @@ impl App {
                 && let Some(source) = file.map(Path::to_owned).or_else(|| {
                     let mut dialog = FileDialog::new()
                         .set_directory(&self.folder)
-                        .set_title(tr(ui.ctx(), "Choose the damaged file"));
+                        .set_title(locale::native(ui.ctx(), "Choose the damaged file"));
                     if let Some(records) = records {
                         dialog = dialog.set_file_name(filename(&records.with_extension("")));
                     }
@@ -232,14 +232,17 @@ impl App {
                 && let Some(records) = records.map(Path::to_owned).or_else(|| {
                     FileDialog::new()
                         .set_directory(source.parent().unwrap_or(&self.folder))
-                        .add_filter(tr(ui.ctx(), "Recovery records"), &["qfr"])
-                        .set_title(tr(ui.ctx(), "Choose matching recovery records"))
+                        .add_filter(locale::native(ui.ctx(), "Recovery records"), &["qfr"])
+                        .set_title(locale::native(ui.ctx(), "Choose matching recovery records"))
                         .set_file_name(format!("{}.qfr", filename(&source)))
                         .pick_file()
                 })
                 && let Some(out) = FileDialog::new()
                     .set_directory(source.parent().unwrap_or(&self.folder))
-                    .set_title(tr(ui.ctx(), "Save the repaired file under a new name"))
+                    .set_title(locale::native(
+                        ui.ctx(),
+                        "Save the repaired file under a new name",
+                    ))
                     .set_file_name(format!("Repaired - {}", filename(&source)))
                     .save_file()
             {

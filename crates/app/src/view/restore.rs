@@ -125,8 +125,9 @@ impl Contents {
             }
             Contents::SkipLinks(reason) => {
                 ui.colored_label(c.amber, tr(ctx, "Preview unavailable. QuarkFold can still check the archive as it extracts, skip links and report them."));
+                let reason = messages::translate(ctx, reason);
                 ui.add(Label::new(reason.as_str()).truncate())
-                    .on_hover_text(reason.as_str());
+                    .on_hover_text(reason);
                 None
             }
         }
@@ -351,7 +352,7 @@ impl App {
                     && let Some(path) = FileDialog::new()
                         .set_directory(restore.output.parent().unwrap_or(&self.folder))
                         .set_file_name(filename(&restore.output))
-                        .set_title(tr(ctx, "Choose destination…"))
+                        .set_title(locale::native(ctx, "Choose destination…"))
                         .save_file()
                 {
                     restore.target = Target::check(ctx, &path);
