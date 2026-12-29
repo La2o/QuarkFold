@@ -138,6 +138,9 @@ pub(super) const ENGINE: &[&str] = &[
     "{0} is empty, but the archive holds files from it. Check that its drive is connected.",
     "{0} has another name than the folder in the archive, but contains one called {1}. Choose that one or rename the outer folder.",
     "{0} has other access rights than a new file in its folder, and an edit in place cannot keep them. Save a new archive or adjust the rights.",
+    "{0} is larger than the limit of {1} bytes",
+    "Package and comic book files cannot be repacked: {0}",
+    "Repacked archive differs from the original",
 ];
 
 /// Engine context, recognized only in front of its cause.
