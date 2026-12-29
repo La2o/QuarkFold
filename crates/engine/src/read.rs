@@ -18,6 +18,28 @@ pub(crate) fn lab_marked_archive(path: &Path) -> Result<(File, impl Fn(&Path) ->
     Ok((file, move |p: &Path| origin.create(p)))
 }
 
+/// The nearest date that Windows can set. Archives can hold dates for which the
+/// conversion to a system time would panic. Windows also refuses its first one.
+fn date(seconds: i64, nanos: u32) -> FileTime {
+    const FIRST: (i64, u32) = (-11_644_473_600, 100);
+    const LAST: (i64, u32) = (910_692_730_084, 0);
+    let (seconds, nanos) = (seconds, nanos).clamp(FIRST, LAST);
+    FileTime::from_unix_time(seconds, nanos)
+}
+
+/// Set the date of a file or folder. FAT drives hold only 1980 to 2107, in local
+/// time. If the file system refuses a date, use the nearest one in that range.
+fn set_date(time: FileTime, set: impl Fn(fs::FileTimes) -> io::Result<()>) -> io::Result<()> {
+    let modified = |time: FileTime| fs::FileTimes::new().set_modified(time.into());
+    match set(modified(time)) {
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
+            let near = time.unix_seconds().clamp(315_619_200, 4_354_732_800);
+            set(modified(FileTime::from_unix_time(near, 0)))
+        }
+        result => result,
+    }
+}
+
 fn seven_error(error: sevenz_rust2::Error) -> anyhow::Error {
     match error {
         sevenz_rust2::Error::PasswordRequired => PasswordRequired.into(),
@@ -214,7 +236,7 @@ fn staged(
     for (dir, mtime, _mode) in scan.directories {
         job.check()?;
         if let Some(time) = mtime {
-            fs::set_times(&dir, fs::FileTimes::new().set_modified(time.into()))?;
+            set_date(time, |times| fs::set_times(&dir, times))?;
         }
         #[cfg(unix)]
         if let Some(mode) = _mode {
@@ -484,7 +506,7 @@ impl<'a> Scan<'a> {
 
         if let Some(f) = &target.file {
             if let Some(time) = mtime {
-                f.get_ref().set_modified(time.into())?;
+                set_date(time, |times| f.get_ref().set_times(times))?;
             }
             #[cfg(unix)]
             if let Some(mode) = _mode {
@@ -615,11 +637,12 @@ impl<'a> Scan<'a> {
                         "Unsupported 7Z link or anti-item {:?}",
                         e.name
                     );
-                    let time = if e.has_last_modified_date {
-                        Some(FileTime::from_system_time(e.last_modified_date.into()))
-                    } else {
-                        None
-                    };
+                    // 7Z counts in steps of 100 ns from 1601.
+                    let time = e.has_last_modified_date.then(|| {
+                        let ticks = u64::from(e.last_modified_date);
+                        let seconds = (ticks / 10_000_000) as i64 - 11_644_473_600;
+                        date(seconds, (ticks % 10_000_000) as u32 * 100)
+                    });
                     self.visit(&e.name, e.size, e.is_directory, time, |to| {
                         io::copy(reader, to)?;
                         Ok(())
@@ -776,12 +799,8 @@ impl<'a> Scan<'a> {
                     "Too many TAR entries"
                 );
             }
-            let date = item
-                .header()
-                .mtime()
-                .ok()
-                .and_then(|n| i64::try_from(n).ok())
-                .map(|n| FileTime::from_unix_time(n, 0));
+            // GNU TAR writes a date before 1970 as a negative number.
+            let date = item.header().mtime().ok().map(|n| date(n as i64, 0));
             let size = item.size();
             if reference || recipe {
                 ensure!(
@@ -976,4 +995,31 @@ fn interrupted_restore_cleans_staging_and_permits_same_path_retry() -> Result<()
         assert_eq!(fs::read(output.join(name))?, b"data");
     }
     Ok(())
+}
+
+#[test]
+fn a_refused_date_falls_back_to_the_nearest_one_fat_can_hold() {
+    let refuse = |kind: io::ErrorKind| {
+        let tries = std::cell::RefCell::new(Vec::new());
+        let result = set_date(date(-86_400, 0), |times| {
+            tries.borrow_mut().push(times);
+            if tries.borrow().len() == 1 {
+                Err(kind.into())
+            } else {
+                Ok(())
+            }
+        });
+        (result.is_ok(), tries.into_inner())
+    };
+    let times = |seconds| {
+        let time = FileTime::from_unix_time(seconds, 0);
+        fs::FileTimes::new().set_modified(time.into())
+    };
+    let show = |tries: &[fs::FileTimes]| format!("{tries:?}");
+    let (ok, tries) = refuse(io::ErrorKind::InvalidInput);
+    assert!(ok);
+    assert_eq!(show(&tries), show(&[times(-86_400), times(315_619_200)]));
+    let (ok, tries) = refuse(io::ErrorKind::PermissionDenied);
+    assert!(!ok);
+    assert_eq!(tries.len(), 1);
 }

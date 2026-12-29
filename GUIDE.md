@@ -142,7 +142,7 @@ quarkfold extract project.tar.zst restored --links preserve
 
 **Preserve** works with TAR and compressed TAR only. Opt in separately at creation and extraction. A relative symbolic link must point to a regular file included in the same archive. Absolute paths, parent references, links to directories, links to links and junctions cannot be preserved. Windows may require permission to create symbolic links.
 
-On Unix, ZIP and TAR extraction retain ordinary file permissions where available, including execute bits. QuarkFold strips special bits and group and other write access. Restored directories retain owner access. Directory modification times are applied after children where supported. QFold v6 keeps its existing metadata layout. Do not rely on a round trip for ownership, ACLs, arbitrary streams or all timestamps.
+On Unix, ZIP and TAR extraction retain ordinary file permissions where available, including execute bits. QuarkFold strips special bits and group and other write access. Restored directories retain owner access. Directory modification times are applied after children where supported. A date that an archive format or the target drive cannot hold becomes the nearest possible one. ZIP, for example, begins in 1980. QFold v6 keeps its existing metadata layout. Do not rely on a round trip for ownership, ACLs, arbitrary streams or all timestamps.
 
 On Windows, file extraction from an archive marked Internet or Restricted writes that zone to the extracted files before publishing the destination. QuarkFold omits source URLs. Choose an NTFS destination if the required mark cannot be saved. This applies to ordinary archive extraction, including selected QFold files. Repacking, joining split parts and streaming bytes are outside this guarantee.
 

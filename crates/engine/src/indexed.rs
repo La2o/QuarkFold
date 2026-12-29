@@ -19,6 +19,10 @@ const FOOTER: u64 = 56;
 const LIMIT: usize = 128 << 20;
 pub(crate) const MAX_FRAMES: usize = 1 << 20;
 
+// The start of 1601, where Windows dates begin, and the end of 9999.
+const FIRST_DATE: i64 = -11_644_473_600;
+const LAST_DATE: i64 = 253_402_300_799;
+
 /// Check the visible signature only. For encrypted archives use list_with_index.
 pub fn is_indexed(path: &Path) -> bool {
     let mut sig = [0; 8];
@@ -68,6 +72,8 @@ impl Builder {
         })
     }
     pub fn push(&mut self, entry: &Entry, mtime: i64, kind: Kind) -> Result<()> {
+        // Released Windows versions cannot restore the very first date.
+        let mtime = mtime.clamp(FIRST_DATE + 1, LAST_DATE);
         let (tag, extra) = match kind {
             Kind::File => (0, 0),
             Kind::Directory => (1, 0),
@@ -164,7 +170,7 @@ impl Directory {
             let size = u64::from_le_bytes(take(&mut s)?);
             let mtime = i64::from_le_bytes(take(&mut s)?);
             ensure!(
-                (-11_644_473_600..=253_402_300_799).contains(&mtime),
+                (FIRST_DATE..=LAST_DATE).contains(&mtime),
                 "Invalid QFold timestamp"
             );
             let extra = u64::from_le_bytes(take(&mut s)?);

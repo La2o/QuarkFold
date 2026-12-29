@@ -28,11 +28,8 @@ fn finish_directories(base: &Path, records: &[Record], job: &Job) -> io::Result<
     let apply = |r: &Record| -> io::Result<()> {
         if r.entry.dir {
             job.check()?;
-            let time = FileTime::from_unix_time(r.mtime, 0);
-            fs::set_times(
-                base.join(&r.entry.name),
-                fs::FileTimes::new().set_modified(time.into()),
-            )?;
+            let path = base.join(&r.entry.name);
+            set_date(date(r.mtime, 0), |times| fs::set_times(&path, times))?;
         }
         Ok(())
     };
@@ -71,7 +68,7 @@ impl Scan<'_> {
     fn stage_small(&self, path: &Path, record: &Record, bytes: &[u8]) -> Result<()> {
         let mut file = self.zone.create_indexed(path)?;
         file.write_all(bytes)?;
-        file.set_modified(FileTime::from_unix_time(record.mtime, 0).into())?;
+        set_date(date(record.mtime, 0), |times| file.set_times(times))?;
         self.job.done.fetch_add(record.entry.size, Relaxed);
         Ok(())
     }
@@ -187,7 +184,7 @@ impl Scan<'_> {
         self.job.check()?;
         let entry = &record.entry;
         self.job.file_item(position, &entry.name, entry.size);
-        let time = FileTime::from_unix_time(record.mtime, 0);
+        let time = date(record.mtime, 0);
         self.write_validated(
             &entry.name,
             entry.size,

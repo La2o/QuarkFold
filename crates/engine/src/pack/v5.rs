@@ -413,9 +413,7 @@ pub(super) fn append(
             if divide {
                 buf.get_mut().divide(0)?;
             }
-            let mtime = filetime::FileTime::from_system_time(s.metadata.modified()?)
-                .unix_seconds()
-                .clamp(-11_644_473_600, 253_402_300_799);
+            let mtime = filetime::FileTime::from_system_time(s.metadata.modified()?).unix_seconds();
             dir.push(&s.entry, mtime, kind)?;
         }
         start += len;

@@ -472,6 +472,19 @@ fn build(
     Ok(summary)
 }
 
+fn set_metadata(header: &mut tar::Header, metadata: &fs::Metadata) -> Result<()> {
+    header.set_metadata(metadata);
+    let seconds = filetime::FileTime::from_system_time(metadata.modified()?).unix_seconds();
+    if seconds < 0 {
+        // The tar crate writes this as a huge positive number. GNU TAR marks a
+        // negative one by filling the whole field with its sign.
+        let field = &mut header.as_old_mut().mtime;
+        field[..4].fill(0xff);
+        field[4..].copy_from_slice(&seconds.to_be_bytes());
+    }
+    Ok(())
+}
+
 // A regular file with a short name needs exactly one GNU header, its
 // 512-byte-aligned payload and two zero records. Long names continue through
 // tar::Builder so the GNU extended name records are preserved.
@@ -479,7 +492,7 @@ fn compact_archive(s: &Source, parent: &Path, job: &Job) -> Result<tempfile::Nam
     let pack = || -> Result<Vec<u8>> {
         let mut file = File::open(&s.path)?;
         let mut header = tar::Header::new_gnu();
-        header.set_metadata(&s.metadata);
+        set_metadata(&mut header, &s.metadata)?;
         header.set_size(s.entry.size);
         header.set_path(&s.entry.name)?;
         header.set_cksum();
@@ -614,7 +627,12 @@ fn large_zip_selects_on_content_and_rewinds() -> Result<()> {
 
 fn zip_entry<W: Write + Seek>(zip: &mut ZipWriter<W>, s: &Source, job: &Job) -> Result<()> {
     job.check()?;
-    let date = time::OffsetDateTime::from(s.metadata.modified()?);
+    // ZIP dates begin in 1980 and end in 2107. Use the nearest one.
+    let date = time::OffsetDateTime::from_unix_timestamp(
+        filetime::FileTime::from_system_time(s.metadata.modified()?)
+            .unix_seconds()
+            .clamp(315_532_800, 4_354_819_199),
+    )?;
     let mut opts = FileOptions::<()>::default().large_file(s.entry.size >= 0xffff_0000);
     #[cfg(unix)]
     {
@@ -755,7 +773,7 @@ fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job)
             job.check()?;
             job.file_item(i, &s.entry.name, s.entry.size);
             let mut h = tar::Header::new_gnu();
-            h.set_metadata(&s.metadata);
+            set_metadata(&mut h, &s.metadata)?;
             h.set_size(s.entry.size);
             if let Some(target) = &s.link {
                 h.set_entry_type(tar::EntryType::Symlink);
