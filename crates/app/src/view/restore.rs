@@ -157,13 +157,16 @@ impl Contents {
             Ok(Ok(Done::Open(_, rows, _))) => Self::ready(&[], Some(rows), None),
             Ok(Ok(Done::PasswordNeeded(..))) => Self::Locked,
             Err(TryRecvError::Empty) => return Ok(()),
-            // Listings reject some links that staged ZIP/TAR extraction can
-            // omit. Offer an explicit retry only under the chosen Skip policy.
+            // Listings reject links that staged extraction can omit. Offer an
+            // explicit retry only under the chosen Skip policy.
             // The extractor still enforces every path and content check.
             Ok(Err(e))
                 if run.job.options.links == LinkPolicy::Skip
                     && run.archive.as_deref().is_some_and(|path| {
-                        Format::detect(path).is_ok_and(|f| f == Format::Zip || f.supports_links())
+                        Format::detect(path).is_ok_and(|f| {
+                            matches!(f, Format::Zip | Format::Seven | Format::Rar)
+                                || f.supports_links()
+                        })
                     }) =>
             {
                 Self::SkipLinks(format!("{e:#}"))
@@ -591,6 +594,48 @@ mod tests {
         assert_eq!(run.job.skipped_links(), [Path::new("alias")]);
         assert_eq!(fs::read(output.join("target"))?, b"original");
         assert!(output.join("alias").symlink_metadata().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn skip_links_can_extract_7z_and_rar() -> anyhow::Result<()> {
+        // Each archive stores the link "alias" and the file "target".
+        let samples: [(&str, &[u8]); 2] = [
+            (
+                "links.7z",
+                b"7z\xbc\xaf'\x1c\0\x04\x09\xd4xp\x0e\0\0\0\0\0\0\0Z\0\0\0\0\0\0\0\x9dO%Ttargetorigina\
+          l\x01\x04\x06\0\x02\x09\x06\x08\0\x07\x0b\x02\0\x01\x01\0\x01\x01\0\x0c\x06\x08\0\
+          \x08\x0a\x01\xfc/oF\x85pr/\0\0\x05\x02\x19\x05\0\0\0\0\0\x11\x1b\0a\0l\0i\0a\0s\0\0\
+          \0t\0a\0r\0g\0e\0t\0\0\0\x19\0\x15\x0a\x01\0\0\x80\xff\xa1 \0\0\0\0\0",
+            ),
+            (
+                "links.rar",
+                b"Rar!\x1a\x07\x01\0\xc5\x1a32\x03\x01\0\0|\xcbQB\x14\x02\x02\x06\x04\x06\xff\xc3\x02\
+          \xfc/oF\0\x01\x05aliastarget\x88e\xe3x\x15\x02\x02\x08\x04\x08\xa4\x83\x02\x85pr/\0\
+          \x01\x06targetoriginal\x19\xb2:5\x03\x05\0\0",
+            ),
+        ];
+        let dir = tempfile::tempdir()?;
+        for (name, bytes) in samples {
+            let archive = dir.path().join(name);
+            let output = dir.path().join(format!("{name}-restored"));
+            fs::write(&archive, bytes)?;
+            let ctx = Context::default();
+            let mut app = App::with_args(&ctx, std::iter::once(dir.path().to_owned()));
+            app.links = LinkPolicy::Skip;
+            app.begin_restore(&ctx, archive, output.clone());
+            wait_preview(&mut app)?;
+            assert!(app.running.is_none() && !output.exists());
+            let _ = click(&mut app, &ctx, "Extract and skip links");
+            let run = app.running.take().unwrap();
+            let Done::Extracted(_, summary) = run.rx.recv_timeout(Duration::from_secs(30))?? else {
+                panic!()
+            };
+            assert_eq!(summary.count, 1);
+            assert_eq!(run.job.skipped_links(), [Path::new("alias")]);
+            assert_eq!(fs::read(output.join("target"))?, b"original");
+            assert!(output.join("alias").symlink_metadata().is_err());
+        }
         Ok(())
     }
 

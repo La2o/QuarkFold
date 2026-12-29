@@ -144,6 +144,6 @@ QuarkFold reads the listings without extracting files. It compares paths, file o
 2. Choose a new folder. In **Restore preview**, check the entries, destination and required space. If **Available** says **Unknown**, check free space on the drive yourself. Use **Change folder…** if the folder already exists or the drive lacks space.
 3. Confirm **Extract selected** or **Extract all**. Cancelling the preview leaves the destination untouched.
 
-If a ZIP or TAR listing fails with **Skip and report** enabled, check the error before choosing **Extract and skip links**. This proceeds without a listing and still validates paths while extracting. Reopen any archive that changed after you selected it.
+If a ZIP, 7Z, RAR or TAR listing fails with **Skip and report** enabled, check the error before choosing **Extract and skip links**. This proceeds without a listing and still validates paths while extracting. Reopen any archive that changed after you selected it.
 
 Open a password-protected archive in QuarkFold first to preview its protected files. Indexed QFold archives can skip unrelated frames. Use **Test** when you want to check the entire archive.
