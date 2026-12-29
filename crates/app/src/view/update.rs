@@ -172,11 +172,6 @@ fn compare(
         "{} is write-protected. Remove the protection or save a new archive.",
         archive.display()
     );
-    if let Some(parent) = archive.parent() {
-        use anyhow::Context as _;
-        tempfile::tempfile_in(parent)
-            .with_context(|| format!("Cannot create files in {}", parent.display()))?;
-    }
     anyhow::ensure!(
         folder.is_dir(),
         "{} was not found. Check that its drive is connected.",
@@ -204,6 +199,13 @@ fn compare(
     changes
         .not_compared
         .retain(|name| !earlier_version(archive, name));
+    // Windows can show a deleted file for a moment longer, so try this only
+    // once the folder has been read.
+    if let Some(parent) = archive.parent() {
+        use anyhow::Context as _;
+        tempfile::tempfile_in(parent)
+            .with_context(|| format!("Cannot create files in {}", parent.display()))?;
+    }
     Ok(Found::new(changes, rows))
 }
 
