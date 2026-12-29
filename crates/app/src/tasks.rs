@@ -2,7 +2,7 @@ use eframe::egui;
 use quarkfold_engine::{self as engine, Entry, Job, Measurement, Recommendation, Summary};
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         mpsc::{self, Receiver},
@@ -10,6 +10,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use zeroize::Zeroizing;
 
 #[derive(Clone)]
 pub struct Member {
@@ -38,7 +39,90 @@ pub enum Task {
     Repair(PathBuf, PathBuf, PathBuf),
     Bench(Vec<PathBuf>),
     Save(Arc<engine::VerifiedArchives>, PathBuf),
+    #[allow(dead_code)] // For the batch, update, repack and preview modules.
+    Module(Box<Work>),
 }
+
+impl Task {
+    /// The existing archive that this task reads and may need a password for.
+    pub fn reads(&self) -> Option<&Path> {
+        match self {
+            Self::OpenMember(member) => Some(&member.archive),
+            Self::Module(work) => Some(&work.archive),
+            Self::Open(path)
+            | Self::Test(path)
+            | Self::Edit(path, ..)
+            | Self::Extract(path, _)
+            | Self::ExtractSelected(path, ..) => Some(path),
+            _ => None,
+        }
+    }
+}
+
+/// Hands a result to the module that asked for it, on the window's thread. The
+/// last value says that Cancel was pressed, but too late to stop the work.
+pub type Reply = Box<dyn FnOnce(&mut crate::App, &egui::Context, bool) + Send>;
+
+type Run = Box<dyn Fn(&Job) -> anyhow::Result<Reply> + Send>;
+
+/// Why a task ended without a result.
+pub enum Stopped {
+    Cancelled,
+    /// The password prompt was closed.
+    NoPassword,
+    /// `cancelled`: Cancel was pressed as well.
+    Failed {
+        error: anyhow::Error,
+        #[allow(dead_code)] // See Task::Module.
+        cancelled: bool,
+    },
+}
+
+/// A task that belongs to one view module. It runs in the foreground like any
+/// other, with the progress window, pause, cancel and the password prompt.
+pub struct Work {
+    pub label: &'static str,
+    /// Shown behind the label, for example which of several archives this is.
+    pub detail: String,
+    /// Shown while running, and the archive that a password is asked for.
+    pub archive: PathBuf,
+    pub options: engine::Options,
+    /// Runs again from the start after a password was entered.
+    pub run: Run,
+    pub stopped: fn(&mut crate::App, &egui::Context, Stopped),
+    /// Tried once if the archive needs a password, before asking for one.
+    pub password: Option<Zeroizing<String>>,
+    /// Receives a password entered for this work.
+    pub entered: Option<fn(&mut crate::App, Zeroizing<String>)>,
+    /// The buttons of the password prompt, and its note if it needs another one.
+    pub action: &'static str,
+    pub decline: &'static str,
+    pub note: Option<&'static str>,
+}
+
+impl Work {
+    #[allow(dead_code)] // See Task::Module.
+    pub fn new(
+        label: &'static str,
+        archive: PathBuf,
+        run: impl Fn(&Job) -> anyhow::Result<Reply> + Send + 'static,
+    ) -> Self {
+        Self {
+            label,
+            detail: String::new(),
+            archive,
+            options: Default::default(),
+            run: Box::new(run),
+            stopped: crate::App::report_stopped,
+            password: None,
+            entered: None,
+            action: "Continue",
+            decline: "Cancel",
+            note: None,
+        }
+    }
+}
+
 pub enum Done {
     PasswordNeeded(Task, bool),
     Analyzed(Recommendation),
@@ -55,9 +139,11 @@ pub enum Done {
     Recovery(PathBuf),
     Repaired(PathBuf, usize),
     Bench(Vec<Measurement>, Arc<engine::VerifiedArchives>),
+    Module(Reply),
 }
 pub struct Running {
     pub label: &'static str,
+    pub detail: String,
     pub job: Arc<Job>,
     pub rx: Receiver<anyhow::Result<Done>>,
     started: Instant,
@@ -71,6 +157,11 @@ pub struct Running {
     pub activity: crate::estimate::Activity,
     pub archive: Option<PathBuf>,
     pub creation_inputs: Vec<PathBuf>,
+    pub reads: Option<PathBuf>,
+    /// The password of this run, and whether it was tried without asking.
+    pub password: Option<Zeroizing<String>>,
+    pub remembered: bool,
+    pub stopped: fn(&mut crate::App, &egui::Context, Stopped),
     roots: HashMap<String, PathBuf>,
 }
 impl Running {
@@ -134,11 +225,17 @@ impl Running {
             | Task::Extract(path, _)
             | Task::ExtractSelected(path, ..)
             | Task::Save(_, path) => Some(path.clone()),
+            Task::Module(work) => Some(work.archive.clone()),
             Task::Bench(_) | Task::Analyze(_) | Task::Preview(..) | Task::ComparePresets(..) => {
                 None
             }
         };
-        let label = match task {
+        let reads = task.reads().map(Path::to_owned);
+        let (detail, stopped) = match &task {
+            Task::Module(work) => (work.detail.clone(), work.stopped),
+            _ => (String::new(), crate::App::report_stopped as _),
+        };
+        let label = match &task {
             Task::Preview(..) => "Estimating size and time",
             Task::ComparePresets(..) => "Comparing presets",
             Task::Analyze(_) => "QuarkFold Auto · Analyzing files",
@@ -155,6 +252,7 @@ impl Running {
             Task::Repair(..) => "Repairing a new copy",
             Task::Save(..) => "Saving verified archive",
             Task::Bench(_) => "Benchmarking formats",
+            Task::Module(work) => work.label,
         };
         let (tx, rx) = mpsc::channel();
         let job = Arc::new(job);
@@ -202,13 +300,7 @@ impl Running {
                         Done::Created(out.clone(), s)
                     }
                     Task::Edit(path, out, changes) => {
-                        let summary = engine::edit(path, out, changes, &active).map_err(|e| {
-                            if e.is::<engine::PasswordRequired>() || e.is::<engine::PasswordRejected>() {
-                                anyhow::anyhow!("Use quarkfold edit --password for encrypted archives. No copy was saved.")
-                            } else {
-                                e
-                            }
-                        })?;
+                        let summary = engine::edit(path, out, changes, &active)?;
                         Done::Created(out.clone(), summary)
                     }
                     Task::Extract(path, out) => {
@@ -244,6 +336,7 @@ impl Running {
                         let summary = archive.save(out, &active)?;
                         Done::Created(out.clone(), summary)
                     }
+                    Task::Module(work) => Done::Module((work.run)(&active)?),
                 })
             };
             // Preserve the requested operation (including its extraction target),
@@ -252,15 +345,7 @@ impl Running {
                 Err(e)
                     if ((!active.has_password() && e.is::<engine::PasswordRequired>())
                         || (active.has_password() && e.is::<engine::PasswordRejected>()))
-                        && matches!(
-                            task,
-                            Task::Open(_)
-                                | Task::OpenMember(_)
-                                | Task::Test(_)
-                                | Task::Extract(..)
-                                | Task::ExtractSelected(..)
-                        )
-                        && !active.cancelled.load(std::sync::atomic::Ordering::Relaxed) =>
+                        && task.reads().is_some() =>
                 {
                     Ok(Done::PasswordNeeded(task, active.has_password()))
                 }
@@ -271,6 +356,7 @@ impl Running {
         });
         Self {
             label,
+            detail,
             job,
             rx,
             started: Instant::now(),
@@ -283,6 +369,10 @@ impl Running {
             activity: Default::default(),
             archive,
             creation_inputs,
+            reads,
+            password: None,
+            remembered: false,
+            stopped,
             roots,
         }
     }

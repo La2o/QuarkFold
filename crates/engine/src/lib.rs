@@ -30,12 +30,17 @@ pub use indexed::{is_indexed, is_v6};
 pub use qf::v7_lab;
 #[cfg(feature = "v7-lab")]
 pub mod v7_bundle;
-pub use read::{extract_member, extract_selected, extract_v6_file_to};
+pub use read::{extract_member, extract_selected, extract_v6_file_to, read_member};
 mod read;
 pub mod recovery;
+mod repack;
 pub mod volumes;
-pub use pack::{Edits, Preview, Recommendation, create, edit, preview, preview_presets, recommend};
+pub use pack::{
+    Changes, Edits, FileStamp, Preview, Recommendation, changes, create, edit, edit_in_place,
+    preview, preview_presets, recommend, undo_edit,
+};
 pub use read::{extract, list, list_with_index, test};
+pub use repack::{Repacked, repack};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {

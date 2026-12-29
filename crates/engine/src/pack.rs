@@ -10,13 +10,17 @@ pub use preview::{Preview, preview, preview_presets};
 mod dedup;
 mod edit;
 pub use edit::{Edits, edit};
+mod replace;
+pub use replace::{FileStamp, edit_in_place, undo_edit};
 mod sections;
 mod seven;
 mod similar;
 mod source_order;
+mod update;
 mod v5;
 mod zip_neighbors;
 pub use auto::{Recommendation, recommend};
+pub use update::{Changes, changes};
 
 struct Source {
     path: PathBuf,

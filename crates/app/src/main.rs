@@ -29,6 +29,7 @@ use std::{
 use tasks::*;
 
 use theme::{ACCENT, Palette};
+use zeroize::Zeroizing;
 
 fn size(n: u64) -> String {
     if n < 1024 {
@@ -123,6 +124,12 @@ struct App {
     archive_stamp: Option<(u64, std::time::SystemTime)>,
     archive_indexed: bool,
     archive_protected: bool,
+    /// The password of the open archive. Forgotten when that archive is left.
+    secret: Option<Zeroizing<String>>,
+    batch: view::Batch,
+    update: view::Update,
+    repack: view::Repack,
+    member_preview: view::MemberPreview,
     member_prompt: Option<Member>,
     editor: Option<view::Editor>,
     rows: Vec<Entry>,
@@ -133,6 +140,8 @@ struct App {
     cached_query: Option<String>,
     sort: Option<(view::Column, bool)>,
     visible_rows: Vec<usize>,
+    /// A position in `visible_rows` to bring into view.
+    scroll_to: Option<usize>,
     recent: Vec<PathBuf>,
     message: String,
     error: Option<String>,
@@ -208,6 +217,11 @@ impl App {
             archive_stamp: None,
             archive_indexed: false,
             archive_protected: false,
+            secret: None,
+            batch: Default::default(),
+            update: Default::default(),
+            repack: Default::default(),
+            member_preview: Default::default(),
             member_prompt: None,
             editor: None,
             rows: vec![],
@@ -218,6 +232,7 @@ impl App {
             cached_query: None,
             sort: None,
             visible_rows: Vec::new(),
+            scroll_to: None,
             recent: vec![],
             message: "Ready".into(),
             error: None,
@@ -275,6 +290,12 @@ impl App {
         self.anchor = None;
         self.destination = None;
         self.space = None;
+        self.secret = None;
+        self.scroll_to = None;
+        self.batch.reset();
+        self.update.reset();
+        self.repack.reset();
+        self.member_preview.reset();
     }
     fn directory(dir: &Path, prefix: &Path) -> std::io::Result<Vec<Entry>> {
         let read = fs::read_dir(dir)?;
@@ -318,6 +339,10 @@ impl App {
     fn job_for(&self, task: &Task) -> Job {
         let mut job = Job::default();
         job.track_items();
+        if let Task::Module(work) = task {
+            job.options = work.options;
+            return job;
+        }
         if self.max_cpu
             && matches!(
                 task,
@@ -374,6 +399,47 @@ impl App {
         job.options.memory_mib = self.memory_mib;
         job
     }
+    /// The password to try before asking. An archive only gets it after the
+    /// engine has refused to read it without one.
+    fn known_password(&self, task: &Task) -> Option<Zeroizing<String>> {
+        if let Task::Module(work) = task
+            && work.password.is_some()
+        {
+            return work.password.clone();
+        }
+        self.secret
+            .clone()
+            .filter(|_| task.reads().is_some() && task.reads() == self.archive.as_deref())
+    }
+    /// A job for a module's own worker that only reads the open archive.
+    /// Never write an archive with it: it would get the password unasked.
+    #[allow(dead_code)] // For the update and preview modules.
+    fn reading_job(&self) -> anyhow::Result<Job> {
+        let mut job = Job::default();
+        job.options.memory_mib = self.memory_mib;
+        if let Some(secret) = &self.secret {
+            job.set_password(secret.to_string())?;
+        }
+        Ok(job)
+    }
+    fn keep_password(&mut self, path: Option<&Path>, password: Option<&Zeroizing<String>>) {
+        if let Some(password) = password
+            && path.is_some()
+            && path == self.archive.as_deref()
+        {
+            self.secret = Some(password.clone());
+            self.archive_protected = true;
+        }
+    }
+    fn report_stopped(&mut self, _: &Context, reason: Stopped) {
+        match reason {
+            Stopped::Cancelled | Stopped::NoPassword => self.message = "Cancelled".into(),
+            Stopped::Failed { error, .. } => {
+                self.message = "Stopped".into();
+                self.error = Some(format!("{error:#}"));
+            }
+        }
+    }
     fn start(&mut self, ctx: &Context, task: Task) {
         if self.running.is_some() || self.password_prompt.is_some() || self.member_prompt.is_some()
         {
@@ -426,7 +492,11 @@ impl App {
         if let Task::Test(path) = &task {
             self.queue.testing(path);
         }
-        if self.protect || (self.archive_protected && matches!(task, Task::OpenMember(_))) {
+        if self.protect
+            || (self.archive_protected
+                && matches!(task, Task::OpenMember(_))
+                && self.known_password(&task).is_none())
+        {
             self.password_prompt = Some(view::PasswordPrompt::new(task, job, false));
             return;
         }
@@ -458,7 +528,20 @@ impl App {
         {
             self.completion.finished(path, *summary, r.elapsed());
         }
-        let finished = self.running.take().unwrap();
+        let mut finished = self.running.take().unwrap();
+        let (reads, stopped, remembered) =
+            (finished.reads.take(), finished.stopped, finished.remembered);
+        let compact = finished.compact;
+        let password = finished.password.take();
+        if let Ok(Done::PasswordNeeded(_, retry)) = result {
+            if retry && reads == self.archive {
+                self.secret = None;
+            }
+        } else if result.is_ok() {
+            // Old ZIP encryption lets some wrong passwords pass at first. They
+            // fail later, like a damaged file.
+            self.keep_password(reads.as_deref(), password.as_ref());
+        }
         if finished.creating
             && let Err(e) = &result
         {
@@ -467,25 +550,36 @@ impl App {
         match result {
             Ok(Done::PasswordNeeded(task, retry)) => {
                 if cancelled {
-                    self.message = "Cancelled".into();
-                } else {
-                    let mut job = self.job_for(&task);
-                    job.options.links = links;
-                    self.password_prompt = Some(view::PasswordPrompt::new(task, job, retry));
+                    stopped(self, ctx, Stopped::Cancelled);
+                    return;
                 }
+                let mut job = self.job_for(&task);
+                job.options.links = links;
+                if !retry
+                    && let Some(known) = self.known_password(&task)
+                    && job.set_password(known.to_string()).is_ok()
+                {
+                    let mut run = Running::start(ctx, task, job);
+                    run.password = Some(known);
+                    run.remembered = true;
+                    run.compact = compact;
+                    self.running = Some(run);
+                    return;
+                }
+                // Do not blame the user for a password that nobody typed here.
+                let retry = retry && !remembered;
+                self.password_prompt = Some(view::PasswordPrompt::new(task, job, retry));
             }
+            Ok(Done::Module(reply)) => reply(self, ctx, cancelled),
             Ok(Done::Previewed(result)) => self.preview = (!cancelled).then_some(result),
             Ok(Done::Presets(result)) => self.preset_preview = (!cancelled).then_some(result),
             Ok(Done::Analyzed(choice)) => self.recommendation = Some(choice),
             // A user-requested cancellation is a normal result. Preserve
             // unrelated errors if a write failure raced the Cancel click.
             Err(e) if cancelled && e.root_cause().to_string() == "Cancelled" => {
-                self.message = "Cancelled".into();
+                stopped(self, ctx, Stopped::Cancelled);
             }
-            Err(e) => {
-                self.message = "Stopped".into();
-                self.error = Some(format!("{e:#}"));
-            }
+            Err(error) => stopped(self, ctx, Stopped::Failed { error, cancelled }),
             Ok(Done::ConfirmMember(member)) => {
                 if cancelled {
                     self.message = "Cancelled".into();
@@ -500,13 +594,22 @@ impl App {
                 self.message = "File opened in the default app.".into();
             }
             Ok(Done::Open(p, rows, indexed)) => {
+                let stamp = Self::archive_stamp(&p);
+                // Reading the same file again does not leave the archive. Some
+                // ZIP files list their names without the password.
+                let secret = self
+                    .secret
+                    .take()
+                    .filter(|_| self.archive.as_ref() == Some(&p) && self.archive_stamp == stamp);
                 self.reset();
                 self.remember(&p);
                 self.rows = rows;
-                self.archive_stamp = Self::archive_stamp(&p);
+                self.archive_stamp = stamp;
                 self.archive = Some(p);
                 self.archive_indexed = indexed;
-                self.archive_protected = protected;
+                self.archive_protected = protected || secret.is_some();
+                self.secret = secret;
+                self.keep_password(reads.as_deref(), password.as_ref());
                 self.message = if indexed {
                     "Indexed archive   ·   Select items to extract".into()
                 } else {
@@ -666,6 +769,9 @@ impl App {
             && self.restore.is_none()
             && self.preset_preview.is_none()
             && !self.compare.is_open()
+            && !self.batch.is_open()
+            && !self.update.is_open()
+            && !self.repack.is_open()
             && !self.completion.showing()
             && self.pending.is_empty()
             && self.extract_prompt.is_none()

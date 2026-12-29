@@ -521,6 +521,11 @@ impl App {
         self.queue.waiting.clear();
         self.queue.prompting = false;
         self.password_prompt = None;
+        self.secret = None;
+        self.batch.close();
+        self.update.close();
+        self.repack.close();
+        self.member_preview.close();
         for r in self.running.iter().chain(&self.queue.active) {
             r.job.cancel();
         }

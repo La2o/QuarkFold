@@ -10,6 +10,17 @@ pub(super) fn editable(path: &Path) -> Option<Format> {
         .find(|format| ext.eq_ignore_ascii_case(format.ext()))
 }
 
+/// Where an edit of a protected archive puts its files. The app cannot tell the
+/// versions of an encrypted QFold archive apart, except that the first ones
+/// have no index.
+pub(super) fn protected_notice(format: Format, indexed: bool) -> &'static str {
+    if format == Format::Qf && indexed {
+        "Current QFold archives are normally edited without unpacked temporary files. Older ones are unpacked to temporary files without encryption. The new archive gets the same password."
+    } else {
+        "This edit unpacks all files to temporary storage without encryption. The new archive gets the same password."
+    }
+}
+
 #[derive(PartialEq)]
 enum Change {
     Add,
@@ -22,6 +33,8 @@ pub(crate) struct Editor {
     format: Format,
     /// The archive is QFold v6, so the engine copies unchanged blocks.
     copies: bool,
+    /// What to know about an edit of a protected archive.
+    protected: Option<&'static str>,
     selected: Vec<String>,
     mode: Change,
     additions: Vec<PathBuf>,
@@ -44,6 +57,7 @@ impl Editor {
             archive: path.to_owned(),
             format,
             copies: quarkfold_engine::is_v6(path),
+            protected: None,
             selected,
             mode: Change::Add,
             additions: vec![],
@@ -181,6 +195,11 @@ impl Editor {
         }
         ui.add_space(6.);
         ui.separator();
+        if let Some(notice) = self.protected {
+            ui.label(tr(ui.ctx(), "The original stays unchanged."));
+            ui.colored_label(c.amber, tr(ui.ctx(), notice));
+            return;
+        }
         if self.copies {
             ui.label(tr(
                 ui.ctx(),
@@ -203,6 +222,37 @@ impl Editor {
 }
 
 impl App {
+    pub(super) fn edit_button(&mut self, ui: &mut Ui) {
+        if let Some(path) = &self.archive
+            && let Some(format) = editable(path)
+            && ui
+                .button(tr(ui.ctx(), "Edit archive…"))
+                .on_hover_text(tr(
+                    ui.ctx(),
+                    "Add files, rename an entry or remove selected entries in a new copy",
+                ))
+                .clicked()
+        {
+            let mut editor = Editor::new(path, format, &self.selected, &self.rows);
+            editor.protected = self
+                .archive_protected
+                .then(|| protected_notice(format, self.archive_indexed));
+            self.editor = Some(editor);
+        }
+    }
+
+    /// Change the open archive under its own name, keep it open and offer Undo.
+    /// `done` runs after the archive was read again. Not ready yet.
+    #[allow(dead_code)] // For the editor and the update module.
+    pub(super) fn save_in_place(
+        &mut self,
+        _: &Context,
+        _changes: Edits,
+        _done: fn(&mut App, &Context, quarkfold_engine::Summary),
+    ) {
+        self.error = Some("Saving into the same archive is not ready yet.".into());
+    }
+
     pub(super) fn edit_dialog(&mut self, ctx: &Context, c: Palette) {
         let mut editor = self.editor.take().unwrap();
         let mut cancel = false;
@@ -419,12 +469,25 @@ mod tests {
                 ..Default::default()
             },
         );
-        let worker = Running::start(&Context::default(), task, Job::default());
-        let Err(err) = worker.rx.recv_timeout(Duration::from_secs(30))? else {
-            panic!("expected password error")
+        let ctx = Context::default();
+        let worker = Running::start(&ctx, task, Job::default());
+        let Done::PasswordNeeded(task, false) =
+            worker.rx.recv_timeout(Duration::from_secs(30))??
+        else {
+            panic!("expected a password prompt")
         };
-        assert!(err.to_string().contains("--password"), "{err}");
         assert!(!output.exists());
+        let mut wrong = Job::default();
+        wrong.set_password("a guess".into())?;
+        let worker = Running::start(&ctx, task, wrong);
+        let Done::PasswordNeeded(Task::Edit(_, _, changes), true) =
+            worker.rx.recv_timeout(Duration::from_secs(30))??
+        else {
+            panic!("expected another try")
+        };
+        assert_eq!(changes.rename, [("private".into(), "other".into())]);
+        assert!(!output.exists());
+        assert_eq!(fs::read_dir(tmp.path())?.count(), 2);
         Ok(())
     }
 }

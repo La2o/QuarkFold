@@ -8,6 +8,8 @@ pub(crate) struct PasswordPrompt {
     task: Task,
     job: Job,
     value: Zeroizing<String>,
+    /// What the job got, until the open archive takes it over.
+    entered: Zeroizing<String>,
     confirmation: Zeroizing<String>,
     error: Option<&'static str>,
     focus: bool,
@@ -19,6 +21,7 @@ impl PasswordPrompt {
             task,
             job,
             value: Zeroizing::default(),
+            entered: Zeroizing::default(),
             confirmation: Zeroizing::default(),
             error: retry.then_some("Incorrect password or damaged archive. Try again."),
             focus: true,
@@ -32,13 +35,15 @@ impl PasswordPrompt {
         if matches!(self.task, Task::Create(..)) && self.value != self.confirmation {
             return Err("The passwords do not match.");
         }
+        self.entered.clone_from(&self.value);
         self.job
             .set_password(std::mem::take(&mut *self.value))
             .map_err(|_| "Could not set the password. Try again.")?;
         Ok(())
     }
 
-    fn show(&mut self, ctx: &Context, c: Palette) -> Decision {
+    /// `kept`: the password stays in memory while the archive is open.
+    fn show(&mut self, ctx: &Context, c: Palette, kept: bool) -> Decision {
         let (path, action) = match &self.task {
             Task::Create(_, path) => (path, "Create encrypted archive"),
             Task::Extract(path, _) => (path, "Extract archive"),
@@ -46,7 +51,13 @@ impl PasswordPrompt {
             Task::Open(path) => (path, "Open archive"),
             Task::OpenMember(member) => (&member.archive, "Open file"),
             Task::Test(path) => (path, "Test archive"),
+            Task::Edit(path, ..) => (path, "Save"),
+            Task::Module(work) => (&work.archive, work.action),
             _ => return Decision::Cancel,
+        };
+        let (decline, note) = match &self.task {
+            Task::Module(work) => (work.decline, work.note),
+            _ => ("Cancel", None),
         };
         let creating = matches!(self.task, Task::Create(..));
         let mut submit = false;
@@ -62,6 +73,12 @@ impl PasswordPrompt {
                     member_notice(ui, member, c);
                 }
                 ui.colored_label(c.amber, tr(ui.ctx(), "Saves a temporary copy without password protection."));
+            }
+            if let Task::Edit(path, ..) = &self.task
+                && let Ok(format) = Format::detect(path)
+            {
+                ui.colored_label(c.amber, tr(ui.ctx(), edit::protected_notice(format, true)));
+                ui.add_space(6.);
             }
             if creating {
                 match Format::detect(path) {
@@ -109,6 +126,10 @@ impl PasswordPrompt {
             } else {
                 let note = if creating {
                     "Keep your password safe. QuarkFold cannot recover it."
+                } else if let Some(note) = note {
+                    note
+                } else if kept {
+                    "QuarkFold keeps this password in memory until you leave the archive."
                 } else {
                     "QuarkFold uses this password only for this operation."
                 };
@@ -116,7 +137,7 @@ impl PasswordPrompt {
             }
             action_row(ui, |ui| {
                 submit |= primary(ui, action);
-                cancel = ui.button(tr(ui.ctx(),"Cancel")).clicked();
+                cancel = ui.button(tr(ui.ctx(), decline)).clicked();
             });
         });
         if cancel || response.should_close() {
@@ -159,7 +180,9 @@ impl App {
         let Some(mut prompt) = self.password_prompt.take() else {
             return;
         };
-        match prompt.show(ctx, c) {
+        let kept = matches!(prompt.task, Task::Open(_))
+            || (prompt.task.reads().is_some() && prompt.task.reads() == self.archive.as_deref());
+        match prompt.show(ctx, c, kept) {
             Decision::Wait => {
                 self.password_prompt = Some(prompt);
                 return;
@@ -169,11 +192,21 @@ impl App {
                     self.queue.cancel_prompt(prompt.task);
                     ctx.request_repaint();
                 } else {
-                    self.message = "Cancelled".into();
+                    let stopped = match &prompt.task {
+                        Task::Module(work) => work.stopped,
+                        _ => Self::report_stopped,
+                    };
+                    stopped(self, ctx, Stopped::NoPassword);
                 }
             }
             Decision::Start => {
-                let run = Running::start(ctx, prompt.task, prompt.job);
+                if let Task::Module(work) = &prompt.task
+                    && let Some(entered) = work.entered
+                {
+                    entered(self, prompt.entered.clone());
+                }
+                let mut run = Running::start(ctx, prompt.task, prompt.job);
+                run.password = run.reads.is_some().then_some(prompt.entered);
                 if std::mem::take(&mut self.queue.prompting) {
                     self.queue.active = Some(run);
                 } else {

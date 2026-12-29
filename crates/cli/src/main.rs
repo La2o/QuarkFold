@@ -378,6 +378,7 @@ fn run(action: Action, recompress: bool, job: &Job) -> anyhow::Result<()> {
         } => {
             let changes = engine::Edits {
                 add,
+                add_as: vec![],
                 remove,
                 recompress,
                 rename: rename

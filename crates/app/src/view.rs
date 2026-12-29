@@ -1,6 +1,7 @@
 use super::*;
 use icons::{Icon, draw};
 
+mod batch;
 mod browser;
 mod compact;
 mod compare;
@@ -11,14 +12,18 @@ mod links;
 mod password;
 mod picker;
 pub(super) mod presets;
+mod preview;
 mod queue;
+mod repack;
 mod restore;
 mod rtl;
 mod saved;
 mod space;
 mod tools;
 mod tree;
+mod update;
 
+pub(super) use batch::Batch;
 pub(super) use browser::Column;
 pub(super) use compare::Compare;
 pub(super) use completion::Completion;
@@ -27,12 +32,15 @@ pub(super) use edit::Editor;
 pub(super) use password::PasswordPrompt;
 pub(super) use picker::Picker;
 pub(super) use presets::PresetPreview;
+pub(super) use preview::MemberPreview;
 pub(super) use queue::Queue;
+pub(super) use repack::Repack;
 pub(super) use restore::{ARCHIVE_CHANGED, Restore};
 use rtl::Flow;
 pub(super) use saved::Saved;
 pub(super) use space::Space;
 pub(crate) use tree::Tree;
+pub(super) use update::Update;
 
 #[cfg(test)]
 pub(super) fn compact_input(scale: f32) -> RawInput {
@@ -317,15 +325,24 @@ impl App {
                     } else {
                         "Extract all"
                     };
-                    if toolbar(ui, Icon::Extract, extract, c.green, path.is_some()) {
-                        let archive = path.clone().unwrap();
-                        if Format::detect(&archive)
-                            .is_ok_and(|f| f.supports_links() || f == Format::Zip)
-                        {
-                            self.links = LinkPolicy::Reject;
-                            self.extract_prompt = Some(archive);
+                    let several = self.batch_inputs();
+                    if toolbar(
+                        ui,
+                        Icon::Extract,
+                        extract,
+                        c.green,
+                        path.is_some() || !several.is_empty(),
+                    ) {
+                        // An earlier choice must not apply to this archive unseen.
+                        self.links = LinkPolicy::Reject;
+                        if let Some(archive) = path.clone() {
+                            if Format::detect(&archive).is_ok_and(links::skippable) {
+                                self.extract_prompt = Some(archive);
+                            } else {
+                                self.extract_dialog(ctx, archive);
+                            }
                         } else {
-                            self.extract_dialog(ctx, archive);
+                            self.open_batch(several);
                         }
                     }
                     if toolbar(ui, Icon::Test, "Test", c.violet, path.is_some()) {
@@ -498,11 +515,14 @@ impl App {
                         }
                         draw(ui.painter(), r.center(), icon, 17., c.muted);
                         if response
-                            .on_hover_text(tr(ctx, if matches!(icon, Icon::Up) {
-                                "Go up"
-                            } else {
-                                "Refresh"
-                            }))
+                            .on_hover_text(tr(
+                                ctx,
+                                if matches!(icon, Icon::Up) {
+                                    "Go up"
+                                } else {
+                                    "Refresh"
+                                },
+                            ))
                             .clicked()
                         {
                             if matches!(icon, Icon::Up) {
@@ -517,18 +537,22 @@ impl App {
                             }
                         }
                     }
-                    if let Some(path) = &self.archive
-                        && let Some(format) = edit::editable(path)
-                        && ui.add_enabled(!self.archive_protected, Button::new(tr(ctx,"Edit archive…")))
-                            .on_hover_text(tr(ui.ctx(), "Add files, rename an entry or remove selected entries in a new copy"))
-                            .on_disabled_hover_text(tr(ui.ctx(), "Use quarkfold edit --password for protected archives."))
-                            .clicked()
-                    {
-                        self.editor = Some(Editor::new(path, format, &self.selected, &self.rows));
+                    self.edit_button(ui);
+                    self.update_button(ui);
+                    self.repack_button(ui);
+                    self.preview_button(ui);
+                    let (to, copied) = browser::crumbs(
+                        ui,
+                        self.archive.as_deref().unwrap_or(&self.folder),
+                        self.archive.is_some(),
+                        c,
+                    );
+                    if let Some(parent) = to {
+                        self.browse(parent);
                     }
-                    let (to,copied)=browser::crumbs(ui,self.archive.as_deref().unwrap_or(&self.folder),self.archive.is_some(),c);
-                    if let Some(parent)=to { self.browse(parent); }
-                    if copied {self.message="Path copied".into();}
+                    if copied {
+                        self.message = "Path copied".into();
+                    }
                     let (r, _) = ui.allocate_exact_size(vec2(220., 36.), Sense::hover());
                     ui.painter().rect(
                         r,
@@ -545,20 +569,35 @@ impl App {
                         c.muted,
                     );
                     if !self.search.is_empty() {
-                        let clear=Rect::from_center_size(flow.opposite().leading(r, 17.), Vec2::splat(25.));
-                        let res=ui.interact(clear,ui.id().with("clear-filter"), Sense::click());
-                        let label=tr(ctx,"Clear filter");
-                        res.widget_info(||WidgetInfo::labeled(WidgetType::Button,true,label));
-                        ui.painter().text(clear.center(),Align2::CENTER_CENTER,"×",FontId::proportional(20.),if res.hovered(){c.blue}else{c.muted});
-                        if res.on_hover_text(label).on_hover_cursor(CursorIcon::PointingHand).clicked(){
-                            self.search.clear(); self.selected.clear(); self.anchor=None;
+                        let clear = Rect::from_center_size(
+                            flow.opposite().leading(r, 17.),
+                            Vec2::splat(25.),
+                        );
+                        let res = ui.interact(clear, ui.id().with("clear-filter"), Sense::click());
+                        let label = tr(ctx, "Clear filter");
+                        res.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+                        ui.painter().text(
+                            clear.center(),
+                            Align2::CENTER_CENTER,
+                            "×",
+                            FontId::proportional(20.),
+                            if res.hovered() { c.blue } else { c.muted },
+                        );
+                        if res
+                            .on_hover_text(label)
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.search.clear();
+                            self.selected.clear();
+                            self.anchor = None;
                         }
                     }
                     if ui
                         .put(
                             Rect::from_min_max(r.min + vec2(30., 6.), r.max - vec2(30., 5.)),
                             TextEdit::singleline(&mut self.search)
-                                .hint_text(tr(ctx,"Filter by name"))
+                                .hint_text(tr(ctx, "Filter by name"))
                                 .horizontal_align(flow.align().x())
                                 .frame(false),
                         )
@@ -717,6 +756,7 @@ impl App {
                     }
                 });
             });
+        self.preview_panel(ctx, c);
         CentralPanel::default()
             .frame(Frame::new().fill(c.surface))
             .show(ctx, |ui| self.table(ctx, ui));
@@ -777,6 +817,13 @@ impl App {
             ui.set_width(454.);
             dialog_title(ui, Icon::File, "Open with the default app?", c);
             member_notice(ui, &member, c);
+            // Without a password prompt, nothing else says so.
+            if self.archive_protected {
+                ui.colored_label(
+                    c.amber,
+                    tr(ctx, "Saves a temporary copy without password protection."),
+                );
+            }
             action_row(ui, |ui| {
                 launch = primary(ui, "Open file");
                 cancel = ui.button(tr(ctx, "Cancel")).clicked();
@@ -848,6 +895,12 @@ impl App {
             .id_salt((&self.folder, &self.archive))
             .auto_shrink([false, false])
             .show_rows(ui, 34., indices.len(), |ui, range| {
+                if let Some(row) = self.scroll_to.take() {
+                    let top = ui.min_rect().top() + (row as f32 - range.start as f32) * 34.;
+                    let row = Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=top + 34.);
+                    ui.scroll_to_rect(row, None);
+                    ctx.request_repaint();
+                }
                 for visible in range {
                     let idx = indices[visible];
                     let e = self.tree.entry(&self.rows, idx);
@@ -1257,7 +1310,7 @@ impl App {
                 selection(ui, std::slice::from_ref(&path), c);
                 ui.label(tr(ui.ctx(),"Choose a new folder for the extracted files. The original archive stays in place."));
                 if let Ok(format) = Format::detect(&path)
-                    && (format.supports_links() || format == Format::Zip)
+                    && links::skippable(format)
                 {
                     self.link_options(ui, Some(format), true, c);
                 }
@@ -1280,6 +1333,12 @@ impl App {
             if self.extract_prompt.is_none() && self.restore.is_none() {
                 self.links = LinkPolicy::Reject;
             }
+        } else if self.batch.is_open() {
+            self.batch_dialog(ctx, c);
+        } else if self.update.is_open() {
+            self.update_dialog(ctx, c);
+        } else if self.repack.is_open() {
+            self.repack_dialog(ctx, c);
         } else if self.compare.is_open() {
             self.compare.show(ctx, c);
         } else if self.saved.is_some() {
@@ -1759,3 +1818,7 @@ fn logo_opens_creator_credit_at_compact_and_normal_widths() {
 
 #[cfg(test)]
 mod member_ui;
+#[cfg(test)]
+mod module_tests;
+#[cfg(test)]
+mod secret_tests;

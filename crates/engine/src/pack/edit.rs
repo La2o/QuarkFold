@@ -8,6 +8,8 @@ use std::collections::HashMap;
 pub struct Edits {
     /// Files or folders to add at the archive root.
     pub add: Vec<PathBuf>,
+    /// A file or folder on disk and its exact path in the archive, with forward slashes.
+    pub add_as: Vec<(PathBuf, String)>,
     /// Exact paths, with forward slashes. Directories include their descendants.
     pub remove: Vec<String>,
     /// Original path and new archive path, applied simultaneously.
@@ -104,6 +106,9 @@ pub(super) fn check_tree<'a>(
 }
 
 pub fn edit(archive: &Path, output: &Path, changes: &Edits, job: &Job) -> Result<Summary> {
+    if let Some((path, name)) = changes.add_as.first() {
+        anyhow::bail!("Cannot add {} as {name} yet", path.display());
+    }
     ensure!(
         !changes.add.is_empty() || !changes.remove.is_empty() || !changes.rename.is_empty(),
         "Choose at least one change"

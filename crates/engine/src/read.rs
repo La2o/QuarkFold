@@ -42,8 +42,14 @@ fn set_date(time: FileTime, set: impl Fn(fs::FileTimes) -> io::Result<()>) -> io
     }
 }
 
-fn seven_error(error: sevenz_rust2::Error) -> anyhow::Error {
+pub(crate) fn seven_error(error: sevenz_rust2::Error) -> anyhow::Error {
     match error {
+        // Cancelling is neither a damaged archive nor a wrong password.
+        sevenz_rust2::Error::Io(cause, _) | sevenz_rust2::Error::MaybeBadPassword(cause)
+            if cause.to_string() == "Cancelled" =>
+        {
+            cause.into()
+        }
         sevenz_rust2::Error::PasswordRequired => PasswordRequired.into(),
         sevenz_rust2::Error::MaybeBadPassword(ref cause)
             if matches!(
@@ -215,6 +221,17 @@ pub fn extract_member(
             })
         }
     })
+}
+
+/// Read one file into memory. Files above the limit are refused. Not ready yet.
+pub fn read_member(
+    path: &Path,
+    name: &str,
+    _expected_size: u64,
+    _limit: u64,
+    _job: &Job,
+) -> Result<Vec<u8>> {
+    anyhow::bail!("Cannot read {name} from {} yet", path.display())
 }
 
 pub fn extract_selected(
@@ -744,6 +761,9 @@ impl<'a> Scan<'a> {
                             read_failed: false,
                         };
                         if let Err(err) = visit(entry, &mut source) {
+                            if err.root_cause().to_string() == "Cancelled" {
+                                return Err(io::Error::other("Cancelled").into());
+                            }
                             if source.read_failed
                                 && let Some(cause) = err.downcast_ref::<io::Error>()
                             {
@@ -1151,4 +1171,62 @@ fn a_refused_date_falls_back_to_the_nearest_one_fat_can_hold() {
     let (ok, tries) = refuse(io::ErrorKind::PermissionDenied);
     assert!(!ok);
     assert_eq!(tries.len(), 1);
+}
+
+#[test]
+fn a_cancelled_job_says_so_in_every_format() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let inputs = ["a.bin", "b.bin"].map(|name| root.path().join(name));
+    let mut state = 1u32;
+    let noise = std::iter::repeat_with(|| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 24) as u8
+    });
+    let noise: Vec<_> = noise.take(300_000).collect();
+    for (input, bytes) in inputs.iter().zip(noise.chunks(150_000)) {
+        fs::write(input, bytes)?;
+    }
+    let mut wrong = Vec::new();
+    for format in Format::ALL {
+        for protected in [false, true] {
+            if matches!(format, Rar | Cab) || protected && !format.supports_password() {
+                continue;
+            }
+            let job = |checks| -> Result<Job> {
+                let mut job = Job::default();
+                job.checks.store(checks, Relaxed);
+                if protected {
+                    // Small puts both files into one 7Z block.
+                    job.options.preset = Preset::Small;
+                    job.set_password("sample password".into())?;
+                }
+                Ok(job)
+            };
+            let archive = root.path().join(format!("{protected}.{}", format.ext()));
+            crate::create(&archive, &inputs, &job(0)?)?;
+            let new = root.path().join(format!("new.{}", format.ext()));
+            let out = root.path().join("out");
+            for name in ["create", "test", "extract"] {
+                let mut checks = 1;
+                loop {
+                    let job = job(checks)?;
+                    let result = match name {
+                        "create" => crate::create(&new, &inputs, &job),
+                        "test" => test(&archive, &job),
+                        _ => extract(&archive, &out, &job),
+                    };
+                    let Err(e) = result else { break };
+                    if e.root_cause().to_string() != "Cancelled" {
+                        wrong.push(format!("{format:?} {protected} {name} {checks}: {e:#}"));
+                    }
+                    checks += checks / if protected { 1 } else { 4 } + 1;
+                }
+                assert!(checks > 1);
+                fs::remove_file(&new).ok();
+                fs::remove_dir_all(&out).ok();
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
 }

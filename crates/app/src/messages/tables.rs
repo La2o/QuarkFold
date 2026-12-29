@@ -199,7 +199,6 @@ pub(super) const APP: &[&str] = &[
     "Archive worker stopped",
     "Unexpected archive result",
     "Choose a format that supports password protection.",
-    "Use quarkfold edit --password for encrypted archives. No copy was saved.",
     "Save the copy with a .{0} extension.",
     "Choose a new filename. This location already exists or is reserved for another job.",
     "Already creating {0}. Choose a different destination.",

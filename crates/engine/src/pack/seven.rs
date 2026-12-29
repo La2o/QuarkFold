@@ -1,4 +1,5 @@
 use super::*;
+use crate::read::seven_error;
 use sevenz_rust2::{
     ArchiveEntry, ArchiveWriter, SourceReader,
     encoder_options::{AesEncoderOptions, Lzma2Options},
@@ -109,7 +110,9 @@ pub(super) fn write(out: impl Write + Seek, sources: &[Source], job: &Job) -> Re
         if streams > 1 {
             let entries = group.iter().map(entry).collect();
             let readers = inputs.map(SourceReader::new).collect();
-            archive.push_archive_entries(entries, readers)?;
+            archive
+                .push_archive_entries(entries, readers)
+                .map_err(seven_error)?;
         } else {
             // A directory or zero-byte file gets no compressed stream.
             for input in inputs {
@@ -118,7 +121,9 @@ pub(super) fn write(out: impl Write + Seek, sources: &[Source], job: &Job) -> Re
                 if !item.has_stream {
                     job.item(input.index, &item.name);
                 }
-                archive.push_archive_entry(item, (input.remaining > 0).then_some(input))?;
+                archive
+                    .push_archive_entry(item, (input.remaining > 0).then_some(input))
+                    .map_err(seven_error)?;
             }
         }
         at += count;

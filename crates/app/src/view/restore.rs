@@ -162,12 +162,10 @@ impl Contents {
             // The extractor still enforces every path and content check.
             Ok(Err(e))
                 if run.job.options.links == LinkPolicy::Skip
-                    && run.archive.as_deref().is_some_and(|path| {
-                        Format::detect(path).is_ok_and(|f| {
-                            matches!(f, Format::Zip | Format::Seven | Format::Rar)
-                                || f.supports_links()
-                        })
-                    }) =>
+                    && run
+                        .archive
+                        .as_deref()
+                        .is_some_and(|path| Format::detect(path).is_ok_and(links::skippable)) =>
             {
                 Self::SkipLinks(format!("{e:#}"))
             }
@@ -240,7 +238,7 @@ impl Target {
 }
 
 #[cfg(windows)]
-fn available(parent: &Path) -> Option<u64> {
+pub(super) fn available(parent: &Path) -> Option<u64> {
     use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     let mut path: Vec<u16> = parent.as_os_str().encode_wide().collect();
@@ -256,7 +254,7 @@ fn available(parent: &Path) -> Option<u64> {
 }
 
 #[cfg(unix)]
-fn available(parent: &Path) -> Option<u64> {
+pub(super) fn available(parent: &Path) -> Option<u64> {
     // POSIX 1 KiB units. Use an absolute path so no name is parsed as an option.
     let output = std::process::Command::new("/bin/df")
         .arg("-Pk")
@@ -283,7 +281,7 @@ fn available(parent: &Path) -> Option<u64> {
 }
 
 #[cfg(not(any(windows, unix)))]
-fn available(_: &Path) -> Option<u64> {
+pub(super) fn available(_: &Path) -> Option<u64> {
     None
 }
 

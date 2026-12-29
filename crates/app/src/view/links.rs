@@ -1,5 +1,10 @@
 use super::*;
 
+/// Whether an extraction can leave out the links of this format.
+pub(super) fn skippable(format: Format) -> bool {
+    matches!(format, Format::Zip | Format::Seven | Format::Rar) || format.supports_links()
+}
+
 impl App {
     pub(super) fn link_options(
         &mut self,

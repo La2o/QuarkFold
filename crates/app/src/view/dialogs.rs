@@ -133,6 +133,9 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
     rtl::row(ui, |ui| {
         ui.add(Spinner::new().size(20.).color(c.blue));
         ui.label(RichText::new(tr(ui.ctx(), r.label)).size(19.).strong());
+        if !r.detail.is_empty() {
+            ui.colored_label(c.muted, &r.detail);
+        }
         ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
             super::compact::toggle(ui, r);
             if let Some(f) = p.format {
