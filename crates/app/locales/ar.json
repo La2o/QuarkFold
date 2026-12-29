@@ -884,5 +884,6 @@
   "Password-protected RAR files are not supported.": "ملفات RAR المحمية بكلمة مرور غير مدعومة.",
   "This RAR archive uses a feature that QuarkFold cannot read.": "يستخدم أرشيف RAR هذا ميزة لا يستطيع QuarkFold قراءتها.",
   "This is one part of a split archive. Open the first part and keep all parts in one folder.": "هذا جزء من أرشيف مقسّم. افتح الجزء الأول واحتفظ بكل الأجزاء في مجلد واحد.",
-  "The recovery file is incomplete or damaged.": "ملف الاسترداد غير مكتمل أو تالف."
+  "The recovery file is incomplete or damaged.": "ملف الاسترداد غير مكتمل أو تالف.",
+  "Save this change before you choose another.": "احفظ هذا التغيير قبل اختيار تغيير آخر."
 }

@@ -884,5 +884,6 @@
   "Password-protected RAR files are not supported.": "Passwortgeschützte RAR-Dateien werden nicht unterstützt.",
   "This RAR archive uses a feature that QuarkFold cannot read.": "Dieses RAR-Archiv verwendet eine Funktion, die QuarkFold nicht lesen kann.",
   "This is one part of a split archive. Open the first part and keep all parts in one folder.": "Das ist ein Teil eines geteilten Archivs. Öffnen Sie den ersten Teil und bewahren Sie alle Teile in einem Ordner auf.",
-  "The recovery file is incomplete or damaged.": "Die Wiederherstellungsdatei ist unvollständig oder beschädigt."
+  "The recovery file is incomplete or damaged.": "Die Wiederherstellungsdatei ist unvollständig oder beschädigt.",
+  "Save this change before you choose another.": "Speichern Sie diese Änderung, bevor Sie eine andere wählen."
 }

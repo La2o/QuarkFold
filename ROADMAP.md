@@ -88,7 +88,6 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 - [ ] Offer Extract in the Explorer menu for several archives.
 - [ ] Refresh the folder tree screenshots, which show the old address row.
 - [ ] Show that a wrong password is possible when a protected ZIP with the older encryption cannot be unpacked. About one wrong password in 256 passes the first check, and the app then only says that the data is damaged.
-- [ ] Warn in **Edit archive…** when a change on another tab would be dropped. It saves only the kind of change that is chosen.
 - [ ] Other failures still show only the technical text. Disk full was not reproduced with a real full drive.
 
 ## Development · Edits in place and updated backups

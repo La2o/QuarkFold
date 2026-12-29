@@ -235,6 +235,18 @@ impl Editor {
         }
     }
 
+    /// Something was entered that another kind of change would leave behind.
+    fn entered(&self) -> bool {
+        match self.mode {
+            Change::Add => !self.additions.is_empty(),
+            Change::Rename => {
+                self.selected.len() == 1
+                    && self.new_path() != self.selected[0].trim_end_matches('/')
+            }
+            Change::Remove => false,
+        }
+    }
+
     /// The edit that renames or deletes. Additions need a look at the disk.
     pub(super) fn edits(&self) -> Edits {
         let mut changes = Edits::default();
@@ -311,18 +323,25 @@ impl Editor {
             ui.add_space(6.);
         }
         if !self.direct {
+            let entered = self.entered();
             rtl::row(ui, |ui| {
                 for (mode, label) in [
                     (Change::Add, "Add files"),
                     (Change::Rename, "Rename"),
                     (Change::Remove, "Delete"),
                 ] {
-                    if choice(ui, self.mode == mode, tr(ctx, label), c).clicked() {
+                    let active = self.mode == mode;
+                    let tab = |ui: &mut Ui| choice(ui, active, tr(ctx, label), c);
+                    if ui.add_enabled_ui(active || !entered, tab).inner.clicked() {
                         self.mode = mode;
                         self.changed = true;
                     }
                 }
             });
+            if entered {
+                let text = "Save this change before you choose another.";
+                note(ui, tr(ctx, text), 13., c.muted);
+            }
             ui.add_space(8.);
         }
         match self.mode {

@@ -283,6 +283,34 @@ fn delete_rename_and_add_save_in_place_and_can_be_undone() -> Result {
 }
 
 #[test]
+fn another_kind_of_change_waits_until_this_one_is_saved() -> Result {
+    const NOTE: &str = "Save this change before you choose another.";
+    let mut s = sample("qfold", None)?;
+    s.select(&["docs/a.txt"]);
+    s.app.open_editor(Change::Add, false, "docs".into());
+    let new = write(s.dir.path().join("new.txt"), "new")?;
+    s.app.editor.as_mut().unwrap().add(vec![new]);
+    assert!(shown(&settled(&mut s.app, &s.ctx), NOTE));
+    click(&mut s.app, &s.ctx, "Rename");
+    let editor = s.app.editor.as_mut().unwrap();
+    assert!(editor.mode == Change::Add && editor.ready());
+    // Nothing is lost without the file.
+    editor.additions.clear();
+    assert!(!shown(&settled(&mut s.app, &s.ctx), NOTE));
+    click(&mut s.app, &s.ctx, "Rename");
+    let editor = s.app.editor.as_mut().unwrap();
+    assert!(editor.mode == Change::Rename);
+    editor.name = "renamed.txt".into();
+    click(&mut s.app, &s.ctx, "Delete");
+    let editor = s.app.editor.as_mut().unwrap();
+    assert!(editor.mode == Change::Rename);
+    editor.name = "a.txt".into();
+    click(&mut s.app, &s.ctx, "Delete");
+    assert!(s.app.editor.as_ref().unwrap().mode == Change::Remove);
+    Ok(())
+}
+
+#[test]
 fn a_new_archive_leaves_the_open_one_alone() -> Result {
     for ext in ["qfold", "zip", "7z"] {
         for mode in [Change::Add, Change::Rename, Change::Remove] {

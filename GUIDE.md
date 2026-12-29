@@ -36,7 +36,7 @@ Check **Include 7Z, XZ and Bzip2** to compare ten formats. QFold uses the curren
 
 ### Change files inside an archive
 
-In the desktop app, open a `.qfold`, ZIP or 7Z archive. Select files or folders and press **Delete** or **F2**, or right-click them. Drop files onto a folder to add them. **Edit archive…** opens one window for adding, renaming and deleting. It saves only the kind of change that is chosen at the top, so save before you choose another. **Save changes** alters the archive itself and keeps it open. **Save as new archive…** leaves the old one as it is. If a name is already taken, choose **Replace** or **Keep both**. RAR, CAB and TAR archives cannot be changed.
+In the desktop app, open a `.qfold`, ZIP or 7Z archive. Select files or folders and press **Delete** or **F2**, or right-click them. Drop files onto a folder to add them. **Edit archive…** opens one window for adding, renaming and deleting. Save one kind of change before you choose another. **Save changes** alters the archive itself and keeps it open. **Save as new archive…** leaves the old one as it is. If a name is already taken, choose **Replace** or **Keep both**. RAR, CAB and TAR archives cannot be changed.
 
 **Undo** brings back the version from before the last change. That version stays next to the archive, for example as `photos - before edit.qfold`. QuarkFold removes it at your next change, when you leave the archive and when you close the app. It stays if the edited archive is gone or another program changed it. It can also stay if the PC or the app stops unexpectedly.
 

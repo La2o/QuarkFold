@@ -884,5 +884,6 @@
   "Password-protected RAR files are not supported.": ".ﺔﻣﻮﻋﺪﻣ ﺮﻴﻏ ﺭﻭﺮﻣ ﺔﻤﻠﻜﺑ ﺔﻴﻤﺤﻤﻟﺍ RAR ﺕﺎﻔﻠﻣ",
   "This RAR archive uses a feature that QuarkFold cannot read.": ".ﺎﻬﺗﺀﺍﺮﻗ QuarkFold ﻊﻴﻄﺘﺴﻳ ﻻ ﺓﺰﻴﻣ ﺍﺬﻫ RAR ﻒﻴﺷﺭﺃ ﻡﺪﺨﺘﺴﻳ",
   "This is one part of a split archive. Open the first part and keep all parts in one folder.": ".ﺪﺣﺍﻭ ﺪﻠﺠﻣ ﻲﻓ ﺀﺍﺰﺟﻷﺍ ﻞﻜﺑ ﻆﻔﺘﺣﺍﻭ ﻝﻭﻷﺍ ﺀﺰﺠﻟﺍ ﺢﺘﻓﺍ .ﻢﺴﻘﻣ ﻒﻴﺷﺭﺃ ﻦﻣ ﺀﺰﺟ ﺍﺬﻫ",
-  "The recovery file is incomplete or damaged.": ".ﻒﻟﺎﺗ ﻭﺃ ﻞﻤﺘﻜﻣ ﺮﻴﻏ ﺩﺍﺩﺮﺘﺳﻻﺍ ﻒﻠﻣ"
+  "The recovery file is incomplete or damaged.": ".ﻒﻟﺎﺗ ﻭﺃ ﻞﻤﺘﻜﻣ ﺮﻴﻏ ﺩﺍﺩﺮﺘﺳﻻﺍ ﻒﻠﻣ",
+  "Save this change before you choose another.": ".ﺮﺧﺁ ﺮﻴﻴﻐﺗ ﺭﺎﻴﺘﺧﺍ ﻞﺒﻗ ﺮﻴﻴﻐﺘﻟﺍ ﺍﺬﻫ ﻆﻔﺣﺍ"
 }
