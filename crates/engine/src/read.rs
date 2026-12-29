@@ -359,7 +359,8 @@ fn is_special(mode: u32) -> bool {
 
 const TARGET_BUFFER: usize = 128 << 10;
 
-type Receive<'a> = dyn FnMut(&[u8]) -> io::Result<()> + 'a;
+/// `Send`, because RAR hands its files to other threads.
+type Receive<'a> = dyn FnMut(&[u8]) -> io::Result<()> + Send + 'a;
 
 struct Target<'a> {
     file: Option<BufWriter<File>>,

@@ -97,6 +97,7 @@ impl<'a> rar_reader::Target for Files<'a> {
         Ok(Target {
             file: file.map(|f| BufWriter::with_capacity(capacity, f)),
             memory: self.memory.lock().unwrap().take(),
+            receiver: None,
             remaining: item.size,
             job: self.job,
         })
