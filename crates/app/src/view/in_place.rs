@@ -280,7 +280,6 @@ pub(super) fn additions(
 impl App {
     /// Change the open archive under its own name, keep it open and offer Undo.
     /// `done` runs after the archive was read again.
-    #[allow(dead_code)] // For the update module.
     pub(super) fn save_in_place(
         &mut self,
         ctx: &Context,

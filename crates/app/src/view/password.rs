@@ -210,9 +210,13 @@ impl App {
                         Task::Edit(..) => Self::edit_stopped,
                         _ => Self::report_stopped,
                     };
+                    // Beside a way to go on without the password, leaving means
+                    // to stop everything.
+                    let go_on =
+                        matches!(&prompt.task, Task::Module(work) if work.decline.is_some());
                     let reason = match end {
-                        Decision::Decline => Stopped::NoPassword,
-                        _ => Stopped::Cancelled,
+                        Decision::Cancel if go_on => Stopped::Cancelled,
+                        _ => Stopped::NoPassword,
                     };
                     stopped(self, ctx, reason);
                 }

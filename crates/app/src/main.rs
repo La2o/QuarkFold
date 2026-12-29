@@ -457,7 +457,6 @@ impl App {
     }
     /// A job for a module's own worker that only reads the open archive.
     /// Never write an archive with it: it would get the password unasked.
-    #[allow(dead_code)] // For the update and preview modules.
     fn reading_job(&self) -> anyhow::Result<Job> {
         let mut job = Job::default();
         job.options.memory_mib = self.memory_mib;

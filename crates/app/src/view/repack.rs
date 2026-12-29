@@ -386,7 +386,7 @@ impl App {
                 size_row(ui, "Now", &ending(archive), before, largest, c.blue);
                 ui.add_space(4.);
                 let format = format!(".{}", new.format.ext());
-                size_row(ui, "New", &format, after, largest, color);
+                size_row(ui, "New archive", &format, after, largest, color);
                 ui.add_space(6.);
                 let change = [size(before.abs_diff(after)), ratio(before.abs_diff(after), before)];
                 let change = change.each_ref().map(String::as_str);
@@ -509,7 +509,7 @@ fn suggested(archive: &Path, format: Format) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::secret_tests::{click, enter, finish, settled, shown};
+    use super::super::secret_tests::{click, enter, finish, offered, settled, shown};
     use super::*;
     use quarkfold_engine::{PasswordRequired, create, extract, list};
 
@@ -878,11 +878,11 @@ mod tests {
         create(&archive, &[letters(dir.path())?], &Job::default())?;
         let ctx = Context::default();
         let mut app = App::with_args(&ctx, std::iter::empty());
-        assert!(!shown(&settled(&mut app, &ctx), "Repack…"));
+        assert!(!offered(&mut app, &ctx, "Repack…"));
         app = open(&ctx, &empty);
-        assert!(!shown(&settled(&mut app, &ctx), "Repack…"));
+        assert!(!offered(&mut app, &ctx, "Repack…"));
         app = open(&ctx, &archive);
-        for (name, offered) in [
+        for (name, expected) in [
             ("app.JAR", false),
             ("app.apk", false),
             ("comic.cbr", false),
@@ -891,11 +891,7 @@ mod tests {
             ("photos.tar.gz", true),
         ] {
             app.archive = Some(name.into());
-            assert_eq!(
-                shown(&settled(&mut app, &ctx), "Repack…"),
-                offered,
-                "{name}"
-            );
+            assert_eq!(offered(&mut app, &ctx, "Repack…"), expected, "{name}");
         }
         Ok(())
     }
@@ -946,7 +942,7 @@ mod tests {
                 click(&mut app, &ctx, tr(&ctx, "Check savings"));
                 finish(&mut app, &ctx);
                 let output = settled(&mut app, &ctx);
-                for label in ["Save as new archive…", "Discard", "Now", "New"] {
+                for label in ["Save as new archive…", "Discard", "Now", "New archive"] {
                     visible_label(&output, tr(&ctx, label));
                 }
                 assert!(!scroll_bar(&mut app, &ctx), "{code}");

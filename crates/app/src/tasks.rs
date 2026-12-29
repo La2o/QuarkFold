@@ -67,14 +67,14 @@ type Run = Box<dyn Fn(&Job) -> anyhow::Result<Reply> + Send>;
 
 /// Why a task ended without a result.
 pub enum Stopped {
-    /// Also if the password prompt was closed.
+    /// Also if a password prompt with a `decline` button was closed.
     Cancelled,
-    /// The `decline` button of the password prompt was pressed.
+    /// The password prompt was closed without a password. If it has a `decline`
+    /// button, that one was pressed.
     NoPassword,
     /// `cancelled`: Cancel was pressed as well.
     Failed {
         error: anyhow::Error,
-        #[allow(dead_code)] // See Task::Module.
         cancelled: bool,
     },
 }

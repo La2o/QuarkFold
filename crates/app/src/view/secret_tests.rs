@@ -27,7 +27,28 @@ pub(super) fn settled(app: &mut App, ctx: &Context) -> FullOutput {
     frame(app, ctx, vec![])
 }
 
+/// Whether the window has this button, also in the menu of a narrow window.
+pub(super) fn offered(app: &mut App, ctx: &Context, label: &str) -> bool {
+    let more = tr(ctx, "More");
+    let output = settled(app, ctx);
+    if shown(&output, label) || !shown(&output, more) {
+        return shown(&output, label);
+    }
+    press(app, ctx, more);
+    let found = shown(&settled(app, ctx), label);
+    if !found {
+        press(app, ctx, more);
+    }
+    found
+}
+
+/// Also finds a button in the menu, which stays open for it.
 pub(super) fn click(app: &mut App, ctx: &Context, label: &str) {
+    offered(app, ctx, label);
+    press(app, ctx, label);
+}
+
+fn press(app: &mut App, ctx: &Context, label: &str) {
     let pos = visible_label(&settled(app, ctx), label);
     for pressed in [true, false] {
         frame(

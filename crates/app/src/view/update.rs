@@ -23,7 +23,7 @@ pub(crate) struct Update {
     folders: HashMap<PathBuf, PathBuf>,
     /// Whether the open archive can be updated. Reading that once is enough.
     updatable: Option<bool>,
-    /// Stands in for `App::save_in_place`.
+    /// Stands in for `App::save_in_place` where that has to fail.
     #[cfg(test)]
     save: Option<fn(&mut App, &Context, quarkfold_engine::Edits, SaveDone)>,
 }
@@ -639,39 +639,12 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::secret_tests::{click, enter, finish, frame, settled, shown};
+    use super::secret_tests::{click, enter, finish, frame, offered, settled, shown};
     use super::*;
-    use quarkfold_engine::{
-        Edits, FileStamp, create, edit_in_place, extract, list, list_with_index,
-    };
+    use quarkfold_engine::{Edits, create, extract, list};
     use std::collections::BTreeMap;
 
     type Result<T = ()> = anyhow::Result<T>;
-
-    /// Does what `App::save_in_place` promises, without its messages.
-    fn save(app: &mut App, ctx: &Context, edits: Edits, done: SaveDone) {
-        let archive = app.archive.clone().unwrap();
-        let path = archive.clone();
-        let old = undo_copy(&path);
-        let work = Work::new("Saving edited archive", archive, move |job| {
-            if old.exists() {
-                fs::remove_file(&old)?;
-            }
-            let stamp = FileStamp::of(&path)?;
-            let summary = edit_in_place(&path, &old, &edits, &stamp, job)?;
-            let (rows, indexed) = list_with_index(&path, job)?;
-            Ok(Box::new(move |app, ctx, _| {
-                let secret = app.secret.take();
-                app.reset();
-                app.secret = secret;
-                app.rows = rows;
-                app.archive_indexed = indexed;
-                app.archive_stamp = app.archive.as_deref().and_then(App::archive_stamp);
-                done(app, ctx, summary);
-            }))
-        });
-        app.start(ctx, Task::Module(Box::new(work)));
-    }
 
     fn undo_copy(archive: &Path) -> PathBuf {
         let stem = archive.file_stem().unwrap().to_str().unwrap();
@@ -718,7 +691,6 @@ mod tests {
             enter(&mut app, ctx, password);
         }
         assert_eq!(app.archive.as_deref(), Some(archive), "{:?}", app.error);
-        app.update.save = Some(save);
         app
     }
 
@@ -1160,6 +1132,46 @@ mod tests {
     }
 
     #[test]
+    fn an_update_can_be_undone() -> Result {
+        for password in [None, Some("secret")] {
+            let mut s = sample(password)?;
+            let (before, bytes) = (s.contents()?, fs::read(&s.archive)?);
+            s.work()?;
+            let folder = s.folder.clone();
+            s.choose(&folder);
+            click(
+                &mut s.app,
+                &s.ctx,
+                "Also remove deleted files from the backup",
+            );
+            s.save();
+            assert!(s.shows("Backup updated"), "{:?}", s.app.error);
+            assert_eq!(s.contents()?, tree(&folder)?);
+            assert_eq!(fs::read(undo_copy(&s.archive))?, bytes);
+            press(&mut s.app, &s.ctx, "OK");
+
+            click(&mut s.app, &s.ctx, "Undo");
+            s.wait();
+            assert!(s.app.error.is_none(), "{:?}", s.app.error);
+            assert_eq!(fs::read(&s.archive)?, bytes);
+            assert!(!undo_copy(&s.archive).exists());
+            assert_eq!(s.contents()?, before);
+
+            // The same folder shows the same changes again.
+            click(&mut s.app, &s.ctx, "Update…");
+            s.wait();
+            let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+            let lists = [
+                names(&["docs/sub/new.txt"]),
+                names(&["docs/edit.txt"]),
+                names(&["docs/gone.txt"]),
+            ];
+            assert_eq!(s.lists(), lists);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn cancelled_and_failed_saves_return_to_the_list() -> Result {
         let mut s = sample(None)?;
         s.work()?;
@@ -1220,11 +1232,7 @@ mod tests {
             let archive = s.dir.path().join("other").with_extension(ext);
             create(&archive, std::slice::from_ref(&folder), &Job::default())?;
             let mut app = open(&s.ctx, &archive, None);
-            assert_eq!(
-                shown(&settled(&mut app, &s.ctx), "Update…"),
-                visible,
-                "{ext}"
-            );
+            assert_eq!(offered(&mut app, &s.ctx, "Update…"), visible, "{ext}");
             if visible {
                 click(&mut app, &s.ctx, "Update…");
                 assert!(!app.update.is_open(), "{ext}");
@@ -1236,7 +1244,7 @@ mod tests {
         click(&mut app, &s.ctx, "Update…");
         assert!(!app.update.is_open());
         app.browse(s.dir.path().to_owned());
-        assert!(!shown(&settled(&mut app, &s.ctx), "Update…"));
+        assert!(!offered(&mut app, &s.ctx, "Update…"));
         click(&mut s.app, &s.ctx, "Update…");
         assert!(s.app.update.is_open());
         assert!(s.shows("Choose the folder that this backup was made from."));
@@ -1269,7 +1277,7 @@ mod tests {
                 app.update.folder = None;
                 app.update.step = Step::Choose;
                 let output = settled(&mut app, &ctx);
-                for label in ["Update…", "Update backup", "Choose folder…", "Cancel"] {
+                for label in ["More", "Update backup", "Choose folder…", "Cancel"] {
                     visible_label(&output, tr(&ctx, label));
                 }
                 app.update.folder = Some(PathBuf::from(&long));
