@@ -206,6 +206,11 @@ impl Scan<'_> {
                 packed,
             });
         }
+        if let Some(kept) = &mut self.kept {
+            for r in &dir.records {
+                kept.add(&r.entry.name, r.entry.dir, Some(date(r.mtime, 0)));
+            }
+        }
         self.job.total.store(total, Relaxed);
         self.read_totals(dir.records.len(), || Some(total));
         // The underlying reader already buffers small reads. For large
@@ -383,7 +388,8 @@ impl Scan<'_> {
     pub(super) fn selected(&mut self, path: &Path, selection: Selection<'_>) -> Result<Summary> {
         let file = self.open_archive(path)?;
         let packed = file.metadata()?.len();
-        let mut file = protection::reader(BufReader::with_capacity(128 << 10, file), self.job)?;
+        let file = BufReader::with_capacity(self.read_ahead(), file);
+        let mut file = protection::reader(file, self.job)?;
         let dir = Directory::load(&mut file, self.job)?;
         let wanted: HashSet<_> = match selection {
             Selection::Paths(names) => names.iter().map(|s| s.trim_end_matches('/')).collect(),

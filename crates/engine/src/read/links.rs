@@ -15,6 +15,9 @@ impl TarLinks {
             size: 0,
         };
         scan.index.register(&entry, scan.job)?;
+        if let Some(kept) = &mut scan.kept {
+            kept.add_link(&name);
+        }
         ensure!(
             scan.stage.is_none() || scan.job.options.links == LinkPolicy::Preserve,
             "TAR symbolic link {name:?}. Choose Skip to omit links or Preserve for safe relative file links."

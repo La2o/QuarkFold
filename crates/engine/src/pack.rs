@@ -16,6 +16,8 @@ mod sections;
 mod seven;
 mod similar;
 mod source_order;
+mod unpacked;
+pub(crate) use unpacked::{create_unpacked, workspace};
 mod update;
 mod v5;
 mod zip_neighbors;
@@ -29,8 +31,11 @@ struct Source {
     // query for every item. We still recheck every source file before commit.
     metadata: fs::Metadata,
     link: Option<String>,
-    /// Unix permissions of an unchanged entry in the ZIP file that is edited.
+    /// Unix permissions of an entry in the archive that is edited or repacked.
     mode: Option<u32>,
+    /// An unpacked file of another archive, whose owner and whose creation and
+    /// access dates say nothing.
+    unpacked: bool,
 }
 
 fn scan_link(path: &Path, meta: &fs::Metadata, job: &Job) -> Result<Option<String>> {
@@ -147,6 +152,7 @@ fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<
                 metadata: meta,
                 link,
                 mode: None,
+                unpacked: false,
             });
         }
     }
@@ -248,7 +254,7 @@ pub(super) fn create_mode(
     format: Format,
     mode: QfoldMode,
 ) -> Result<Summary> {
-    build(output, inputs, job, format, mode, None)
+    build(output, inputs, job, format, mode, None, None)
 }
 
 fn build(
@@ -258,6 +264,7 @@ fn build(
     format: Format,
     mode: QfoldMode,
     edits: Option<(&Path, &Edits)>,
+    unpacked: Option<(Vec<Source>, Index)>,
 ) -> Result<Summary> {
     job.options.level_for(format)?;
     job.reset_links();
@@ -329,6 +336,8 @@ fn build(
         let plan = edit::plan(archive, changes, added, &output, workspace.path(), job)?;
         skipped.extend(job.skipped_links());
         plan
+    } else if let Some(unpacked) = unpacked {
+        unpacked
     } else {
         collect(inputs, Some(&output), job)?
     };
@@ -479,9 +488,17 @@ fn build(
     Ok(summary)
 }
 
-fn set_metadata(header: &mut tar::Header, metadata: &fs::Metadata) -> Result<()> {
-    header.set_metadata(metadata);
-    let seconds = filetime::FileTime::from_system_time(metadata.modified()?).unix_seconds();
+fn set_metadata(header: &mut tar::Header, source: &Source) -> Result<()> {
+    header.set_metadata(&source.metadata);
+    if let Some(mode) = source.mode {
+        header.set_mode(mode);
+    }
+    if source.unpacked {
+        // The temporary files belong to the current user, the entries do not.
+        header.set_uid(0);
+        header.set_gid(0);
+    }
+    let seconds = filetime::FileTime::from_system_time(source.metadata.modified()?).unix_seconds();
     if seconds < 0 {
         // The tar crate writes this as a huge positive number. GNU TAR marks a
         // negative one by filling the whole field with its sign.
@@ -499,7 +516,7 @@ fn compact_archive(s: &Source, parent: &Path, job: &Job) -> Result<tempfile::Nam
     let pack = || -> Result<Vec<u8>> {
         let mut file = File::open(&s.path)?;
         let mut header = tar::Header::new_gnu();
-        set_metadata(&mut header, &s.metadata)?;
+        set_metadata(&mut header, s)?;
         header.set_size(s.entry.size);
         header.set_path(&s.entry.name)?;
         header.set_cksum();
@@ -783,7 +800,7 @@ fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job)
             job.check()?;
             job.file_item(i, &s.entry.name, s.entry.size);
             let mut h = tar::Header::new_gnu();
-            set_metadata(&mut h, &s.metadata)?;
+            set_metadata(&mut h, s)?;
             h.set_size(s.entry.size);
             if let Some(target) = &s.link {
                 h.set_entry_type(tar::EntryType::Symlink);

@@ -126,10 +126,11 @@ pub fn edit(archive: &Path, output: &Path, changes: &Edits, job: &Job) -> Result
         format,
         job.options.qfold_mode,
         Some((archive, changes)),
+        None,
     )
 }
 
-pub(super) fn workspace() -> Result<tempfile::TempDir> {
+pub(crate) fn workspace() -> Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {

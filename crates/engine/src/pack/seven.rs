@@ -66,6 +66,21 @@ fn entry(source: &Source) -> ArchiveEntry {
     let mut entry = ArchiveEntry::from_path(&source.path, source.entry.name.clone());
     entry.is_directory = source.entry.dir;
     entry.has_stream = source.entry.size != 0;
+    if let Some(mode) = source.mode {
+        // As 7-Zip writes them on Unix, next to the DOS attributes.
+        let (kind, dos) = if source.entry.dir {
+            (0o040000, 0x10)
+        } else {
+            (0o100000, 0x20)
+        };
+        let read_only = u32::from(mode & 0o222 == 0);
+        entry.has_windows_attributes = true;
+        entry.windows_attributes = (kind | mode) << 16 | 0x8000 | dos | read_only;
+    }
+    if source.unpacked {
+        entry.has_creation_date = false;
+        entry.has_access_date = false;
+    }
     entry
 }
 

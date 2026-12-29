@@ -124,7 +124,7 @@ impl<R: Read> Read for Input<'_, R> {
 /// The keys and values of a PAX record. A damaged part is skipped up to the
 /// next line, as the tar crate does. Both searches stop within the line, so
 /// that a record of damaged lines takes no longer than another one.
-fn values(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+pub(super) fn values(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     std::iter::from_fn(move || {
         while !data.is_empty() {
             let space = data.iter().position(|b| !b.is_ascii_digit());

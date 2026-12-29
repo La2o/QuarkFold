@@ -144,7 +144,7 @@ quarkfold extract project.tar.zst restored --links preserve
 
 On Unix, ZIP and TAR extraction retain ordinary file permissions where available, including execute bits. QuarkFold strips special bits and group and other write access. Restored directories retain owner access. Directory modification times are applied after children where supported. A date that an archive format or the target drive cannot hold becomes the nearest possible one. ZIP, for example, begins in 1980. QFold v6 keeps its existing metadata layout. An edit of a ZIP keeps the Unix permissions of its entries, also on Windows, except for the special bits. It loses the comments of the archive and its entries. An edit of a 7Z does not keep Unix permissions. Do not rely on a round trip for ownership, ACLs, arbitrary streams or all timestamps.
 
-On Windows, file extraction from an archive marked Internet or Restricted writes that zone to the extracted files before publishing the destination. QuarkFold omits source URLs. Choose an NTFS destination if the required mark cannot be saved. This applies to ordinary archive extraction, including selected QFold files. Repacking, joining split parts and streaming bytes are outside this guarantee.
+On Windows, file extraction from an archive marked Internet or Restricted writes that zone to the extracted files before publishing the destination. QuarkFold omits source URLs. Choose an NTFS destination if the required mark cannot be saved. This applies to ordinary archive extraction, including selected QFold files. `repack` gives the new archive the mark of the old one. Edited copies, joining split parts and streaming bytes are outside this guarantee.
 
 Use a new destination. The default limits are one million entries and 256 GiB of uncompressed data. Some parser allocations and processing times remain unbounded. Use trusted inputs and independently verify important backups. Integrity checks vary by format.
 
@@ -228,6 +228,15 @@ The original stays unchanged. For a v6 archive the development version [copies t
 To replace a file or folder at the archive root, use `--remove` and `--add` with the same name in one command.
 
 With `--password` the new archive gets the same password. An edit of a protected v6 archive writes no unpacked files to temporary storage. Edits with `--preset` and edits of ZIP, 7Z and earlier QFold versions unpack all files to temporary storage without encryption and rebuild the archive. So do a few very large v6 archives. The command says so when it has done this.
+
+### Convert an archive
+
+```sh
+quarkfold repack old.zip new.qfold
+quarkfold repack old.rar new.7z --preset small
+```
+
+`repack` unpacks any archive that QuarkFold can read to temporary storage, builds and tests a new one and prints both sizes. The old archive stays unchanged. Names, folders, dates and Unix permissions carry over as far as the new format has a place for them. The command lists what it does not keep, for example comments, owners or, in a `.qfold`, Unix permissions. Comments and extra data in a RAR cannot be detected. With `--password` the new archive gets the same password, but the temporary files are not encrypted. Software packages and comic archives are refused.
 
 ### QFold matching options
 

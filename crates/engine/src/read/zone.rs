@@ -122,17 +122,22 @@ impl Origin {
             }
             result => result?,
         };
+        // Attach the warning before writing the first byte, including on
+        // empty files. A failed mark aborts the entire staged extraction.
+        self.attach(path)?;
+        Ok(file)
+    }
+
+    /// Mark a new file that has no mark yet.
+    pub(super) fn attach(self, path: &Path) -> Result<()> {
         let mark = match self {
-            Self::Local => return Ok(file),
+            Self::Local => return Ok(()),
             Self::Internet => INTERNET,
             Self::Restricted => RESTRICTED,
         };
-        // Attach the warning before writing the first byte, including on
-        // empty files. A failed mark aborts the entire staged extraction.
         File::create_new(stream(path))
             .and_then(|mut f| f.write_all(mark))
-            .context("Cannot preserve the Windows download mark. Choose an NTFS destination")?;
-        Ok(file)
+            .context("Cannot preserve the Windows download mark. Choose an NTFS destination")
     }
 }
 

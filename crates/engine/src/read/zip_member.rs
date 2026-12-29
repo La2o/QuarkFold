@@ -70,7 +70,7 @@ impl Scan<'_> {
         expected_size: u64,
     ) -> Result<Summary> {
         let packed = file.metadata()?.len();
-        let mut archive = ZipArchive::new(BufReader::with_capacity(128 << 10, file))?;
+        let mut archive = ZipArchive::new(BufReader::with_capacity(self.read_ahead(), file))?;
         ensure!(
             archive.len() <= self.job.options.max_entries,
             "Too many entries"

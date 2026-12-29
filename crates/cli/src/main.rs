@@ -19,18 +19,18 @@ struct Args {
     /// Maximum worker count for QuarkFold, ZIP and Zstandard creation
     #[arg(long,global=true,value_parser=clap::value_parser!(u32).range(1..=64))]
     threads: Option<u32>,
-    /// Request all available CPU threads (up to 64) for create, edit and bench.
+    /// Request all available CPU threads (up to 64) for create, edit, repack and bench.
     /// Codec, input size and QFold memory limits still apply.
     #[arg(long, global = true, conflicts_with = "threads")]
     max_threads: bool,
     /// QFold worker memory target in MiB (64-65536). Total process memory can be higher.
     #[arg(long, global=true, value_parser=clap::value_parser!(u32).range(64..=65536))]
     memory_mib: Option<u32>,
-    /// Prompt privately for a ZIP, 7Z or QFold password on create, edit, list, test or extract.
+    /// Prompt privately for a ZIP, 7Z or QFold password on create, edit, repack, list, test or extract.
     /// ZIP filenames remain visible. Never put the password on the command line.
     #[arg(long, global = true)]
     password: bool,
-    /// Link handling for create and extract. Preserve supports relative TAR symlinks to regular files.
+    /// Link handling for create, extract and repack. Preserve supports relative TAR symlinks to regular files.
     #[arg(long, global = true, value_enum)]
     links: Option<Links>,
 }
@@ -84,6 +84,13 @@ enum Action {
         /// Rename a file or directory by archive path, using forward slashes.
         #[arg(long,num_args=2,value_names=["FROM","TO"],action=clap::ArgAction::Append)]
         rename: Vec<String>,
+    },
+    /// Convert an archive to a new one with another format or --preset, and compare the sizes.
+    /// Needs temporary space for all unpacked files, also if they are password-protected.
+    /// Reports what the new format does not keep. The old archive stays as it is.
+    Repack {
+        archive: PathBuf,
+        output: PathBuf,
     },
     List {
         archive: PathBuf,
@@ -151,6 +158,7 @@ fn prompt_password(
             (output, true)
         }
         Action::Edit { archive, .. } => (archive, true),
+        Action::Repack { output, .. } => (output, true),
         Action::List { archive } | Action::Test { archive } | Action::Extract { archive, .. } => {
             (archive, false)
         }
@@ -160,7 +168,7 @@ fn prompt_password(
         | Action::Bench { .. }
         | Action::Split { .. }
         | Action::Join { .. } => {
-            anyhow::bail!("Use --password only with create, edit, list, test or extract.")
+            anyhow::bail!("Use --password only with create, edit, repack, list, test or extract.")
         }
     };
     let format = if creating {
@@ -192,6 +200,8 @@ fn prompt_password(
     job.set_password(std::mem::take(&mut *password))
 }
 
+const REPACK_NOTICE: &str = "Repacking writes all unpacked files to temporary storage without encryption. The new archive gets the same password.";
+
 /// What to know before entering the password for an edit.
 fn edit_notice(format: Format, recompress: bool) -> &'static str {
     if format != Format::Qf || recompress {
@@ -199,6 +209,12 @@ fn edit_notice(format: Format, recompress: bool) -> &'static str {
     } else {
         "QFold v6 archives are normally edited without unpacked temporary files. Older versions are unpacked to temporary storage without encryption. The new archive gets the same password."
     }
+}
+
+fn size_change(before: u64, after: u64) -> String {
+    let percent = after.abs_diff(before) as f64 * 100.0 / before.max(1) as f64;
+    let change = if after > before { "larger" } else { "smaller" };
+    format!("Before {before} bytes | After {after} bytes | {percent:.1}% {change}")
 }
 
 impl Args {
@@ -209,6 +225,7 @@ impl Args {
             Some(Level::Small) => Preset::Small,
             None => match &self.action {
                 Action::Edit { output, .. }
+                | Action::Repack { output, .. }
                 | Action::Create {
                     auto: false,
                     output,
@@ -236,8 +253,11 @@ fn main() -> anyhow::Result<()> {
     let recompress = args.preset.is_some();
     if let Some(links) = args.links {
         ensure!(
-            matches!(args.action, Action::Create { .. } | Action::Extract { .. }),
-            "--links applies to create and extract."
+            matches!(
+                args.action,
+                Action::Create { .. } | Action::Extract { .. } | Action::Repack { .. }
+            ),
+            "--links applies to create, extract and repack."
         );
         job.options.links = match links {
             Links::Reject => engine::LinkPolicy::Reject,
@@ -261,9 +281,12 @@ fn main() -> anyhow::Result<()> {
         ensure!(
             matches!(
                 &args.action,
-                Action::Create { .. } | Action::Edit { .. } | Action::Bench { .. }
+                Action::Create { .. }
+                    | Action::Edit { .. }
+                    | Action::Repack { .. }
+                    | Action::Bench { .. }
             ),
-            "--max-threads applies to create, edit and bench."
+            "--max-threads applies to create, edit, repack and bench."
         );
         job.options.threads = engine::Options::max_threads();
     } else if let Some(n) = args.threads {
@@ -306,6 +329,9 @@ fn main() -> anyhow::Result<()> {
                 "{}",
                 edit_notice(Format::for_creation(archive)?, recompress)
             );
+        }
+        if let Action::Repack { .. } = &args.action {
+            eprintln!("{REPACK_NOTICE}");
         }
         prompt_password(&args.action, &mut job, rpassword::prompt_password)?;
     }
@@ -389,6 +415,27 @@ fn run(action: Action, recompress: bool, job: &Job) -> anyhow::Result<()> {
                     .collect(),
             };
             engine::edit(&archive, &output, &changes, job)?
+        }
+        Action::Repack { archive, output } => {
+            let format = Format::for_creation(&output)?;
+            // Saving checks this again, but only after all the work.
+            ensure!(
+                output.symlink_metadata().is_err(),
+                "Destination already exists: {}",
+                output.display()
+            );
+            let folder = output.parent().filter(|p| !p.as_os_str().is_empty());
+            ensure!(
+                folder.is_none_or(|p| p.is_dir()),
+                "Destination folder must exist"
+            );
+            let new = engine::repack(&archive, format, job)?;
+            new.save(&output, job)?;
+            println!("{}", size_change(new.before, new.summary.packed));
+            for lost in &new.lost {
+                eprintln!("Not kept: {lost}");
+            }
+            new.summary
         }
         Action::Test { archive } => engine::test(&archive, job)?,
         Action::Extract {
@@ -664,6 +711,7 @@ mod tests {
                 ],
                 2,
             ),
+            (vec!["qf", "repack", "--password", "a.zip", "b.qfold"], 2),
             (vec!["qf", "test", "a.qfold", "--password"], 1),
             (vec!["qf", "test", "demo.cb7", "--password"], 1),
             (vec!["qf", "extract", "--password", "a.zip", "out"], 1),
@@ -692,11 +740,37 @@ mod tests {
     }
 
     #[test]
+    fn repack_uses_the_new_format_and_states_the_sizes() -> anyhow::Result<()> {
+        let args = Args::try_parse_from(["qf", "repack", "a.rar", "b.7z", "--links", "skip"])?;
+        assert_eq!(args.effective_preset()?, Preset::Small);
+        assert!(Args::try_parse_from(["qf", "repack", "a.rar"]).is_err());
+        for (before, after, expected) in [
+            (
+                200,
+                150,
+                "Before 200 bytes | After 150 bytes | 25.0% smaller",
+            ),
+            (200, 210, "Before 200 bytes | After 210 bytes | 5.0% larger"),
+        ] {
+            assert_eq!(size_change(before, after), expected);
+        }
+        // A missing folder is noticed before the old archive is even opened.
+        let action = Action::Repack {
+            archive: "missing.zip".into(),
+            output: PathBuf::from("missing folder").join("b.7z"),
+        };
+        let error = run(action, false, &Job::default()).unwrap_err();
+        assert_eq!(error.to_string(), "Destination folder must exist");
+        Ok(())
+    }
+
+    #[test]
     fn unsupported_actions_fail_before_requesting_input() -> anyhow::Result<()> {
         for argv in [
             vec!["qf", "create", "a.tar.gz", "file", "--password"],
             vec!["qf", "create", "demo.jar", "file", "--password"],
             vec!["qf", "create", "demo.cb7", "file", "--password"],
+            vec!["qf", "repack", "a.zip", "b.tar.gz", "--password"],
             vec!["qf", "test", "a.tar", "--password"],
             vec!["qf", "bench", "--password", "file"],
             vec!["qf", "formats", "--password"],

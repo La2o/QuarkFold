@@ -129,6 +129,7 @@ mod tests {
                     metadata: metadata.clone(),
                     link: None,
                     mode: None,
+                    unpacked: false,
                 });
             };
             add(root.clone(), true);

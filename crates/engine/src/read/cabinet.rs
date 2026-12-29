@@ -46,6 +46,7 @@ impl Scan<'_> {
                 .map(|dt| FileTime::from_unix_time(dt.assume_utc().unix_timestamp(), 0));
             // CAB files hold no folders, but some writers mark an empty file.
             let dir = entry.size == 0 && entry.attributes & 0x10 != 0;
+            self.note_attributes(entry.attributes.into());
             self.visit(&name, u64::from(entry.size), dir, modified, |to| {
                 io::copy(&mut cab.read_file(&name)?, to)?;
                 Ok(())

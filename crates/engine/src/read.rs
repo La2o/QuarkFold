@@ -3,6 +3,7 @@ use filetime::FileTime;
 use io::{BufReader, BufWriter};
 
 mod cabinet;
+mod kept;
 mod lz4;
 mod recipe;
 #[path = "read/links.rs"]
@@ -12,6 +13,7 @@ mod v5;
 mod zip_member;
 #[cfg(windows)]
 mod zone;
+pub(crate) use kept::{Kept, Lost, Mark};
 
 #[cfg(all(windows, feature = "v7-lab"))]
 pub(crate) fn lab_marked_archive(path: &Path) -> Result<(File, impl Fn(&Path) -> Result<File>)> {
@@ -27,6 +29,12 @@ fn date(seconds: i64, nanos: u32) -> FileTime {
     const LAST: (i64, u32) = (910_692_730_084, 0);
     let (seconds, nanos) = (seconds, nanos).clamp(FIRST, LAST);
     FileTime::from_unix_time(seconds, nanos)
+}
+
+/// Windows, 7Z and some ZIP files count in steps of 100 ns from 1601.
+fn windows_date(ticks: u64) -> FileTime {
+    let seconds = (ticks / 10_000_000) as i64 - 11_644_473_600;
+    date(seconds, (ticks % 10_000_000) as u32 * 100)
 }
 
 /// Set the date of a file or folder. FAT drives hold only 1980 to 2107, in local
@@ -117,6 +125,28 @@ pub(crate) fn extract_with_modes(
     Ok(modes)
 }
 
+/// Extract for a repack. Returns what the extracted files do not show.
+pub(crate) fn extract_with_details(
+    path: &Path,
+    output: &Path,
+    job: &Job,
+) -> Result<(Summary, Kept)> {
+    let mut kept = Kept::default();
+    let summary = staged(output, job, |scan| {
+        scan.modes = Some(HashMap::new());
+        scan.kept = Some(Kept::default());
+        let summary = scan.run(path)?;
+        kept = scan.kept.take().unwrap_or_default();
+        kept.modes = scan.modes.take().unwrap_or_default();
+        #[cfg(windows)]
+        {
+            kept.mark = Mark::new(scan.zone);
+        }
+        Ok(summary)
+    })?;
+    Ok((summary, kept))
+}
+
 /// Stream a single root file from an unencrypted v6 archive into a caller's
 /// writer. The caller must discard all bytes on error, including errors from
 /// the final checksum. Use a bounded writer or set a suitable job byte limit.
@@ -189,49 +219,38 @@ pub fn extract_member(
     let format = Format::detect(path)?;
     ensure!((1..=4096).contains(&name.len()), "Invalid member name");
     job.begin("Extracting selection", format);
-    staged(output, job, |scan| match format {
-        Zip => {
-            let file = scan.open_archive(path)?;
-            scan.zip_member(file, name, expected_size)
-        }
-        Qf => scan.selected(
-            path,
-            Selection::Member {
-                name,
-                size: expected_size,
-            },
-        ),
-        // Only opt in readers that send every file through write_validated.
-        Tar | Zstd | Lz4 | Gzip | Brotli | Bzip2 | Lzma | Lzip | Xz | Snappy | Seven | Rar
-        | Cab => {
-            scan.member = Some(StreamMember {
-                name: name.to_owned(),
-                size: expected_size,
-                found: false,
-            });
-            let all = scan.run_format(path, format)?;
-            ensure!(
-                scan.member.as_ref().is_some_and(|m| m.found),
-                "Member not found"
-            );
-            Ok(Summary {
-                bytes: expected_size,
-                count: 1,
-                packed: all.packed,
-            })
-        }
+    staged(output, job, |scan| {
+        scan.one_member(path, format, name, expected_size)
     })
 }
 
-/// Read one file into memory. Files above the limit are refused. Not ready yet.
+/// Read one regular file into memory, without writing anything to disk. The
+/// rules for the name and the size are those of extract_member. A file above
+/// the limit in bytes is refused before the archive is opened. Nothing is
+/// returned before the size and the checksums of the format are verified.
 pub fn read_member(
     path: &Path,
     name: &str,
-    _expected_size: u64,
-    _limit: u64,
-    _job: &Job,
+    expected_size: u64,
+    limit: u64,
+    job: &Job,
 ) -> Result<Vec<u8>> {
-    anyhow::bail!("Cannot read {name} from {} yet", path.display())
+    job.check()?;
+    ensure!((1..=4096).contains(&name.len()), "Invalid member name");
+    ensure!(
+        expected_size <= limit,
+        "{name} is larger than the limit of {limit} bytes"
+    );
+    let format = Format::detect(path)?;
+    job.begin("Reading", format);
+    job.reset_links();
+    let mut scan = Scan::new(job, None, false);
+    // As in an extraction, other entries need not fit together.
+    scan.index = Index::default();
+    scan.memory = Some(Vec::new());
+    scan.one_member(path, format, name, expected_size)?;
+    job.check()?;
+    scan.memory.context("Member not found")
 }
 
 pub fn extract_selected(
@@ -321,6 +340,8 @@ const TARGET_BUFFER: usize = 128 << 10;
 
 struct Target<'a> {
     file: Option<BufWriter<File>>,
+    /// The content of a file that is not written to disk.
+    memory: Option<Vec<u8>>,
     remaining: u64,
     job: &'a Job,
 }
@@ -344,6 +365,9 @@ impl Write for Target<'_> {
         }
         if let Some(f) = &mut self.file {
             f.write_all(data)?;
+        }
+        if let Some(bytes) = &mut self.memory {
+            bytes.extend_from_slice(data);
         }
         self.remaining -= data.len() as u64;
         self.job.done.fetch_add(data.len() as u64, Relaxed);
@@ -388,12 +412,15 @@ struct Scan<'a> {
     zone: zone::Origin,
     listing: bool,
     member: Option<StreamMember>,
+    /// Takes the selected file in place of the stage.
+    memory: Option<Vec<u8>>,
     entries: Vec<Entry>,
     directories: Vec<(PathBuf, Option<FileTime>, Option<u32>)>,
     skipped: usize,
     indexed: bool,
     index: Index,
     modes: Option<HashMap<String, u32>>,
+    kept: Option<Kept>,
 }
 impl<'a> Scan<'a> {
     fn new(job: &'a Job, stage: Option<&'a Path>, listing: bool) -> Self {
@@ -404,6 +431,7 @@ impl<'a> Scan<'a> {
             zone: zone::Origin::Local,
             listing,
             member: None,
+            memory: None,
             entries: vec![],
             directories: vec![],
             skipped: 0,
@@ -414,6 +442,78 @@ impl<'a> Scan<'a> {
                 Index::default()
             },
             modes: None,
+            kept: None,
+        }
+    }
+    /// Find and write a single file, as for extract_member.
+    fn one_member(
+        &mut self,
+        path: &Path,
+        format: Format,
+        name: &str,
+        size: u64,
+    ) -> Result<Summary> {
+        match format {
+            Zip => {
+                let file = self.open_archive(path)?;
+                self.zip_member(file, name, size)
+            }
+            Qf => self.selected(path, Selection::Member { name, size }),
+            // Only opt in readers that send every file through write_validated.
+            Tar | Zstd | Lz4 | Gzip | Brotli | Bzip2 | Lzma | Lzip | Xz | Snappy | Seven | Rar
+            | Cab => {
+                self.member = Some(StreamMember {
+                    name: name.to_owned(),
+                    size,
+                    found: false,
+                });
+                let all = self.run_format(path, format)?;
+                ensure!(
+                    self.member.as_ref().is_some_and(|m| m.found),
+                    "Member not found"
+                );
+                Ok(Summary {
+                    bytes: size,
+                    count: 1,
+                    packed: all.packed,
+                })
+            }
+        }
+    }
+    /// Whether files are restored, not only listed or tested.
+    fn restores(&self) -> bool {
+        self.stage.is_some() || self.memory.is_some()
+    }
+    /// Buffer size for readers that seek to a file. Its neighbors are of no use
+    /// to a single file in memory.
+    fn read_ahead(&self) -> usize {
+        if self.memory.is_some() {
+            8 << 10
+        } else {
+            128 << 10
+        }
+    }
+    fn lose(&mut self, what: Lost) {
+        if let Some(kept) = &mut self.kept {
+            kept.lose(what);
+        }
+    }
+    /// Note Unix permissions for a repack. An edit writes only those of a ZIP.
+    fn keep_mode(&mut self, name: &str, mode: u32) {
+        if self.kept.is_some()
+            && let Some(modes) = &mut self.modes
+        {
+            let clean = name.trim_start_matches("./").trim_end_matches('/');
+            modes.insert(fold(clean), mode & 0o777);
+            if mode & 0o7000 != 0 {
+                self.lose(Lost::SpecialBits);
+            }
+        }
+    }
+    /// Read-only, hidden and system files.
+    fn note_attributes(&mut self, attributes: u32) {
+        if attributes & 7 != 0 {
+            self.lose(Lost::Attributes);
         }
     }
     fn open_archive(&mut self, path: &Path) -> Result<File> {
@@ -430,7 +530,7 @@ impl<'a> Scan<'a> {
                 self.job.total.store(total, Relaxed);
             }
             self.job.phase(
-                if self.stage.is_some() {
+                if self.restores() {
                     "Extracting"
                 } else {
                     "Verifying"
@@ -474,6 +574,9 @@ impl<'a> Scan<'a> {
             dir,
         };
         self.index.register(&entry, self.job)?;
+        if let Some(kept) = &mut self.kept {
+            kept.add(clean, dir, metadata.0);
+        }
         self.job.file_item(
             self.index.names.len() - 1,
             clean,
@@ -501,18 +604,19 @@ impl<'a> Scan<'a> {
     ) -> Result<()> {
         // All entries still pass through Index, byte limits and their decoder
         // checks. Only the exact file may create a path in the staging tree.
-        let stage = match &mut self.member {
+        let mut chosen = true;
+        match &mut self.member {
             Some(member) if member.name == clean => {
                 ensure!(
                     !member.found && !dir && member.size == size,
                     "Expected one regular file with the selected name and size"
                 );
                 member.found = true;
-                self.stage
             }
-            Some(_) => None,
-            None => self.stage,
-        };
+            Some(_) => chosen = false,
+            None => {}
+        }
+        let stage = self.stage.filter(|_| chosen);
         let path = stage.map(|base| base.join(clean));
         if let Some(p) = &path {
             let folder = if dir { Some(p.as_path()) } else { p.parent() };
@@ -567,8 +671,16 @@ impl<'a> Scan<'a> {
                 };
                 BufWriter::with_capacity(capacity, f)
             });
+        let mut memory = self.memory.take_if(|_| chosen);
+        if let Some(bytes) = &mut memory {
+            // The caller limited the size. Refuse what does not fit into memory.
+            bytes
+                .try_reserve_exact(usize::try_from(size)?)
+                .with_context(|| format!("Reading {clean}"))?;
+        }
         let mut target = Target {
             file,
+            memory,
             remaining: size,
             job: self.job,
         };
@@ -581,17 +693,23 @@ impl<'a> Scan<'a> {
                 set_date(time, |times| f.get_ref().set_times(times))?;
             }
             #[cfg(unix)]
-            if let Some(mode) = _mode {
+            // A repack reads the files again and knows their permissions.
+            if let Some(mode) = _mode
+                && self.kept.is_none()
+            {
                 use std::os::unix::fs::PermissionsExt;
                 // Never restore privilege bits or group/other write access.
                 f.get_ref()
                     .set_permissions(fs::Permissions::from_mode(mode & 0o755))?;
             }
         }
+        if target.memory.is_some() {
+            self.memory = target.memory;
+        }
         Ok(())
     }
     fn omit_link(&mut self, name: &str) -> Result<bool> {
-        if self.stage.is_none() || self.job.options.links != LinkPolicy::Skip {
+        if !self.restores() || self.job.options.links != LinkPolicy::Skip {
             return Ok(false);
         }
         let name = name.trim_start_matches("./");
@@ -604,6 +722,7 @@ impl<'a> Scan<'a> {
             self.job,
         )?;
         self.job.skip_link(Path::new(name))?;
+        self.lose(Lost::Links);
         self.skipped += 1;
         Ok(true)
     }
@@ -633,6 +752,9 @@ impl<'a> Scan<'a> {
                 ensure!(z.len() <= self.job.options.max_entries, "Too many entries");
                 self.read_totals(z.len(), || z.decompressed_size()?.try_into().ok());
                 let password = self.job.password();
+                if !z.comment().is_empty() {
+                    self.lose(Lost::Comments);
+                }
                 for i in 0..z.len() {
                     // ZIP stores names in the clear. Listing never needs the file contents.
                     let mut item = if self.listing {
@@ -673,10 +795,13 @@ impl<'a> Scan<'a> {
                         let clean = name.trim_start_matches("./").trim_end_matches('/');
                         modes.insert(fold(clean), attributes >> 16 & 0o777);
                     }
-                    let date = item
+                    let mut date = item
                         .last_modified()
                         .and_then(|dt| time::PrimitiveDateTime::try_from(dt).ok())
                         .map(|dt| FileTime::from_unix_time(dt.assume_utc().unix_timestamp(), 0));
+                    if let Some(kept) = &mut self.kept {
+                        date = kept.zip_entry(&item).or(date);
+                    }
                     self.visit_entry(&name, item.size(), dir, (date, mode), false, |to| {
                         io::copy(&mut item, to)?;
                         Ok(())
@@ -723,6 +848,7 @@ impl<'a> Scan<'a> {
                         // Read on in steps that can be cancelled.
                         let mut unused = Target {
                             file: None,
+                            memory: None,
                             remaining: e.size,
                             job: self.job,
                         };
@@ -739,12 +865,17 @@ impl<'a> Scan<'a> {
                         "Unsupported 7Z special entry {:?}",
                         e.name
                     );
-                    // 7Z counts in steps of 100 ns from 1601.
-                    let time = e.has_last_modified_date.then(|| {
-                        let ticks = u64::from(e.last_modified_date);
-                        let seconds = (ticks / 10_000_000) as i64 - 11_644_473_600;
-                        date(seconds, (ticks % 10_000_000) as u32 * 100)
-                    });
+                    let time = e
+                        .has_last_modified_date
+                        .then(|| windows_date(e.last_modified_date.into()));
+                    if e.has_creation_date || e.has_access_date {
+                        self.lose(Lost::OtherDates);
+                    }
+                    if mode != 0 {
+                        self.keep_mode(&e.name, mode);
+                    } else {
+                        self.note_attributes(attributes);
+                    }
                     self.visit(&e.name, e.size, e.is_directory, time, |to| {
                         io::copy(reader, to)?;
                         Ok(())
@@ -822,6 +953,14 @@ impl<'a> Scan<'a> {
                         "Unsupported RAR special entry {:?}",
                         item.name
                     );
+                    if item.created.is_some() || item.accessed.is_some() {
+                        self.lose(Lost::OtherDates);
+                    }
+                    if mode != 0 {
+                        self.keep_mode(&item.name, mode);
+                    } else {
+                        self.note_attributes(attributes);
+                    }
                     self.visit(&item.name.clone(), item.size, dir, None, |to| {
                         rar.extract(i, to)?;
                         Ok(())
@@ -915,6 +1054,9 @@ impl<'a> Scan<'a> {
                 let mut global = Vec::new();
                 item.read_to_end(&mut global)?;
                 tar_records::check_global(&global)?;
+                if let Some(kept) = &mut self.kept {
+                    kept.pax(&global);
+                }
                 continue;
             }
             // QuarkFold never wrote PAX records.
@@ -950,6 +1092,16 @@ impl<'a> Scan<'a> {
             }
             // GNU TAR writes a date before 1970 as a negative number.
             let date = exact.or_else(|| Some(date(item.header().mtime().ok()? as i64, 0)));
+            // Older QFold files made on Unix hold permissions, also in references.
+            // Only a repack takes them.
+            let mode = item.header().mode().ok();
+            if let Some(kept) = &mut self.kept {
+                kept.tar_entry(item.header(), &pax);
+            }
+            if let Some(mode) = mode {
+                self.keep_mode(&path, mode);
+            }
+            let mode = mode.filter(|_| version == 0);
             let size = item.size();
             if reference || recipe {
                 ensure!(
@@ -989,7 +1141,6 @@ impl<'a> Scan<'a> {
                     .files
                     .insert(path.trim_start_matches("./").to_owned());
             }
-            let mode = (version == 0).then(|| item.header().mode().ok()).flatten();
             self.visit_entry(&path, size, kind.is_dir(), (date, mode), false, |to| {
                 io::copy(&mut item, to)?;
                 Ok(())
