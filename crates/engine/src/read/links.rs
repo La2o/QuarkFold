@@ -39,13 +39,15 @@ impl TarLinks {
             );
             if let Some(base) = scan.stage {
                 let path = base.join(&name);
-                fs::create_dir_all(path.parent().unwrap())?;
+                fs::create_dir_all(path.parent().unwrap())
+                    .map_err(|e| restoring(base, &name, e))?;
                 let meta = base.join(&member).symlink_metadata()?;
                 ensure!(
                     meta.is_file() && !crate::links::is_link(&meta),
                     "Expected regular target for {name:?}"
                 );
                 create_link(Path::new(&target), &path)
+                    .map_err(|e| restoring(base, &name, e))
                     .with_context(|| format!("Cannot restore symbolic link {name:?}"))?;
             }
         }

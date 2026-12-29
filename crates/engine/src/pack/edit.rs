@@ -21,6 +21,14 @@ pub(super) type Actions<'a> = HashMap<&'a str, Option<&'a str>>;
 
 pub(super) fn actions(changes: &Edits) -> Result<Actions<'_>> {
     let mut actions = HashMap::new();
+    for (_, name) in &changes.rename {
+        // Longer parts could be written, but never extracted again.
+        ensure!(
+            name.split('/')
+                .all(|part| part.encode_utf16().count() <= 255),
+            "Name part longer than 255 characters in {name}"
+        );
+    }
     for (name, target) in changes
         .remove
         .iter()
@@ -82,7 +90,7 @@ pub(super) fn check_tree<'a>(
     );
     let files: HashSet<_> = entries
         .filter(|entry| !entry.dir)
-        .map(|entry| entry.name.nfc().collect::<String>().to_lowercase())
+        .map(|entry| fold(&entry.name))
         .collect();
     for name in &index.names {
         for (n, _) in name.match_indices('/') {
@@ -136,7 +144,7 @@ pub(super) fn plan(
 ) -> Result<(Vec<Source>, Index)> {
     let actions = actions(changes)?;
     let tree = workspace.join("contents");
-    crate::extract(archive, &tree, job)?;
+    let modes = crate::read::extract_with_modes(archive, &tree, job)?;
     job.unpacked.store(true, Relaxed);
     let mut roots = fs::read_dir(&tree)?
         .map(|item| item.map(|v| v.path()))
@@ -149,6 +157,7 @@ pub(super) fn plan(
     };
     let mut missing = names(&actions);
     for mut source in existing {
+        source.mode = modes.get(&fold(&source.entry.name)).copied();
         if let Some(name) = relocate(&source.entry.name, &actions, &mut missing) {
             source.entry.name = name;
             sources.push(source);

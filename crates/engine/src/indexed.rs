@@ -134,6 +134,10 @@ fn take<const N: usize>(s: &mut &[u8]) -> Result<[u8; N]> {
 }
 impl Directory {
     pub fn load(file: &mut (impl Read + Seek), job: &Job) -> Result<Self> {
+        Self::load_with(file, job, Index::default())
+    }
+
+    pub fn load_with(file: &mut (impl Read + Seek), job: &Job, mut index: Index) -> Result<Self> {
         job.check()?;
         file.seek(SeekFrom::Start(0))?;
         let mut sig = [0; 8];
@@ -172,7 +176,6 @@ impl Directory {
             count > 0 && count <= job.options.max_entries && count <= s.len() / 28,
             "Invalid QFold entry count"
         );
-        let mut index = Index::default();
         let mut offset = 0u64;
         let mut records = Vec::<Record>::with_capacity(count.min(16384));
         for i in 0..count {
@@ -221,6 +224,7 @@ impl Directory {
             });
             offset = offset.checked_add(stored).context("Invalid QFold size")?;
         }
+        index.check_folders(job)?;
         drop(index);
         let n = u32::from_le_bytes(take(&mut s)?) as usize;
         ensure!(

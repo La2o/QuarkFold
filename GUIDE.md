@@ -132,7 +132,7 @@ quarkfold extract private.7z restored-private --password
 
 ## Links and permissions
 
-The desktop and CLI stop at a link or junction by default and show the path. Choose **Skip and report** or pass `--links skip` to omit links during creation or ZIP/TAR extraction. Other extractors can still reject link entries. Check the list of skipped paths before relying on the archive. A link to a directory can represent an entire missing tree. Device files and other special entries remain unsupported.
+The desktop and CLI stop at a link or junction by default and show the path. Choose **Skip and report** or pass `--links skip` to omit links during creation, or during extraction of ZIP, 7Z, RAR and TAR. For 7Z and RAR use the CLI, because the desktop lists an archive first and a listing stops at a link. Check the list of skipped paths before relying on the archive. A link to a directory can represent an entire missing tree. Device files, pipes, sockets and other special entries remain unsupported, and so do file copies in RAR. QuarkFold refuses ZIP archives with several files of the same name. Testing or extracting any archive stops if one name stands for a file and a folder at once. QuarkFold refuses TAR archives with sparse files and names the first one. It skips the global headers that `git archive` writes.
 
 ```sh
 quarkfold create project.qfold project --links skip
@@ -142,7 +142,7 @@ quarkfold extract project.tar.zst restored --links preserve
 
 **Preserve** works with TAR and compressed TAR only. Opt in separately at creation and extraction. A relative symbolic link must point to a regular file included in the same archive. Absolute paths, parent references, links to directories, links to links and junctions cannot be preserved. Windows may require permission to create symbolic links.
 
-On Unix, ZIP and TAR extraction retain ordinary file permissions where available, including execute bits. QuarkFold strips special bits and group and other write access. Restored directories retain owner access. Directory modification times are applied after children where supported. A date that an archive format or the target drive cannot hold becomes the nearest possible one. ZIP, for example, begins in 1980. QFold v6 keeps its existing metadata layout. Do not rely on a round trip for ownership, ACLs, arbitrary streams or all timestamps.
+On Unix, ZIP and TAR extraction retain ordinary file permissions where available, including execute bits. QuarkFold strips special bits and group and other write access. Restored directories retain owner access. Directory modification times are applied after children where supported. A date that an archive format or the target drive cannot hold becomes the nearest possible one. ZIP, for example, begins in 1980. QFold v6 keeps its existing metadata layout. An edit of a ZIP keeps the Unix permissions of its entries, also on Windows, except for the special bits. It loses the comments of the archive and its entries. An edit of a 7Z does not keep Unix permissions. Do not rely on a round trip for ownership, ACLs, arbitrary streams or all timestamps.
 
 On Windows, file extraction from an archive marked Internet or Restricted writes that zone to the extracted files before publishing the destination. QuarkFold omits source URLs. Choose an NTFS destination if the required mark cannot be saved. This applies to ordinary archive extraction, including selected QFold files. Repacking, joining split parts and streaming bytes are outside this guarantee.
 

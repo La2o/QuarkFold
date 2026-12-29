@@ -25,6 +25,8 @@ struct Source {
     // query for every item. We still recheck every source file before commit.
     metadata: fs::Metadata,
     link: Option<String>,
+    /// Unix permissions of an unchanged entry in the ZIP file that is edited.
+    mode: Option<u32>,
 }
 
 fn scan_link(path: &Path, meta: &fs::Metadata, job: &Job) -> Result<Option<String>> {
@@ -140,6 +142,7 @@ fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<
                 entry,
                 metadata: meta,
                 link,
+                mode: None,
             });
         }
     }
@@ -638,6 +641,9 @@ fn zip_entry<W: Write + Seek>(zip: &mut ZipWriter<W>, s: &Source, job: &Job) -> 
     {
         use std::os::unix::fs::PermissionsExt;
         opts = opts.unix_permissions(s.metadata.permissions().mode() & 0o777);
+    }
+    if let Some(mode) = s.mode {
+        opts = opts.unix_permissions(mode).system(zip::System::Unix);
     }
     if let Ok(date) = zip::DateTime::from_date_and_time(
         date.year() as u16,

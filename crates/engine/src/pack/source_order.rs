@@ -128,6 +128,7 @@ mod tests {
                     },
                     metadata: metadata.clone(),
                     link: None,
+                    mode: None,
                 });
             };
             add(root.clone(), true);

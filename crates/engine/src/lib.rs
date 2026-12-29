@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use anyhow::{Context, Result, ensure};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -471,12 +471,83 @@ pub struct Summary {
     pub packed: u64,
 }
 
+/// The form in which names are compared. Windows folds letter by letter, while
+/// the lower case of a whole string depends on the place of a Greek sigma.
+fn fold(name: &str) -> String {
+    // ASCII is already NFC. Avoid the slower path for common names.
+    if name.is_ascii() {
+        name.to_ascii_lowercase()
+    } else {
+        name.nfc().flat_map(char::to_lowercase).collect()
+    }
+}
+
+/// The folders of an archive, to find a file that is used as one. Neighbors
+/// usually share their folder, so most entries cost one comparison of it.
+#[derive(Default)]
+struct Folders {
+    last: String,
+    /// Folders with an entry of their own (true) and direct parents without
+    /// one so far. Other parents are not stored, so that long paths cannot
+    /// take many times their own size.
+    known: HashMap<String, bool>,
+}
+impl Folders {
+    fn add(&mut self, key: &str, dir: bool) {
+        if dir {
+            self.known.insert(key.to_owned(), true);
+        }
+        if let Some((parent, _)) = key.rsplit_once('/')
+            && parent != self.last
+        {
+            parent.clone_into(&mut self.last);
+            if !self.known.contains_key(parent) {
+                self.known.insert(parent.to_owned(), false);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 struct Index {
     names: HashSet<String>,
     bytes: u64,
+    /// Only a test needs it. An extraction fails when it creates the entry,
+    /// unless names differ in case and the drive keeps them apart.
+    folders: Option<Folders>,
 }
 impl Index {
+    /// The index of a test, which also finds files that are used as folders.
+    fn checked() -> Self {
+        Self {
+            folders: Some(Folders::default()),
+            ..Self::default()
+        }
+    }
+    /// Call this after the last entry.
+    fn check_folders(&self, job: &Job) -> Result<()> {
+        let Some(Folders { known, .. }) = &self.folders else {
+            return Ok(());
+        };
+        for (name, &listed) in known {
+            job.check()?;
+            // Known parents are checked in their own turn.
+            let parents = name.rmatch_indices('/').map(|(n, _)| &name[..n]);
+            let unknown = parents.take_while(|parent| !known.contains_key(*parent));
+            let own = (!listed).then_some(name.as_str());
+            for folder in own.into_iter().chain(unknown) {
+                if self.names.contains(folder) {
+                    let inside = |name: &&String| {
+                        name.strip_prefix(folder)
+                            .is_some_and(|rest| rest.starts_with('/'))
+                    };
+                    let name = self.names.iter().filter(inside).min();
+                    anyhow::bail!("File used as a directory in {}", name.unwrap());
+                }
+            }
+        }
+        Ok(())
+    }
     fn register(&mut self, entry: &Entry, job: &Job) -> Result<()> {
         job.check()?;
         let name = &entry.name;
@@ -508,12 +579,10 @@ impl Index {
                 "Unsafe or nonportable path: {name:?}"
             );
         }
-        // ASCII is already NFC. Avoid an intermediate string for common paths.
-        let key = if name.is_ascii() {
-            name.to_ascii_lowercase()
-        } else {
-            name.nfc().collect::<String>().to_lowercase()
-        };
+        let key = fold(name);
+        if let Some(folders) = &mut self.folders {
+            folders.add(&key, entry.dir);
+        }
         ensure!(self.names.insert(key), "Duplicate path: {name}");
         self.bytes = self
             .bytes

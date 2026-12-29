@@ -123,7 +123,7 @@ impl Scan<'_> {
             }
             job.check()?;
             let path = stage.join(&r.entry.name);
-            fs::create_dir_all(&path).with_context(|| format!("Restoring {}", r.entry.name))?;
+            fs::create_dir_all(&path).map_err(|e| restoring(stage, &r.entry.name, e))?;
         }
         let files = &files[..n];
         let write = |&i: &usize| -> Result<()> {
@@ -135,7 +135,7 @@ impl Scan<'_> {
             let payload = &bytes[offset..offset + r.entry.size as usize];
             let result = self.stage_small(&stage.join(name), r, payload);
             job.finished_item(at + i);
-            result.with_context(|| format!("Restoring {name}"))
+            result.map_err(|e| restoring(stage, name, e))
         };
         let writers = batch_writers(pool.current_num_threads(), n);
         if writers < 2 {
@@ -195,7 +195,8 @@ impl Scan<'_> {
     }
 
     pub(super) fn v5(&mut self, mut file: Box<dyn ReadSeek>, packed: u64) -> Result<Summary> {
-        let dir = Directory::load(&mut file, self.job)?;
+        let index = std::mem::take(&mut self.index);
+        let dir = Directory::load_with(&mut file, self.job, index)?;
         let total = dir.records.iter().map(|r| r.entry.size).sum();
         if self.listing {
             self.entries = dir.records.into_iter().map(|r| r.entry).collect();
@@ -255,7 +256,7 @@ impl Scan<'_> {
                         job.check()?;
                         fs::create_dir_all(base.join(&r.entry.name))
                             .inspect_err(|_| stop.store(true, Relaxed))
-                            .with_context(|| format!("Restoring {}", r.entry.name))?;
+                            .map_err(|e| restoring(base, &r.entry.name, e))?;
                     }
                     Ok(())
                 })?;

@@ -3,9 +3,11 @@ use filetime::FileTime;
 use io::{BufReader, BufWriter};
 
 mod cabinet;
+mod lz4;
 mod recipe;
 #[path = "read/links.rs"]
 mod tar_links;
+mod tar_records;
 mod v5;
 mod zip_member;
 #[cfg(windows)]
@@ -90,6 +92,23 @@ pub fn test(path: &Path, job: &Job) -> Result<Summary> {
 
 pub fn extract(path: &Path, output: &Path, job: &Job) -> Result<Summary> {
     staged(output, job, |scan| scan.run(path))
+}
+
+/// Extract for an edit. Returns the Unix permissions of ZIP entries by folded
+/// name, because the extracted files do not have all of them.
+pub(crate) fn extract_with_modes(
+    path: &Path,
+    output: &Path,
+    job: &Job,
+) -> Result<HashMap<String, u32>> {
+    let mut modes = HashMap::new();
+    staged(output, job, |scan| {
+        scan.modes = Some(HashMap::new());
+        let summary = scan.run(path)?;
+        modes = scan.modes.take().unwrap_or_default();
+        Ok(summary)
+    })?;
+    Ok(modes)
 }
 
 /// Stream a single root file from an unencrypted v6 archive into a caller's
@@ -251,6 +270,36 @@ fn staged(
     Ok(summary)
 }
 
+/// Name the entry that could not be created. If one name stands for a file and
+/// for a folder, the system error does not say so.
+fn restoring(base: &Path, name: &str, error: impl Into<anyhow::Error>) -> anyhow::Error {
+    let kind = |name: &str| fs::symlink_metadata(base.join(name)).map(|meta| meta.is_dir());
+    if name
+        .match_indices('/')
+        .any(|(n, _)| matches!(kind(&name[..n]), Ok(false)))
+    {
+        return anyhow::anyhow!("File used as a directory in {name}");
+    }
+    if matches!(kind(name), Ok(true))
+        && let Ok(mut children) = fs::read_dir(base.join(name))
+        && let Some(Ok(child)) = children.next()
+    {
+        let child = child.file_name();
+        return anyhow::anyhow!("File used as a directory in {name}/{}", child.display());
+    }
+    error.into().context(format!("Restoring {name}"))
+}
+
+/// The type bits of a Unix mode.
+const TYPE: u32 = 0o170000;
+const FOLDER: u32 = 0o040000;
+const LINK: u32 = 0o120000;
+
+/// Pipes, character and block devices and sockets have no content to restore.
+fn is_special(mode: u32) -> bool {
+    matches!(mode & TYPE, 0o010000 | 0o020000 | 0o060000 | 0o140000)
+}
+
 const TARGET_BUFFER: usize = 128 << 10;
 
 struct Target<'a> {
@@ -327,6 +376,7 @@ struct Scan<'a> {
     skipped: usize,
     indexed: bool,
     index: Index,
+    modes: Option<HashMap<String, u32>>,
 }
 impl<'a> Scan<'a> {
     fn new(job: &'a Job, stage: Option<&'a Path>, listing: bool) -> Self {
@@ -341,7 +391,12 @@ impl<'a> Scan<'a> {
             directories: vec![],
             skipped: 0,
             indexed: false,
-            index: Index::default(),
+            index: if stage.is_none() && !listing {
+                Index::checked()
+            } else {
+                Index::default()
+            },
+            modes: None,
         }
     }
     fn open_archive(&mut self, path: &Path) -> Result<File> {
@@ -443,10 +498,9 @@ impl<'a> Scan<'a> {
         };
         let path = stage.map(|base| base.join(clean));
         if let Some(p) = &path {
-            if dir {
-                fs::create_dir_all(p)?;
-            } else if !self.indexed {
-                fs::create_dir_all(p.parent().unwrap())?;
+            let folder = if dir { Some(p.as_path()) } else { p.parent() };
+            if let Some(folder) = folder.filter(|_| dir || !self.indexed) {
+                fs::create_dir_all(folder).map_err(|e| restoring(stage.unwrap(), clean, e))?;
             }
         }
         if dir {
@@ -484,7 +538,8 @@ impl<'a> Scan<'a> {
         let file = path
             .as_deref()
             .map(create)
-            .transpose()?
+            .transpose()
+            .map_err(|e| restoring(stage.unwrap(), clean, e))?
             // A complete short entry bypasses BufWriter's copy. Start
             // with no allocation and let Target buffer fragmented writes.
             .map(|f| {
@@ -557,7 +612,7 @@ impl<'a> Scan<'a> {
         let buffered = |file| BufReader::with_capacity(128 << 10, file);
         match format {
             Zip => {
-                let mut z = zip::ZipArchive::new(buffered(file))?;
+                let mut z = zip_member::open(file)?;
                 ensure!(z.len() <= self.job.options.max_entries, "Too many entries");
                 self.read_totals(z.len(), || z.decompressed_size()?.try_into().ok());
                 let password = self.job.password();
@@ -585,21 +640,30 @@ impl<'a> Scan<'a> {
                         }
                         anyhow::bail!("Unsupported ZIP link {name:?}");
                     }
+                    let mode = item.unix_mode();
+                    ensure!(
+                        !is_special(mode.unwrap_or_default()),
+                        "Unsupported ZIP special entry {name:?}"
+                    );
+                    let attributes = item.external_attributes();
+                    let dir = zip_member::is_dir(item.is_dir(), item.size(), mode, attributes);
+                    // Other systems have no mode in the upper half. Windows has
+                    // attributes of its own there.
+                    if let Some(modes) = &mut self.modes
+                        && item.system() == zip::System::Unix
+                        && attributes >> 16 != 0
+                    {
+                        let clean = name.trim_start_matches("./").trim_end_matches('/');
+                        modes.insert(fold(clean), attributes >> 16 & 0o777);
+                    }
                     let date = item
                         .last_modified()
                         .and_then(|dt| time::PrimitiveDateTime::try_from(dt).ok())
                         .map(|dt| FileTime::from_unix_time(dt.assume_utc().unix_timestamp(), 0));
-                    self.visit_entry(
-                        &name,
-                        item.size(),
-                        item.is_dir(),
-                        (date, item.unix_mode()),
-                        false,
-                        |to| {
-                            io::copy(&mut item, to)?;
-                            Ok(())
-                        },
-                    )?;
+                    self.visit_entry(&name, item.size(), dir, (date, mode), false, |to| {
+                        io::copy(&mut item, to)?;
+                        Ok(())
+                    })?;
                 }
             }
             Seven => {
@@ -632,9 +696,30 @@ impl<'a> Scan<'a> {
                             e.name
                         );
                     }
+                    // This bit marks a Unix mode in the upper half. Windows has
+                    // attributes of its own there.
+                    let attributes = e.windows_attributes;
+                    let unix = attributes & 0x8000 != 0;
+                    let mode = if unix { attributes >> 16 } else { 0 };
+                    let link = attributes & 0x400 != 0 || mode & TYPE == LINK;
+                    if link && !e.is_anti_item && self.omit_link(&e.name)? {
+                        // Read on in steps that can be cancelled.
+                        let mut unused = Target {
+                            file: None,
+                            remaining: e.size,
+                            job: self.job,
+                        };
+                        io::copy(reader, &mut unused)?;
+                        return Ok(());
+                    }
                     ensure!(
-                        !e.is_anti_item && e.windows_attributes & 0x400 == 0,
+                        !e.is_anti_item && !link,
                         "Unsupported 7Z link or anti-item {:?}",
+                        e.name
+                    );
+                    ensure!(
+                        !is_special(mode),
+                        "Unsupported 7Z special entry {:?}",
                         e.name
                     );
                     // 7Z counts in steps of 100 ns from 1601.
@@ -681,22 +766,43 @@ impl<'a> Scan<'a> {
                 });
                 for i in 0..rar.entries().len() {
                     let item = &rar.entries()[i];
+                    let attributes = item.attributes;
+                    use rar_reader::HostOs::{BeOs, MacOs, Unix};
+                    let unix = matches!(item.host_os, Unix | MacOs | BeOs);
+                    let mode = if unix { attributes } else { 0 };
+                    // A folder can lack the flag that RAR has for it.
+                    let marked = if unix {
+                        mode & TYPE == FOLDER
+                    } else {
+                        attributes & 0x10 != 0
+                    };
+                    let dir = item.is_dir() || (item.is_file() && item.size == 0 && marked);
                     if self.member.is_some() {
-                        let attributes = item.attributes;
-                        let regular = if item.host_os == rar_reader::HostOs::Unix {
-                            let kind = attributes & 0o170000;
-                            kind == 0 || kind == if item.is_dir() { 0o040000 } else { 0o100000 }
+                        let regular = if unix {
+                            let kind = mode & TYPE;
+                            kind == 0 || kind == if dir { FOLDER } else { 0o100000 }
                         } else {
-                            attributes & 0x400 == 0 && (item.is_dir() || attributes & 0x10 == 0)
+                            attributes & 0x400 == 0 && (dir || !marked)
                         };
                         ensure!(regular, "Unsupported RAR entry {:?}", item.name);
                     }
+                    let link = item.is_link() || mode & TYPE == LINK;
+                    // A copy stands for a real file. Skipping it would lose data.
+                    let copy = matches!(item.kind, rar_reader::EntryKind::FileCopy { .. });
+                    if link && !copy && !item.encrypted && self.omit_link(&item.name)? {
+                        continue;
+                    }
                     ensure!(
-                        !item.is_link() && !item.encrypted,
+                        !link && !item.encrypted,
                         "Unsupported RAR link or encryption {:?}",
                         item.name
                     );
-                    self.visit(&item.name.clone(), item.size, item.is_dir(), None, |to| {
+                    ensure!(
+                        !is_special(mode),
+                        "Unsupported RAR special entry {:?}",
+                        item.name
+                    );
+                    self.visit(&item.name.clone(), item.size, dir, None, |to| {
                         rar.extract(i, to)?;
                         Ok(())
                     })?;
@@ -739,7 +845,7 @@ impl<'a> Scan<'a> {
                 let reader: Box<dyn Read + '_> = match f {
                     Tar => Box::new(input),
                     Zstd => Box::new(zstd::Decoder::with_buffer(input)?),
-                    Lz4 => Box::new(lz4_flex::frame::FrameDecoder::new(input)),
+                    Lz4 => Box::new(lz4::Frames::new(input)),
                     Gzip => Box::new(flate2::read::MultiGzDecoder::new(input)),
                     Brotli => Box::new(brotli::Decompressor::new(input, 128 << 10)),
                     Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(input)),
@@ -756,14 +862,17 @@ impl<'a> Scan<'a> {
                 self.tar(reader, 0)?;
             }
         }
+        self.index.check_folders(self.job)?;
         let mut summary = self.index.summary(packed);
         summary.count -= self.skipped;
         Ok(summary)
     }
 
     fn tar(&mut self, reader: impl Read, version: u8) -> Result<()> {
-        let mut tar =
-            tar::Archive::new(reader.take(self.job.options.max_bytes.saturating_add(1 << 30)));
+        let reader = reader.take(self.job.options.max_bytes.saturating_add(1 << 30));
+        let records = tar_records::Records::default();
+        let mut tar = tar::Archive::new(tar_records::Input::new(reader, &records));
+        let mut end = 0;
         // Keys are zero-based TAR positions, including directories and references.
         // Only successfully visited regular files can become reference targets.
         let allow_refs = matches!(version, 3 | 4);
@@ -774,9 +883,29 @@ impl<'a> Scan<'a> {
         for (position, item) in tar.entries()?.enumerate() {
             let mut item = item?;
             let kind = item.header().entry_type();
+            let (pax, described) = records.entry(&item, &mut end);
+            if version == 0 && kind.is_pax_global_extensions() {
+                self.job.check()?;
+                // The tar crate would give the records to this header, not to
+                // the file after it.
+                ensure!(
+                    !described,
+                    "Unsupported global TAR header between a record and its file"
+                );
+                let mut global = Vec::new();
+                item.read_to_end(&mut global)?;
+                tar_records::check_global(&global)?;
+                continue;
+            }
+            // QuarkFold never wrote PAX records.
+            ensure!(
+                version == 0 || pax.is_empty(),
+                "Unexpected PAX record in a QFold archive"
+            );
             let reference = allow_refs && kind.as_byte() == b'Q';
             let recipe = version == 4 && kind.as_byte() == b'R';
             let path = String::from_utf8(item.path_bytes().into_owned())?;
+            let exact = tar_records::check(&pax, &item, &path)?;
             if version == 0 && (kind.is_symlink() || kind.is_hard_link()) {
                 // TAR link creation bypasses the ordinary file writer.
                 ensure!(self.member.is_none(), "Unsupported TAR link {path:?}");
@@ -800,7 +929,7 @@ impl<'a> Scan<'a> {
                 );
             }
             // GNU TAR writes a date before 1970 as a negative number.
-            let date = item.header().mtime().ok().map(|n| date(n as i64, 0));
+            let date = exact.or_else(|| Some(date(item.header().mtime().ok()? as i64, 0)));
             let size = item.size();
             if reference || recipe {
                 ensure!(
@@ -851,7 +980,7 @@ impl<'a> Scan<'a> {
             }
         }
         // The TAR reader stops at the first zero block. Require the second and drain codec checksums.
-        let mut tail = tar.into_inner();
+        let mut tail = tar.into_inner().inner;
         let mut buf = [0; 8192];
         let mut bytes = 0;
         loop {
