@@ -287,7 +287,14 @@ fn check_header(path: &Path, ext: &str) -> Result<()> {
         "gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
         "webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
         "txt" | "csv" | "tsv" | "md" | "log" | "json" | "srt" => {
-            !bytes.contains(&0)
+            // Zero bytes are normal only in UTF-16, which starts with a mark.
+            let wide = bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff");
+            let mark = if wide { 2 } else { 0 };
+            let start = bytes[mark..].iter().copied().filter(|&b| b != 0).take(4);
+            // Excel takes a table with this start for SYLK, which can hold macros.
+            let sylk = matches!(ext, "csv" | "tsv") && start.eq(*b"ID;P");
+            !sylk
+                && (wide || !bytes.contains(&0))
                 && !bytes.starts_with(b"MZ")
                 && !bytes.starts_with(b"#!")
                 && !bytes
@@ -539,7 +546,10 @@ mod tests {
             ("csv", b"name;size\r\n"),
             ("tsv", b"name\tsize\r\n"),
             ("md", b"# Title"),
+            ("csv", b"ID;Name\r\n1;Sun cream\r\n"),
             ("log", b"12:00 started"),
+            ("log", b"\xff\xfe1\x002\0"),
+            ("txt", b"\xfe\xff\0a\0b"),
             ("json", b"{\"a\": 1}"),
             ("srt", b"1\r\n00:00:01,000 --> 00:00:02,000\r\n"),
             ("bmp", b"BM1234"),
@@ -558,6 +568,10 @@ mod tests {
             ("mp4", b"\0\0\0\x20ftypisom"),
             ("mov", b"\0\0\0\x14ftypqt  "),
             ("mov", b"\0\0\x10\0moov"),
+            ("mov", b"\0\0\0\x08wide\0\0\0\0mdat"),
+            ("mov", b"\0\0\0\x08free"),
+            ("mov", b"\0\0\0\x08skip"),
+            ("mov", b"\0\x10\0\0mdat"),
             ("mkv", b"\x1a\x45\xdf\xa3"),
             ("webm", b"\x1a\x45\xdf\xa3"),
             ("avi", b"RIFF1234AVI "),
@@ -578,13 +592,21 @@ mod tests {
                 b"MZmalformed".as_slice(),
                 b"\x7fELF\x02\x01\x01\0\0",
                 b"#!/bin/sh\n",
-                b"\xff\xfeM\0Z\0",
                 b"L\0\0\0\x01\x14\x02\0\0\0\0\0",
                 b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1\0\0\0\0",
             ] {
                 fs::write(&file, wrong)?;
                 assert!(check_header(&file, ext).is_err(), "{ext} {wrong:?}");
             }
+        }
+        for (ext, wrong) in [
+            ("mp3", b"\xff\xfeM\0Z\0".as_slice()),
+            ("csv", b"ID;PWXL;N;E\r\nNN;NAuto_open;ER101C1\r\n"),
+            ("tsv", b"\xff\xfeI\0D\0;\0P\0"),
+            ("txt", b"# note\n[desktop entry]\nExec=sh\n"),
+        ] {
+            fs::write(&file, wrong)?;
+            assert!(check_header(&file, ext).is_err(), "{ext} {wrong:?}");
         }
         Ok(())
     }

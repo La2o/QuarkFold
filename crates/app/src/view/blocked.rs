@@ -61,7 +61,7 @@ impl App {
         self.links = LinkPolicy::Reject;
         self.clear_selection();
         if self.extracts_entries() {
-            let row = self.rows.iter().position(|e| !e.dir && e.name == name)?;
+            let row = self.rows.iter().position(|e| e.name == name)?;
             self.selected.insert(row);
         }
         self.archive.clone()
