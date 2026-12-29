@@ -381,7 +381,7 @@
   "Sampled {0}": "{0} ﺔﻨﻴﻌﻟﺍ ﻢﺠﺣ",
   "Sample eligible files to avoid unnecessary scans.": ".ﻱﺭﻭﺮﻀﻟﺍ ﺮﻴﻏ ﺺﺤﻔﻟﺍ ﺐﻨﺠﺘﻟ ﺔﺒﺳﺎﻨﻤﻟﺍ ﺕﺎﻔﻠﻤﻟﺍ ﻦﻣ ﺔﻨﻴﻋ ﺺﺤﻓ",
   "Check every eligible file for matching sections.": ".ﺔﻘﺑﺎﻄﺘﻣ ﺀﺍﺰﺟﺃ ﻦﻋ ﺎﺜﺤﺑ ﺐﺳﺎﻨﻣ ﻒﻠﻣ ﻞﻛ ﺺﺤﻓ",
-  "Applies to QFold creation and extraction this session. Lower targets use fewer concurrent models. Auto targets 256 MiB for Small creation and 128 MiB for v6 extraction. Total memory can be higher.": ".ﻚﻟﺫ ﻲﻠﻜﻟﺍ ﻙﻼﻬﺘﺳﻻﺍ ﺯﻭﺎﺠﺘﻳ ﺪﻗ .ﺱﺩﺎﺴﻟﺍ ﺭﺍﺪﺻﻹﺍ ﺝﺍﺮﺨﺘﺳﻻ MiB 128ﻭ ﺮﻴﻐﺻ ﻢﺠﺤﺑ ﻂﻐﻀﻠﻟ MiB 256 ﻲﺋﺎﻘﻠﺘﻟﺍ ﻑﺪﻬﻟﺍ .ﻞﻗﺃ ﺔﻳﺯﺍﻮﺘﻣ ﺝﺫﺎﻤﻧ ﻞﻐﺸﺗ ﻞﻗﻷﺍ ﻢﻴﻘﻟﺍ .ﺔﺴﻠﺠﻟﺍ ﻩﺬﻫ ﻲﻓ ﺎﻬﺟﺍﺮﺨﺘﺳﺍﻭ QFold ﺕﺎﻔﻴﺷﺭﺃ ﺀﺎﺸﻧﺇ ﻰﻠﻋ ﻖﺒﻄﻨﻳ",
+  "Applies to QFold creation and extraction this session. Lower targets use fewer concurrent models. Auto targets 256 MiB for Small creation and v6 extraction. Total memory can be higher.": ".ﻚﻟﺫ ﻲﻠﻜﻟﺍ ﻙﻼﻬﺘﺳﻻﺍ ﺯﻭﺎﺠﺘﻳ ﺪﻗ .ﺱﺩﺎﺴﻟﺍ ﺭﺍﺪﺻﻹﺍ ﺝﺍﺮﺨﺘﺳﻻﻭ ﺮﻴﻐﺻ ﻢﺠﺤﺑ ﻂﻐﻀﻠﻟ MiB 256 ﻲﺋﺎﻘﻠﺘﻟﺍ ﻑﺪﻬﻟﺍ .ﻞﻗﺃ ﺔﻳﺯﺍﻮﺘﻣ ﺝﺫﺎﻤﻧ ﻞﻐﺸﺗ ﻞﻗﻷﺍ ﻢﻴﻘﻟﺍ .ﺔﺴﻠﺠﻟﺍ ﻩﺬﻫ ﻲﻓ ﺎﻬﺟﺍﺮﺨﺘﺳﺍﻭ QFold ﺕﺎﻔﻴﺷﺭﺃ ﺀﺎﺸﻧﺇ ﻰﻠﻋ ﻖﺒﻄﻨﻳ",
   "Split or join files, create recovery records or repair a copy.": ".ﺔﺨﺴﻧ ﺢﻠﺻﺃ ﻭﺃ ﺩﺍﺩﺮﺘﺳﺍ ﺕﻼﺠﺳ ﺊﺸﻧﺃ ﻭﺃ ﺎﻬﻌﻤﺟﺍ ﻭﺃ ﺕﺎﻔﻠﻤﻟﺍ ﻢﺴﻗ",
   "Includes the contents of selected folders. Press Esc to clear the selection and extract everything.": ".ﻞﻜﻟﺍ ﺝﺍﺮﺨﺘﺳﺍﻭ ﺪﻳﺪﺤﺘﻟﺍ ﺀﺎﻐﻟﻹ Esc ﻂﻐﺿﺍ .ﺓﺩﺪﺤﻤﻟﺍ ﺕﺍﺪﻠﺠﻤﻟﺍ ﺕﺎﻳﻮﺘﺤﻣ ﻞﻤﺸﻳ",
   "Add files, rename an entry or remove selected entries in a new copy": "ﺓﺪﻳﺪﺟ ﺔﺨﺴﻧ ﻲﻓ ﺓﺩﺪﺤﻤﻟﺍ ﺮﺻﺎﻨﻌﻟﺍ ﻑﺬﺣﺍ ﻭﺃ ﺮﺼﻨﻋ ﺔﻴﻤﺴﺗ ﺪﻋﺃ ﻭﺃ ﺕﺎﻔﻠﻣ ﻒﺿﺃ",

@@ -381,7 +381,7 @@
   "Sampled {0}": "Stichprobe {0}",
   "Sample eligible files to avoid unnecessary scans.": "Geeignete Dateien stichprobenartig prüfen, um unnötige Scans zu vermeiden.",
   "Check every eligible file for matching sections.": "Jede geeignete Datei auf identische Abschnitte prüfen.",
-  "Applies to QFold creation and extraction this session. Lower targets use fewer concurrent models. Auto targets 256 MiB for Small creation and 128 MiB for v6 extraction. Total memory can be higher.": "Gilt für QFold in dieser Sitzung. Kleinere Ziele reduzieren die Zahl paralleler Modelle. Auto zielt auf 256 MiB für kleine Archive und 128 MiB für v6-Extraktion. Der Gesamtverbrauch kann höher sein.",
+  "Applies to QFold creation and extraction this session. Lower targets use fewer concurrent models. Auto targets 256 MiB for Small creation and v6 extraction. Total memory can be higher.": "Gilt für QFold in dieser Sitzung. Kleinere Ziele reduzieren die Zahl paralleler Modelle. Auto zielt auf 256 MiB beim Erstellen kleiner Archive und bei v6-Extraktion. Der Gesamtverbrauch kann höher sein.",
   "Split or join files, create recovery records or repair a copy.": "Dateien teilen oder verbinden, Wiederherstellungsdaten erstellen oder eine Kopie reparieren.",
   "Includes the contents of selected folders. Press Esc to clear the selection and extract everything.": "Schließt den Inhalt ausgewählter Ordner ein. Mit Esc die Auswahl aufheben, um alles zu entpacken.",
   "Add files, rename an entry or remove selected entries in a new copy": "Dateien hinzufügen, Eintrag umbenennen oder Auswahl aus einer neuen Kopie entfernen",

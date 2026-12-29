@@ -409,6 +409,9 @@ pub(crate) fn decode_frame(input: &mut impl Read, frame: &Frame) -> io::Result<V
     Ok(block.decode()?.bytes)
 }
 
+/// Working-memory target in MiB for opening archives on automatic settings.
+pub(super) const AUTO: usize = 256;
+
 struct Limits {
     workers: usize,
     queue: usize,
@@ -462,7 +465,7 @@ impl Limits {
     fn new(threads: usize, memory_mib: usize, largest: usize) -> Self {
         // Reserve the rolling window, then charge each slot for both buffers.
         // Only active workers need a model, not completed, queued results.
-        let budget = if memory_mib == 0 { 128 } else { memory_mib };
+        let budget = if memory_mib == 0 { AUTO } else { memory_mib };
         let frame = largest.clamp(1, LARGE).next_multiple_of(64 << 10);
         let space = budget
             .saturating_mul(1 << 20)
@@ -1836,7 +1839,7 @@ fn dense_queue_balances_dictionary_size_and_peak_memory() {
 #[test]
 fn completed_dense_slots_only_refund_discarded_payloads() -> io::Result<()> {
     use super::dense::{LZMA, PPMD};
-    let limits = Limits::new(8, 0, LARGE);
+    let limits = Limits::new(8, 128, LARGE);
     let mut pending = (0..3)
         .map(|_| Pending {
             kind: PPMD,
@@ -1902,7 +1905,7 @@ fn compact_batches_respect_worker_and_buffer_limits() {
         crc: 0,
     };
     let set = [frame; 12];
-    for (budget, expected) in [(64, 3), (0, 4), (128, 4), (256, 8)] {
+    for (budget, expected) in [(64, 3), (128, 4), (256, 8), (0, 8)] {
         let plan = Limits::new(8, budget, frame.raw as usize);
         assert_eq!(plan.compact_models(&set), expected);
         assert_eq!(plan.compact_models(&[frame; 32]), 0);

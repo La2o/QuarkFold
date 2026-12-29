@@ -93,7 +93,7 @@ impl Selection {
         let held = self.verified.values().map(|bytes| bytes.len()).sum();
         let mut jobs = Vec::new();
         let mut budget = match job.options.memory_mib {
-            0 => 128,
+            0 => super::AUTO,
             m => m,
         }
         .saturating_mul(1 << 20)

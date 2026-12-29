@@ -866,7 +866,7 @@ impl App {
                     (512, "512 MiB"),
                 ] {
                     ui.selectable_value(&mut self.memory_mib, budget, tr(ui.ctx(),label))
-                        .on_hover_text(tr(ui.ctx(), "Applies to QFold creation and extraction this session. Lower targets use fewer concurrent models. Auto targets 256 MiB for Small creation and 128 MiB for v6 extraction. Total memory can be higher."));
+                        .on_hover_text(tr(ui.ctx(), "Applies to QFold creation and extraction this session. Lower targets use fewer concurrent models. Auto targets 256 MiB for Small creation and v6 extraction. Total memory can be higher."));
                 }
             });
             ui.colored_label(
