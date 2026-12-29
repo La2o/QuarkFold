@@ -134,7 +134,8 @@ impl PasswordPrompt {
                 } else {
                     "QuarkFold uses this password only for this operation."
                 };
-                ui.label(RichText::new(tr(ui.ctx(),note)).size(13.).color(c.muted));
+                let note = rtl::wrap(ui, tr(ui.ctx(), note), FontId::proportional(13.));
+                ui.label(RichText::new(note).size(13.).color(c.muted));
             }
             action_row(ui, |ui| {
                 submit |= primary(ui, action);
