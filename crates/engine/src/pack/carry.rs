@@ -410,21 +410,23 @@ type Moved = HashMap<usize, BTreeMap<u64, (u64, usize, u64)>>;
 fn recipe(
     list: &[Operation],
     records: &[Record],
+    index: usize,
     places: &[Option<usize>],
     moved: &mut Moved,
-    size: u64,
-    place: usize,
     pieces: &mut Pieces,
-) -> (Kind, sections::Recipe) {
+    job: &Job,
+) -> Result<(Kind, sections::Recipe)> {
     enum Step {
         Keep(Range<u64>),
         Copy(usize, u64, u64),
         Literal(Range<u64>),
     }
+    let size = records[index].entry.size;
+    let place = places[index].context("Missing QFold entry")?;
     let mut steps = Vec::new();
     let mut copies = false;
     let mut again = sections::Recipe::new();
-    for operation in list {
+    'list: for operation in list {
         match operation {
             Operation::Literal(range) => {
                 again.literal((range.end - range.start) as u32);
@@ -444,6 +446,12 @@ fn recipe(
                 let base = records[*id].offset;
                 let (mut pos, end) = (*offset, offset + n);
                 while pos < end {
+                    job.check()?;
+                    // Every copy can end up as many steps. With too many, the
+                    // entry becomes an ordinary file below.
+                    if steps.len() > OPERATIONS {
+                        break 'list;
+                    }
                     let sections = moved.get(id);
                     let held = sections.and_then(|m| {
                         let (start, &(len, entry, at)) = m.range(..=pos).next_back()?;
@@ -493,7 +501,7 @@ fn recipe(
                 }
             }
         }
-        return (Kind::Recipe(length), again);
+        return Ok((Kind::Recipe(length), again));
     }
     let mut at = 0;
     for operation in list {
@@ -514,7 +522,7 @@ fn recipe(
         };
         at += n;
     }
-    (Kind::File, again)
+    Ok((Kind::File, again))
 }
 
 /// A file of the original archive that stays in the new one.
@@ -769,7 +777,7 @@ pub(super) fn plan(
                     pieces.old(r.offset..r.offset + n);
                     (r.kind, repeat(&list))
                 } else {
-                    recipe(&list, old, &places, &mut moved, size, place, &mut pieces)
+                    recipe(&list, old, i, &places, &mut moved, &mut pieces, job)?
                 };
                 if sizes.contains(&size) {
                     stored.push(Stored {
@@ -1431,6 +1439,54 @@ mod tests {
             run().unwrap();
         });
         assert!(accepted.into_inner() > 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_recipe_with_too_many_steps_becomes_a_file() -> Result<()> {
+        // Entry 1 took over the sections of the removed entry 0 in reverse
+        // order, so a copy of all of them turns into as many steps.
+        const SECTIONS: usize = 4096;
+        let record = |sections: usize| Record {
+            entry: Entry {
+                name: String::new(),
+                dir: false,
+                size: sections as u64 * MIN_COPY,
+            },
+            offset: 0,
+            mtime: 0,
+            kind: Kind::File,
+        };
+        let run = |steps: usize, job: &Job| {
+            let records = [record(SECTIONS), record(SECTIONS), record(steps)];
+            let sections = (0..SECTIONS as u64)
+                .map(|i| (i * MIN_COPY, (MIN_COPY, 0, (4095 - i) * MIN_COPY)))
+                .collect();
+            let mut moved = Moved::from([(0, sections)]);
+            let list: Vec<_> = (0..steps)
+                .step_by(SECTIONS)
+                .map(|i| SECTIONS.min(steps - i) as u64 * MIN_COPY)
+                .map(|n| Operation::Copy(0..0, 0, 0, n))
+                .collect();
+            let places = [None, Some(0), Some(1)];
+            let mut pieces = Pieces::default();
+            let (kind, again) = recipe(&list, &records, 2, &places, &mut moved, &mut pieces, job)?;
+            anyhow::Ok((kind, again.length, list.len(), pieces.0))
+        };
+        let job = Job::default();
+        let length = |steps: usize| 8 + 21 * steps as u64;
+        let (kind, again, ..) = run(OPERATIONS, &job)?;
+        assert!(matches!(kind, Kind::Recipe(n) if n == length(OPERATIONS)));
+        assert_eq!(again, length(OPERATIONS));
+        for steps in [OPERATIONS + 1, 2 * OPERATIONS] {
+            let (kind, again, copies, pieces) = run(steps, &job)?;
+            assert!(matches!(kind, Kind::File));
+            assert_eq!(pieces.len(), copies);
+            // It stopped at the first step above the limit.
+            assert_eq!(again, length(OPERATIONS + 1));
+        }
+        job.checks.store(1000, Relaxed);
+        assert!(run(OPERATIONS, &job).is_err());
         Ok(())
     }
 
