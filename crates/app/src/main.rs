@@ -7,8 +7,10 @@ mod indexed_tests;
 mod launch;
 mod locale;
 mod messages;
+mod naming;
 mod open_member;
 use locale::tr;
+use naming::extraction_name;
 #[cfg(windows)]
 mod placement;
 mod tasks;
@@ -77,41 +79,6 @@ fn home() -> PathBuf {
 fn hybrid_path(path: &Path) -> bool {
     path.extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("q6lab"))
-}
-
-fn extraction_name(name: &str, format: Format) -> String {
-    let lower = name.to_ascii_lowercase();
-    let suffix = format!(".{}", format.ext());
-    let stem = if lower.ends_with(".tar.zstd") {
-        name.get(..name.len() - ".tar.zstd".len())
-    } else if lower.ends_with(&suffix) {
-        name.get(..name.len() - suffix.len())
-    } else {
-        name.rsplit_once('.').map(|(stem, _)| stem)
-    };
-    match stem {
-        Some(stem) if !stem.is_empty() => format!("{stem} - extracted"),
-        _ => "Extracted".into(),
-    }
-}
-
-#[test]
-fn suggested_folder_handles_aliases_and_extension_only_files() {
-    assert_eq!(extraction_name("lib.NUPKG", Format::Zip), "lib - extracted");
-    assert_eq!(
-        extraction_name("logs.tar.zstd", Format::Zstd),
-        "logs - extracted"
-    );
-    assert_eq!(extraction_name(".tgz", Format::Gzip), "Extracted");
-    assert_eq!(extraction_name(".qf", Format::Qf), "Extracted");
-    assert_eq!(
-        extraction_name("docs.TBZ2", Format::Bzip2),
-        "docs - extracted"
-    );
-    assert_eq!(
-        extraction_name("صور.tar.zst", Format::Zstd),
-        "صور - extracted"
-    );
 }
 
 struct App {
@@ -206,7 +173,7 @@ impl App {
         theme::initialize(ctx);
         locale::initialize(ctx);
         let dark = ctx.theme() == Theme::Dark;
-        let icon = app_icon();
+        let icon = launch::app_icon();
         let image = ColorImage::from_rgba_unmultiplied(
             [icon.width as usize, icon.height as usize],
             &icon.rgba,
@@ -940,30 +907,10 @@ impl eframe::App for App {
     }
 }
 
-fn app_icon() -> IconData {
-    eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/quarkfold.png"))
-        .expect("Embedded app icon")
-}
-
 fn main() -> eframe::Result<()> {
     eframe::run_native(
         "QuarkFold",
-        eframe::NativeOptions {
-            persist_window: !cfg!(windows),
-            // Monitor layouts belong to this PC, even with roaming profiles.
-            #[cfg(windows)]
-            persistence_path: std::env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
-                .filter(|p| p.is_absolute())
-                .map(|root| root.join("QuarkFold").join("window.ron")),
-            viewport: ViewportBuilder::default()
-                .with_title(concat!("QuarkFold ", env!("CARGO_PKG_VERSION")))
-                .with_icon(app_icon())
-                .with_inner_size([1050., 660.])
-                .with_min_inner_size([830., 480.])
-                .with_drag_and_drop(true),
-            ..Default::default()
-        },
+        launch::options(),
         Box::new(|cc| {
             #[cfg(windows)]
             placement::restore(cc);

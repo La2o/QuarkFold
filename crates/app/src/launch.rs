@@ -28,6 +28,31 @@ fn creation_input(path: PathBuf) -> Result<PathBuf> {
     Ok(path)
 }
 
+pub(super) fn app_icon() -> IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/quarkfold.png"))
+        .expect("Embedded app icon")
+}
+
+/// The main window.
+pub(super) fn options() -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        persist_window: !cfg!(windows),
+        // Monitor layouts belong to this PC, even with roaming profiles.
+        #[cfg(windows)]
+        persistence_path: std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .map(|root| root.join("QuarkFold").join("window.ron")),
+        viewport: ViewportBuilder::default()
+            .with_title(concat!("QuarkFold ", env!("CARGO_PKG_VERSION")))
+            .with_icon(app_icon())
+            .with_inner_size([1050., 660.])
+            .with_min_inner_size([830., 480.])
+            .with_drag_and_drop(true),
+        ..Default::default()
+    }
+}
+
 impl App {
     pub(super) fn launch(
         &mut self,
