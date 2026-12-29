@@ -814,7 +814,7 @@ fn check(image: &Image, protect: bool, counts: &Counts) -> Result<()> {
     let offsets = image.offsets();
     let strict = image.contents(|_| false);
     let files = |chosen: &dyn Fn(&Item) -> bool| image.files(offsets.as_ref()?, &strict, chosen);
-    let all = files(&|_| true).filter(|_| image.end == image.footer());
+    let all = files(&|_| true).filter(|_| image.end == image.footer() && image.is_tree(|_| true));
     for threads in [1, 8] {
         let result = crate::test(&archive, &settings(threads, protect)?);
         assert_eq!(
@@ -823,8 +823,11 @@ fn check(image: &Image, protect: bool, counts: &Counts) -> Result<()> {
             "{threads} threads: {result:?}"
         );
     }
-    let whole = all.clone().filter(|_| image.is_tree(|_| true));
-    outcome("Extraction", crate::extract(&archive, &out, &job), whole)?;
+    outcome(
+        "Extraction",
+        crate::extract(&archive, &out, &job),
+        all.clone(),
+    )?;
     let names: BTreeSet<_> = image.items.iter().map(|item| &item.name).collect();
     // A directory with an error leaves nothing to select from.
     let count = if offsets.is_some() { names.len() } else { 1 };

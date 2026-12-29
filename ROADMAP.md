@@ -50,7 +50,8 @@ Everything still open is listed here in execution order. Older sections keep the
 - [ ] Use the [1 GiB runner](benchmarks/v6-real/low_write.py) for routine comparisons. Keep repeated output on RAM storage. Separate metadata costs from writing file data and check the results on native Windows storage before generalizing from WSL.
 - [ ] Repeat four-CPU Silesia restores on Windows with the same two archives to separate reader cost from input layout.
 - [ ] Investigate variability on the original private table collection when storage permits. Measure decoding, file writes and metadata separately on independent table collections. Recheck the slower individual categories, especially documents and media.
-- [ ] Extend reader mutation coverage beyond the six added after 0.14.0 and test real backups on additional filesystems. Keep archive links and special entries outside the supported subset disabled.
+- [ ] Test real backups on additional filesystems. Keep archive links and special entries outside the supported subset disabled.
+- [ ] Limit the steps of moved recipes for a whole archive, not only for each entry. A forged archive with ten full entries needed 323 MiB in an edit.
 
 ### 6. App and platforms
 
@@ -104,6 +105,16 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 - [ ] Offer the amount, the check and its answer in the desktop app, which always writes the normal amount now.
 - [ ] Damage in a ZIP index that the test accepts, such as a changed date, looks like an edit and is refused.
 - [ ] Try a drive with real bad sectors. Unreadable places were only simulated.
+
+## Development · Less memory for Balanced
+
+- [x] Give buffers back as soon as a block is done with them, share one output buffer and drop earlier blocks after matching. With eight threads, creating the 15 sets peaks up to 22 MiB lower. Canterbury fell from 74 to 55 MiB, Source from 94 to 72 and the backup from 121 to 115, and Photos stayed level. The archives are byte for byte the same.
+- [ ] Time it on a quiet PC. On a busy one the processor work differed by no more than the noise.
+
+## Development · Damaged and forged archives
+
+- [x] Extend the [mutation tests](fuzz/README.md) to file recipes, patches, the header of protected archives, LZMA and PPMd blocks and whole archives. All readers and two edits must agree on each damaged archive. With 14 checks removed one at a time, the default run noticed every one. The daily campaign passed on Windows, its parser part also on Linux. No fault was found in the released program.
+- [x] Stop an edit early at a forged recipe with too many steps. Eight million steps took 493 MiB, now 67 MiB. 21 edited archives stayed byte for byte the same.
 
 ## Development · Faster edits
 
