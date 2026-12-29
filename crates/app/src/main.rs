@@ -104,6 +104,7 @@ struct App {
     keys: view::Keys,
     here: view::Here,
     repair: view::Repair,
+    blocked: view::Blocked,
     recycle: view::Recycle,
     separate: view::Separate,
     vault: view::Vault,
@@ -214,6 +215,7 @@ impl App {
             keys: Default::default(),
             here: Default::default(),
             repair: Default::default(),
+            blocked: Default::default(),
             recycle: Default::default(),
             separate: Default::default(),
             vault: Default::default(),
@@ -853,8 +855,12 @@ impl App {
     fn folders_selectable(&self) -> bool {
         self.editing().is_some()
     }
+    /// Whether single entries of the open archive can be extracted.
+    fn extracts_entries(&self) -> bool {
+        self.archive_indexed && self.archive.is_some()
+    }
     fn extracting_selection(&self) -> bool {
-        self.archive_indexed && self.archive.is_some() && !self.selected.is_empty()
+        self.extracts_entries() && !self.selected.is_empty()
     }
     fn extract_task(&self, archive: PathBuf, output: PathBuf) -> Task {
         if self.extracting_selection() && self.archive.as_ref() == Some(&archive) {

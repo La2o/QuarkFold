@@ -25,7 +25,17 @@ Double-click a PDF or another [supported document or image](#open-a-file-inside-
 
 ### Open a file inside an archive
 
-Double-click a PDF, Word document (.docx), Excel workbook (.xlsx), PowerPoint presentation (.pptx), plain text file, or PNG, JPEG, GIF or WebP image. QuarkFold checks a single file and opens a temporary copy with the default app for that extension. Change the association in your operating system's default app settings. For downloaded or protected archives, confirm that you trust the file before opening it.
+Double-click one of these files:
+
+- Documents: PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx)
+- Text: .txt, .csv, .tsv, .md, .log, .json and .srt
+- Pictures: PNG, JPEG, GIF, WebP, BMP, TIFF, HEIC and AVIF
+- Sound: MP3, M4A, WAV, FLAC, Ogg and Opus
+- Video: MP4, MOV, MKV, WebM and AVI
+
+Programs, scripts, web pages, shortcuts, playlists and documents with macros do not open this way. The message for them has a button that extracts the file, or the whole archive if the format cannot extract single files.
+
+QuarkFold checks a single file and opens a temporary copy with the default app for that extension. Change the association in your operating system's default app settings. For downloaded or protected archives, confirm that you trust the file before opening it.
 
 Use **Save As** in the viewer to keep edits. Changes to the temporary copy do not update the archive. The temporary file is unencrypted even if the archive has a password. QuarkFold tries to remove it on startup once it is 24 hours old and retries locked files on later startups. The copy keeps the Windows download warning mark.
 

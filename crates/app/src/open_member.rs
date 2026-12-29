@@ -10,8 +10,15 @@ use std::{
 };
 
 pub(super) const MAX_BYTES: u64 = 64 << 20;
-const TYPES: [&str; 10] = [
-    "pdf", "txt", "docx", "xlsx", "pptx", "png", "jpg", "jpeg", "gif", "webp",
+/// Common documents, pictures, sound and video. Left out: whatever can run by
+/// itself or hold macros or scripts (.docm, .html, .svg, .rtf, .wmv), and
+/// playlists and shortcuts, which only point to something else.
+const TYPES: [&str; 32] = [
+    "pdf", "docx", "xlsx", "pptx", //
+    "txt", "csv", "tsv", "md", "log", "json", "srt", //
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "avif", //
+    "mp3", "m4a", "wav", "flac", "ogg", "opus", //
+    "mp4", "mov", "mkv", "webm", "avi",
 ];
 const LIFETIME: u64 = 24 * 60 * 60;
 const PRIVATE: &str = "Cannot prepare a private temporary folder";
@@ -249,12 +256,37 @@ fn check_header(path: &Path, ext: &str) -> Result<()> {
     let bytes = &header[..n];
     // This is a format sanity check. Documents can contain active content.
     let valid = match ext {
+        "bmp" => bytes.starts_with(b"BM"),
+        "tif" | "tiff" => [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"]
+            .iter()
+            .any(|magic| bytes.starts_with(*magic)),
+        "heic" | "avif" | "m4a" | "mp4" => bytes.get(4..8) == Some(b"ftyp"),
+        // Older cameras and programs start with another part of the file.
+        "mov" => bytes.get(4..8).is_some_and(|part| {
+            [b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"]
+                .contains(&part.try_into().unwrap())
+        }),
+        "mkv" | "webm" => bytes.starts_with(b"\x1a\x45\xdf\xa3"),
+        "avi" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"AVI "),
+        "wav" => {
+            (bytes.starts_with(b"RIFF") || bytes.starts_with(b"RF64"))
+                && bytes.get(8..12) == Some(b"WAVE")
+        }
+        "flac" => bytes.starts_with(b"fLaC"),
+        "ogg" | "opus" => bytes.starts_with(b"OggS"),
+        // A tag, or a first frame: eleven set bits, layer 3 and valid rates.
+        // Text in UTF-16 starts almost the same.
+        "mp3" => {
+            bytes.starts_with(b"ID3")
+                || matches!(bytes, [0xff, layer, rates, ..]
+                    if layer & 0xe6 == 0xe2 && rates >> 4 != 15 && rates & 12 != 12)
+        }
         "pdf" => bytes.starts_with(b"%PDF-"),
         "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
         "jpg" | "jpeg" => bytes.starts_with(b"\xff\xd8\xff"),
         "gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
         "webp" => bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"),
-        "txt" => {
+        "txt" | "csv" | "tsv" | "md" | "log" | "json" | "srt" => {
             !bytes.contains(&0)
                 && !bytes.starts_with(b"MZ")
                 && !bytes.starts_with(b"#!")
@@ -410,6 +442,10 @@ mod tests {
             "文/表.xlsx",
             "a.docx",
             "a.pptx",
+            "table.CSV",
+            "song.mp3",
+            "film.mkv",
+            "photo.heic",
         ] {
             assert!(supported(good));
         }
@@ -426,6 +462,12 @@ mod tests {
             "a.xlsm",
             "a.svg",
             "a.html",
+            "a.rtf",
+            "a.wmv",
+            "a.m3u",
+            "a.url",
+            "a.ps1",
+            "a.csv.bat",
             "a.pdf.exe",
             "a.lnk",
             "a.desktop",
@@ -485,21 +527,64 @@ mod tests {
     }
 
     #[test]
-    fn image_headers_must_match_the_requested_type() -> Result<()> {
+    fn headers_must_match_the_requested_type() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("sample");
-        for (ext, header) in [
-            ("jpg", b"\xff\xd8\xff".as_slice()),
+        let samples = [
+            ("pdf", b"%PDF-".as_slice()),
+            ("docx", b"PK\x03\x04"),
+            ("xlsx", b"PK\x03\x04"),
+            ("pptx", b"PK\x03\x04"),
+            ("txt", b"text"),
+            ("csv", b"name;size\r\n"),
+            ("tsv", b"name\tsize\r\n"),
+            ("md", b"# Title"),
+            ("log", b"12:00 started"),
+            ("json", b"{\"a\": 1}"),
+            ("srt", b"1\r\n00:00:01,000 --> 00:00:02,000\r\n"),
+            ("bmp", b"BM1234"),
+            ("tif", b"II*\0"),
+            ("tiff", b"MM\0*"),
+            ("heic", b"\0\0\0\x18ftypheic"),
+            ("avif", b"\0\0\0\x1cftypavif"),
+            ("mp3", b"ID3\x04"),
+            ("mp3", b"\xff\xfb\x90\x64"),
+            ("m4a", b"\0\0\0\x20ftypM4A "),
+            ("wav", b"RIFF1234WAVE"),
+            ("wav", b"RF641234WAVE"),
+            ("flac", b"fLaC"),
+            ("ogg", b"OggS"),
+            ("opus", b"OggS"),
+            ("mp4", b"\0\0\0\x20ftypisom"),
+            ("mov", b"\0\0\0\x14ftypqt  "),
+            ("mov", b"\0\0\x10\0moov"),
+            ("mkv", b"\x1a\x45\xdf\xa3"),
+            ("webm", b"\x1a\x45\xdf\xa3"),
+            ("avi", b"RIFF1234AVI "),
+            ("jpg", b"\xff\xd8\xff"),
             ("jpeg", b"\xff\xd8\xff"),
             ("gif", b"GIF89a"),
             ("webp", b"RIFF1234WEBP"),
             ("png", b"\x89PNG\r\n\x1a\n"),
-        ] {
+        ];
+        for ext in TYPES {
+            assert!(samples.iter().any(|s| s.0 == ext), "no sample for .{ext}");
+        }
+        for (ext, header) in samples {
             assert!(supported(&format!("photo.{ext}")));
             fs::write(&file, header)?;
             check_header(&file, ext)?;
-            fs::write(&file, b"MZmalformed")?;
-            assert!(check_header(&file, ext).is_err());
+            for wrong in [
+                b"MZmalformed".as_slice(),
+                b"\x7fELF\x02\x01\x01\0\0",
+                b"#!/bin/sh\n",
+                b"\xff\xfeM\0Z\0",
+                b"L\0\0\0\x01\x14\x02\0\0\0\0\0",
+                b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1\0\0\0\0",
+            ] {
+                fs::write(&file, wrong)?;
+                assert!(check_header(&file, ext).is_err(), "{ext} {wrong:?}");
+            }
         }
         Ok(())
     }

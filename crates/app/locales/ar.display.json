@@ -885,5 +885,7 @@
   "This RAR archive uses a feature that QuarkFold cannot read.": ".ﺎﻬﺗﺀﺍﺮﻗ QuarkFold ﻊﻴﻄﺘﺴﻳ ﻻ ﺓﺰﻴﻣ ﺍﺬﻫ RAR ﻒﻴﺷﺭﺃ ﻡﺪﺨﺘﺴﻳ",
   "This is one part of a split archive. Open the first part and keep all parts in one folder.": ".ﺪﺣﺍﻭ ﺪﻠﺠﻣ ﻲﻓ ﺀﺍﺰﺟﻷﺍ ﻞﻜﺑ ﻆﻔﺘﺣﺍﻭ ﻝﻭﻷﺍ ﺀﺰﺠﻟﺍ ﺢﺘﻓﺍ .ﻢﺴﻘﻣ ﻒﻴﺷﺭﺃ ﻦﻣ ﺀﺰﺟ ﺍﺬﻫ",
   "The recovery file is incomplete or damaged.": ".ﻒﻟﺎﺗ ﻭﺃ ﻞﻤﺘﻜﻣ ﺮﻴﻏ ﺩﺍﺩﺮﺘﺳﻻﺍ ﻒﻠﻣ",
-  "Save this change before you choose another.": ".ﺮﺧﺁ ﺮﻴﻴﻐﺗ ﺭﺎﻴﺘﺧﺍ ﻞﺒﻗ ﺮﻴﻴﻐﺘﻟﺍ ﺍﺬﻫ ﻆﻔﺣﺍ"
+  "Save this change before you choose another.": ".ﺮﺧﺁ ﺮﻴﻴﻐﺗ ﺭﺎﻴﺘﺧﺍ ﻞﺒﻗ ﺮﻴﻴﻐﺘﻟﺍ ﺍﺬﻫ ﻆﻔﺣﺍ",
+  "For your safety, QuarkFold does not open {0} files straight from an archive. Extract the file first.": ".ﻻﻭﺃ ﻒﻠﻤﻟﺍ ﺝﺮﺨﺘﺳﺍ .ﺓﺮﺷﺎﺒﻣ ﻒﻴﺷﺭﻷﺍ ﻦﻣ {0} ﺕﺎﻔﻠﻣ QuarkFold ﺢﺘﻔﻳ ﻻ ،ﻚﺘﻣﻼﺳ ﻰﻠﻋ ﺎﻇﺎﻔﺣ",
+  "Extract this file": "ﻒﻠﻤﻟﺍ ﺍﺬﻫ ﺝﺍﺮﺨﺘﺳﺍ"
 }

@@ -885,5 +885,7 @@
   "This RAR archive uses a feature that QuarkFold cannot read.": "Dieses RAR-Archiv verwendet eine Funktion, die QuarkFold nicht lesen kann.",
   "This is one part of a split archive. Open the first part and keep all parts in one folder.": "Das ist ein Teil eines geteilten Archivs. Öffnen Sie den ersten Teil und bewahren Sie alle Teile in einem Ordner auf.",
   "The recovery file is incomplete or damaged.": "Die Wiederherstellungsdatei ist unvollständig oder beschädigt.",
-  "Save this change before you choose another.": "Speichern Sie diese Änderung, bevor Sie eine andere wählen."
+  "Save this change before you choose another.": "Speichern Sie diese Änderung, bevor Sie eine andere wählen.",
+  "For your safety, QuarkFold does not open {0} files straight from an archive. Extract the file first.": "Zu Ihrer Sicherheit öffnet QuarkFold {0}-Dateien nicht direkt aus einem Archiv. Entpacken Sie die Datei zuerst.",
+  "Extract this file": "Diese Datei entpacken"
 }

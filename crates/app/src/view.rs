@@ -2,6 +2,7 @@ use super::*;
 use icons::{Icon, draw};
 
 mod batch;
+mod blocked;
 mod browser;
 mod checksum;
 mod compact;
@@ -38,6 +39,7 @@ mod update;
 mod vault;
 
 pub(super) use batch::Batch;
+pub(super) use blocked::Blocked;
 pub(super) use browser::Column;
 pub(super) use checksum::Checksums;
 pub(super) use compare::Compare;
@@ -364,11 +366,7 @@ impl App {
                         // An earlier choice must not apply to this archive unseen.
                         self.links = LinkPolicy::Reject;
                         if let Some(archive) = path.clone() {
-                            if Format::detect(&archive).is_ok_and(links::skippable) {
-                                self.extract_prompt = Some(archive);
-                            } else {
-                                self.extract_dialog(ctx, archive);
-                            }
+                            self.choose_extraction(ctx, archive);
                         } else {
                             self.open_batch(several);
                         }
@@ -827,6 +825,14 @@ impl App {
             });
     }
 
+    fn choose_extraction(&mut self, ctx: &Context, archive: PathBuf) {
+        if Format::detect(&archive).is_ok_and(links::skippable) {
+            self.extract_prompt = Some(archive);
+        } else {
+            self.extract_dialog(ctx, archive);
+        }
+    }
+
     fn begin_member(&mut self, ctx: &Context, index: usize) {
         if !self.browser_ready() || self.queue.showing() {
             return;
@@ -837,19 +843,24 @@ impl App {
         if entry.dir {
             return;
         }
-        let reason = if self.queue.busy() {
-            Some("Wait for the current job to finish before opening a file.")
-        } else if !open_member::supported(&entry.name) {
-            Some("This file type cannot be opened directly. Extract it first.")
+        if self.queue.busy() {
+            let wait = "Wait for the current job to finish before opening a file.";
+            self.error = Some(tr(ctx, wait).to_owned());
+            return;
+        }
+        let reason = if !open_member::supported(&entry.name) {
+            Some(blocked::type_reason(ctx, &entry.name))
         } else if entry.size > open_member::MAX_BYTES {
-            Some("Files larger than 64 MiB must be extracted first.")
+            Some(tr(ctx, "Files larger than 64 MiB must be extracted first.").to_owned())
         } else if !supports_member(archive, self.archive_indexed) {
-            Some("This archive does not support opening a single file. Extract it first.")
+            let text = "This archive does not support opening a single file. Extract it first.";
+            Some(tr(ctx, text).to_owned())
         } else {
             None
         };
         if let Some(reason) = reason {
-            self.error = Some(tr(ctx, reason).to_owned());
+            let name = entry.name.clone();
+            self.block_member(reason, name);
             return;
         }
         let Some(stamp) = self.archive_stamp else {
@@ -930,6 +941,7 @@ impl App {
         } else if self.member_prompt.is_some() {
             self.confirm_member(ctx, c);
         } else if let Some(message) = self.error.clone() {
+            let mut extract = false;
             let response = dialog(ctx, "error", c).show(ctx, |ui| {
                 ui.set_width(390.);
                 dialog_title(ui, Icon::Box, "Operation stopped", c);
@@ -943,10 +955,13 @@ impl App {
                         self.error = None;
                     }
                     self.repair_button(ctx, ui);
+                    extract = self.blocked_button(ui);
                 });
             });
             if response.should_close() {
                 self.error = None;
+            } else if extract && let Some(archive) = self.take_blocked() {
+                self.choose_extraction(ctx, archive);
             }
         } else if !self.skipped.is_empty() {
             self.skipped_dialog(ctx, c);
