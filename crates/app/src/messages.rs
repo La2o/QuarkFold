@@ -7,6 +7,15 @@ mod tables;
 use tables::*;
 
 const DAMAGE: &str = "The archive data is damaged or invalid.";
+const UNREADABLE: &str = "This file is not a readable archive. It may be damaged or incomplete.";
+const CUT_OFF: &str = "The archive is incomplete or damaged. Copy or download it again.";
+const METHOD: &str = "The archive uses a compression method that QuarkFold cannot read.";
+const MEMORY: &str = "This archive needs more memory than QuarkFold allows, or it is damaged.";
+const RAR_PASSWORD: &str = "Password-protected RAR files are not supported.";
+const RAR_FEATURE: &str = "This RAR archive uses a feature that QuarkFold cannot read.";
+const SPLIT: &str =
+    "This is one part of a split archive. Open the first part and keep all parts in one folder.";
+const RECOVERY: &str = "The recovery file is incomplete or damaged.";
 const IN_USE: &str = "The file is in use by another program.";
 const NO_SPACE: &str = "There is not enough free space.";
 const DENIED: &str = "Access was denied.";
@@ -17,7 +26,10 @@ const RECOVERY_SAVED: &str = "Saved recovery records to {0} in {1}";
 
 pub fn translate(ctx: &Context, message: &str) -> String {
     if locale::english(ctx) {
-        return message.to_owned();
+        return match summary(message) {
+            Some(plain) => format!("{plain}\n{message}"),
+            None => message.to_owned(),
+        };
     }
     // Below the first line of this report are paths, then at most one note.
     if let Some((head, paths)) = message.split_once('\n')
@@ -54,23 +66,52 @@ pub fn status(ctx: &Context, message: &str) -> String {
     }
 }
 
-// System messages arrive in the system's language and are never rewritten.
+// Messages of the system and of the format libraries are never rewritten.
 // Name the common causes above them, as for internal structure checks.
 fn summary(message: &str) -> Option<&'static str> {
-    if DAMAGED.iter().any(|known| {
-        message
-            .strip_suffix(known)
-            .is_some_and(|head| head.is_empty() || head.ends_with(": "))
-    }) {
+    // Paths follow the first line of this report.
+    if let Some((head, _)) = message.split_once('\n')
+        && !splits(SKIPPED, head).is_empty()
+    {
+        return None;
+    }
+    if let Some(&(_, plain)) = WITHIN.iter().find(|(known, _)| message.contains(known)) {
+        return Some(plain);
+    }
+    // 7Z prints a cause as data: Io(Custom { kind: Other, error: "Reading a: ..." }, "").
+    let cause = message
+        .split_once(", error: \"")
+        .and_then(|(_, rest)| rest.split_once("\" }"))
+        .map_or(message, |(cause, _)| cause);
+    // The last cause of a chain, and not a name that reads like one.
+    let last = |known: &str| {
+        cause.strip_suffix(known).is_some_and(|head| {
+            head.is_empty()
+                || head.strip_suffix(": ").is_some_and(|head| {
+                    let before = head.rsplit(": ").next().unwrap_or(head);
+                    !ENGINE.contains(&format!("{before}: {{0}}").as_str())
+                })
+        })
+    };
+    if let Some(&(_, plain)) = LAST.iter().find(|(known, _)| last(known)) {
+        return Some(plain);
+    }
+    if DAMAGED.iter().any(|known| last(known)) {
         return Some(DAMAGE);
     }
-    let code = message.strip_suffix(')')?.rsplit_once("(os error ")?.1;
+    // Some libraries print the system error as data instead of as text.
+    let code = match message.split_once("Os { code: ") {
+        Some((_, rest)) => rest.split_once(',')?.0,
+        None => message.strip_suffix(')')?.rsplit_once("(os error ")?.1,
+    };
     let code: i32 = code.parse().ok()?;
     #[cfg(windows)]
     let key = match code {
         5 => DENIED,
         32 | 33 => IN_USE,
         39 | 112 => NO_SPACE,
+        // The end of a QFold archive names a place before its start.
+        131 => CUT_OFF,
         _ => return None,
     };
     #[cfg(not(windows))]
@@ -294,7 +335,8 @@ mod tests {
         let samples = [
             "Duplicate path: a.txt",
             "Destination already exists: C:\\x: y",
-            "Invalid QFold record",
+            "Duplicate path: Invalid Data",
+            "Incorrect password or damaged encrypted archive",
         ];
         for message in samples {
             assert_eq!(translate(&ctx, message), message);
@@ -303,7 +345,6 @@ mod tests {
             locale::set_language(&ctx, code);
             for message in [
                 "",
-                "invalid Zip archive: Could not find EOCD",
                 "Cancelled by the server",
                 "Destination already exists",
                 "Open folder",
@@ -321,7 +362,10 @@ mod tests {
         locale::set_language(&ctx, "fr");
         assert_eq!(
             translate(&ctx, "Reading a: b.txt: unexpected end of file"),
-            "Lecture de a: b.txt: unexpected end of file"
+            format!(
+                "{}\nLecture de a: b.txt: unexpected end of file",
+                tr(&ctx, CUT_OFF)
+            )
         );
         assert_eq!(
             translate(&ctx, "Reading docs/a.txt: Invalid QFold record"),
@@ -350,6 +394,115 @@ mod tests {
             ),
             "Liens ignorés : 2 · 1 B à 2 B   ·   Ratio 3%   ·   4 s\nC:\\Cancelled"
         );
+    }
+
+    /// Texts that damaged, locked and unusual files really produce.
+    #[test]
+    fn common_failures_get_a_plain_sentence_in_every_language() {
+        let ctx = Context::default();
+        let samples = [
+            ("invalid Zip archive: Could not find EOCD", UNREADABLE),
+            (
+                "invalid Zip archive: Could not find EOCD: Invalid checksum",
+                UNREADABLE,
+            ),
+            ("BadSignature([88, 88, 88, 88, 88, 88])", UNREADABLE),
+            ("invalid gzip header", UNREADABLE),
+            ("not a RAR archive", UNREADABLE),
+            ("invalid CAB signature", UNREADABLE),
+            ("Reading a/b.bin: incomplete deflate stream", CUT_OFF),
+            (r#"Other("next header offset out of range")"#, CUT_OFF),
+            (
+                r#"Io(Error { kind: UnexpectedEof, message: "failed to fill whole buffer" }, "")"#,
+                CUT_OFF,
+            ),
+            ("Invalid indexed QFold trailer", CUT_OFF),
+            ("Incomplete entry: photos/copy.txt", CUT_OFF),
+            ("the RAR archive ends early", CUT_OFF),
+            (
+                "corrupt gzip stream does not have a matching checksum",
+                DAMAGE,
+            ),
+            (
+                r#"Io(Custom { kind: Other, error: "Reading a: ChecksumVerificationFailed" }, "")"#,
+                DAMAGE,
+            ),
+            ("Reading a: Invalid checksum", DAMAGE),
+            (
+                "Reading a.txt: compression method not supported: 97",
+                METHOD,
+            ),
+            ("needed memory too big for mem_limit_kb", MEMORY),
+            ("unsupported RAR feature: encrypted headers", RAR_PASSWORD),
+            (
+                "Reading a.txt: unsupported RAR feature: encrypted data",
+                RAR_PASSWORD,
+            ),
+            (
+                "unsupported RAR feature: dictionary larger than 4 GiB",
+                RAR_FEATURE,
+            ),
+            ("volume 2 of the set is missing", SPLIT),
+            ("this is not the first volume of the set", SPLIT),
+            (
+                "Reading a.qfr: Truncated recovery header: failed to fill whole buffer",
+                RECOVERY,
+            ),
+            (r#"Other("Cannot handle next_header_size")"#, CUT_OFF),
+            ("truncated LZIP member header", CUT_OFF),
+            ("Incomplete LZ4 frame", CUT_OFF),
+            (
+                r#"Io(Custom { kind: Other, error: "Reading a: dist overflow" }, "")"#,
+                DAMAGE,
+            ),
+            (
+                r#"Io(Custom { kind: Other, error: "dist overflow" }, "")"#,
+                DAMAGE,
+            ),
+            ("Reading a: corrupt deflate stream", DAMAGE),
+            (
+                "Reading a: File is larger than its declared uncompressed size",
+                DAMAGE,
+            ),
+            ("Reading a: Data corruption detected", DAMAGE),
+            ("bzip2: invalid data", DAMAGE),
+            ("DecompressionError(OffsetOutOfBounds)", DAMAGE),
+            ("XZ block header CRC32 mismatch", DAMAGE),
+            ("index CRC32 mismatch", DAMAGE),
+            ("corrupted input data (LZMA2:0)", DAMAGE),
+            ("LZIP data size mismatch", DAMAGE),
+            ("Unexpected data after TAR marker", DAMAGE),
+        ];
+        for code in ["en", "ar", "es", "fr", "de"] {
+            locale::set_language(&ctx, code);
+            for (message, plain) in samples {
+                let shown = translate(&ctx, message);
+                let (first, detail) = shown.split_once('\n').expect(message);
+                assert_eq!(first, tr(&ctx, plain), "{code} / {message}");
+                assert_eq!(first == plain, code == "en", "{code} / {plain}");
+                // The technical text stays, apart from the parts that are translated.
+                if code == "en" {
+                    assert_eq!(detail, message);
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn system_failures_get_a_plain_sentence_in_english() {
+        let ctx = Context::default();
+        for (message, plain) in [
+            ("a.zip: Access is denied. (os error 5)", DENIED),
+            (
+                r#"Io(Os { code: 32, kind: Uncategorized, message: "in use" }, "Encode entries")"#,
+                IN_USE,
+            ),
+            ("Disk full. (os error 112)", NO_SPACE),
+            ("Negative seek. (os error 131)", CUT_OFF),
+        ] {
+            assert_eq!(translate(&ctx, message), format!("{plain}\n{message}"));
+        }
     }
 
     #[test]

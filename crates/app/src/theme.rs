@@ -76,7 +76,13 @@ pub fn apply(ctx: &Context, dark: bool) {
     style.visuals.widgets.active.fg_stroke.color = c.blue;
     style.visuals.widgets.hovered.fg_stroke.color = c.blue;
     style.visuals.widgets.inactive.fg_stroke.color = c.ink;
-    style.visuals.selection.bg_fill = ACCENT;
+    // Chosen options and marked text keep the ink of the theme, which is dark
+    // in the light theme and needs a lighter blue behind it than ACCENT.
+    style.visuals.selection.bg_fill = if dark {
+        ACCENT
+    } else {
+        Color32::from_rgb(122, 170, 250)
+    };
     style.visuals.hyperlink_color = c.blue;
     style.visuals.widgets.inactive.bg_fill = c.paper;
     style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, c.line);
@@ -174,5 +180,23 @@ fn appearance_switches_without_losing_custom_colors() {
         assert_eq!(style.visuals.window_fill, c.surface);
         assert_eq!(style.visuals.override_text_color, Some(c.ink));
         assert_ne!(c.ink, c.surface);
+    }
+}
+
+#[test]
+fn chosen_options_can_be_read_in_both_themes() {
+    // Relative luminance and contrast as WCAG defines them.
+    fn luminance(c: Color32) -> f32 {
+        let c = Rgba::from(c);
+        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b()
+    }
+    let ctx = Context::default();
+    for dark in [false, true] {
+        apply(&ctx, dark);
+        let visuals = &ctx.style().visuals;
+        let text = luminance(visuals.override_text_color.unwrap());
+        let fill = luminance(visuals.selection.bg_fill);
+        let ratio = (text.max(fill) + 0.05) / (text.min(fill) + 0.05);
+        assert!(ratio >= 4.5, "dark {dark}: {ratio}");
     }
 }

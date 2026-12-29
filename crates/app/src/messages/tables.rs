@@ -1,4 +1,90 @@
 //! English messages the app recognizes. Each translated one is also a catalog key.
+use super::{
+    CUT_OFF, DAMAGE, MEMORY, METHOD, RAR_FEATURE, RAR_PASSWORD, RECOVERY, SPLIT, UNREADABLE,
+};
+
+/// Texts of the format libraries that say little to most people, found anywhere
+/// in a message, and the sentence shown above them. The first match counts.
+pub(super) const WITHIN: &[(&str, &str)] = &[
+    ("compression method not supported: ", METHOD),
+    ("UnsupportedCompressionMethod", METHOD),
+    ("unsupported RAR feature: encrypted ", RAR_PASSWORD),
+    ("unsupported RAR feature: ", RAR_FEATURE),
+    (" of the set is missing", SPLIT),
+    ("Truncated recovery ", RECOVERY),
+    ("invalid Zip archive: ", UNREADABLE),
+    ("BadSignature(", UNREADABLE),
+    ("snappy: corrupt input (expected stream header", UNREADABLE),
+    ("snappy: corrupt input", DAMAGE),
+    ("next header offset out of range", CUT_OFF),
+    ("Cannot handle next_header_size", CUT_OFF),
+    ("kind: UnexpectedEof", CUT_OFF),
+    ("Incomplete entry: ", CUT_OFF),
+    ("ChecksumVerificationFailed", DAMAGE),
+    ("NextHeaderCrcMismatch", DAMAGE),
+    ("BadTerminated", DAMAGE),
+    ("damaged RAR archive: ", DAMAGE),
+    ("when getting cksum for ", DAMAGE),
+    (" CRC32 mismatch", DAMAGE),
+    ("DecompressionError(", DAMAGE),
+    ("corrupted input data (LZMA2:", DAMAGE),
+];
+
+/// The same, recognized only as the last cause of a message.
+pub(super) const LAST: &[(&str, &str)] = &[
+    ("not a RAR archive", UNREADABLE),
+    ("invalid CAB signature", UNREADABLE),
+    ("invalid gzip header", UNREADABLE),
+    ("invalid XZ magic bytes", UNREADABLE),
+    ("invalid LZIP magic bytes", UNREADABLE),
+    ("WrongMagicNumber", UNREADABLE),
+    ("Unknown frame descriptor", UNREADABLE),
+    ("bzip2: bz2 header missing", UNREADABLE),
+    ("this is not the first volume of the set", SPLIT),
+    // A real archive with a large dictionary, or damage that looks like one.
+    ("needed memory too big for mem_limit_kb", MEMORY),
+    ("Invalid indexed QFold trailer", CUT_OFF),
+    ("Missing TAR terminator or oversized stream", CUT_OFF),
+    ("unexpected EOF during skip", CUT_OFF),
+    ("failed to read entire block", CUT_OFF),
+    ("failed to fill whole buffer", CUT_OFF),
+    ("unexpected end of file", CUT_OFF),
+    ("incomplete deflate stream", CUT_OFF),
+    ("decompression not finished but EOF reached", CUT_OFF),
+    ("unexpected end of LZMA input", CUT_OFF),
+    ("incomplete frame", CUT_OFF),
+    ("Incomplete LZ4 frame", CUT_OFF),
+    ("truncated LZIP member header", CUT_OFF),
+    ("the RAR archive ends early", CUT_OFF),
+    (
+        "corrupt gzip stream does not have a matching checksum",
+        DAMAGE,
+    ),
+    ("invalid block checksum", DAMAGE),
+    ("ContentChecksumError", DAMAGE),
+    ("Restored data doesn't match checksum", DAMAGE),
+    ("Invalid checksum", DAMAGE),
+    ("Invalid Data", DAMAGE),
+    ("invalid deflate64", DAMAGE),
+    ("dist overflow", DAMAGE),
+    ("archive header checksum mismatch", DAMAGE),
+    ("checksum mismatch in extracted data", DAMAGE),
+    ("CAB data block checksum mismatch", DAMAGE),
+    ("block checksum error", DAMAGE),
+    ("corrupt deflate stream", DAMAGE),
+    ("File is larger than its declared uncompressed size", DAMAGE),
+    ("Data corruption detected", DAMAGE),
+    ("bzip2: invalid data", DAMAGE),
+    ("invalid XZ block padding", DAMAGE),
+    ("first byte is 0", DAMAGE),
+    ("range decoder first byte is not zero", DAMAGE),
+    ("rc not finished or lz has pending", DAMAGE),
+    ("LZIP data size mismatch", DAMAGE),
+    ("LZIP member size mismatch", DAMAGE),
+    ("BlockTooBig", DAMAGE),
+    ("HeaderChecksumError", DAMAGE),
+    ("Unexpected data after TAR marker", DAMAGE),
+];
 
 /// Engine errors. The engine keeps writing them in English.
 pub(super) const ENGINE: &[&str] = &[
