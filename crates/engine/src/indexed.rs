@@ -17,7 +17,7 @@ pub(crate) fn signature(buf: &[u8]) -> bool {
 const TRAILER: &[u8; 8] = b"QF5IDX\r\n";
 const FOOTER: u64 = 56;
 const LIMIT: usize = 128 << 20;
-const MAX_FRAMES: usize = 1 << 20;
+pub(crate) const MAX_FRAMES: usize = 1 << 20;
 
 /// Check the visible signature only. For encrypted archives use list_with_index.
 pub fn is_indexed(path: &Path) -> bool {

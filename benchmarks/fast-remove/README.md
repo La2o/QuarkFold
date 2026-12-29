@@ -1,6 +1,6 @@
 # Removing files without a full rebuild
 
-`quarkfold edit --remove` used to unpack the whole archive to temporary storage and compress everything again. For unencrypted v6 archives the development version now [copies the compressed blocks that stay the same](../../QFOLD-V6.md#edits-that-copy-compressed-blocks). Renaming works the same way. The format does not change.
+`quarkfold edit --remove` used to unpack the whole archive to temporary storage and compress everything again. For v6 archives the development version now [copies the compressed blocks that stay the same](../../QFOLD-V6.md#edits-that-copy-compressed-blocks). Renaming works the same way. The format does not change.
 
 ## Time
 
@@ -34,5 +34,6 @@ The six Balanced edits took 1.6 instead of 11.0 seconds together, and the six Sm
 
 - Two of 64 Balanced archives grew after a tiny removal, by 0.01 and 0.06 MB (at most 0.15%). A block that is compressed again can come out slightly larger than before. No Small archive grew.
 - Removing many files spread over an archive compresses more blocks again and is slower.
-- Adding files, choosing a preset, password protection and archives before v6 still use the full rebuild.
+- The times above cover removals only. [Added files and password-protected v6 archives](../../QFOLD-V6.md#edits-that-copy-compressed-blocks) now also copy compressed blocks, but have not been timed yet.
+- Choosing a preset and archives before v6 still use the full rebuild.
 - Only one Windows PC was measured.

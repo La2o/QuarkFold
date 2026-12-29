@@ -68,9 +68,10 @@ enum Action {
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
     },
-    /// Edit ZIP, 7Z or QFold into a new archive. Needs temporary space for all unpacked files,
-    /// except to remove or rename entries of an unencrypted QFold v6 archive.
-    /// Those edits copy unchanged compressed data. Choose --preset to compress everything again.
+    /// Edit ZIP, 7Z or QFold into a new archive.
+    /// Edits of a QFold v6 archive copy unchanged compressed data and compress only what is new.
+    /// Other archives need temporary space for all unpacked files, also if they are password-protected.
+    /// So does --preset, which compresses everything again.
     Edit {
         archive: PathBuf,
         output: PathBuf,
@@ -149,12 +150,7 @@ fn prompt_password(
             );
             (output, true)
         }
-        Action::Edit { archive, .. } => {
-            eprintln!(
-                "Edit uses temporary unpacked files and protects the new archive with the same password."
-            );
-            (archive, true)
-        }
+        Action::Edit { archive, .. } => (archive, true),
         Action::List { archive } | Action::Test { archive } | Action::Extract { archive, .. } => {
             (archive, false)
         }
@@ -194,6 +190,15 @@ fn prompt_password(
         );
     }
     job.set_password(std::mem::take(&mut *password))
+}
+
+/// What to know before entering the password for an edit.
+fn edit_notice(format: Format, recompress: bool) -> &'static str {
+    if format != Format::Qf || recompress {
+        "This edit writes all unpacked files to temporary storage without encryption. The new archive gets the same password."
+    } else {
+        "QFold v6 archives are normally edited without unpacked temporary files. Older versions are unpacked to temporary storage without encryption. The new archive gets the same password."
+    }
 }
 
 impl Args {
@@ -296,6 +301,12 @@ fn main() -> anyhow::Result<()> {
         job.use_checkpoints(path)?;
     }
     if args.password {
+        if let Action::Edit { archive, .. } = &args.action {
+            eprintln!(
+                "{}",
+                edit_notice(Format::for_creation(archive)?, recompress)
+            );
+        }
         prompt_password(&args.action, &mut job, rpassword::prompt_password)?;
     }
     let job = Arc::new(job);
@@ -309,6 +320,9 @@ fn main() -> anyhow::Result<()> {
     let result = run(args.action, recompress, &job);
     for path in job.skipped_links() {
         eprintln!("Skipped link {}", path.display());
+    }
+    if job.unpacked() {
+        eprintln!("This edit used temporary storage for all unpacked files.");
     }
     result.map_err(|error| {
         if !job.has_password() && error.is::<engine::PasswordRequired>() {
@@ -637,6 +651,18 @@ mod tests {
                 2,
             ),
             (vec!["qf", "--password", "list", "a.7z"], 1),
+            (
+                vec![
+                    "qf",
+                    "edit",
+                    "--password",
+                    "a.qfold",
+                    "b.qfold",
+                    "--add",
+                    "c",
+                ],
+                2,
+            ),
             (vec!["qf", "test", "a.qfold", "--password"], 1),
             (vec!["qf", "test", "demo.cb7", "--password"], 1),
             (vec!["qf", "extract", "--password", "a.zip", "out"], 1),
@@ -653,6 +679,15 @@ mod tests {
             assert!(job.has_password());
         }
         Ok(())
+    }
+
+    #[test]
+    fn edits_say_when_they_unpack_an_archive() {
+        let always = edit_notice(Format::Zip, false);
+        assert_eq!(edit_notice(Format::Seven, false), always);
+        assert_eq!(edit_notice(Format::Qf, true), always);
+        assert!(always.contains("all unpacked files to temporary storage"));
+        assert!(edit_notice(Format::Qf, false).contains("without unpacked temporary files"));
     }
 
     #[test]

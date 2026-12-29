@@ -370,11 +370,20 @@ fn qfold_budget_only_reduces_workers() {
     assert_eq!(o.qfold_workers(false), 8);
 }
 
+#[cfg(test)]
+type Staged = Box<dyn Fn() + Send + Sync + std::panic::UnwindSafe + std::panic::RefUnwindSafe>;
+
 #[derive(Default)]
 pub struct Job {
     skipped: std::sync::Mutex<Vec<PathBuf>>,
     #[cfg(test)]
     cancel_after_staging: bool,
+    /// Runs when the archive is complete but not yet checked.
+    #[cfg(test)]
+    staged: Option<Staged>,
+    /// Cancel at this many checks from now.
+    #[cfg(test)]
+    checks: std::sync::atomic::AtomicUsize,
     password: Option<age::secrecy::SecretString>,
     progress: Option<std::sync::Mutex<Progress>>,
     pub options: Options,
@@ -382,11 +391,17 @@ pub struct Job {
     pub total: AtomicU64,
     pub cancelled: AtomicBool,
     pub(crate) checkpoint: Option<std::sync::Arc<qf::Cache>>,
+    unpacked: AtomicBool,
     paused: AtomicBool,
     gate: std::sync::Mutex<()>,
     wake: std::sync::Condvar,
 }
 impl Job {
+    /// Whether the last edit unpacked its archive to a temporary folder.
+    pub fn unpacked(&self) -> bool {
+        self.unpacked.load(Relaxed)
+    }
+
     /// Park workers at their next I/O or progress checkpoint. A codec already
     /// running can finish its current block before it reaches a checkpoint.
     pub fn pause(&self) {
@@ -421,6 +436,10 @@ impl Job {
                 .wake
                 .wait_while(self.gate.lock().unwrap(), |_| self.is_paused())
                 .unwrap();
+        }
+        #[cfg(test)]
+        if self.checks.load(Relaxed) > 0 && self.checks.fetch_sub(1, Relaxed) == 1 {
+            self.cancelled.store(true, Relaxed);
         }
         if self.cancelled.load(Relaxed) {
             return Err(io::Error::other("Cancelled"));

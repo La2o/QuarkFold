@@ -3,7 +3,7 @@
 use super::*;
 use crate::indexed::{Builder, Kind};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[cfg(test)]
 #[path = "split_lab.rs"]
@@ -152,6 +152,83 @@ pub(super) fn retained(tags: Vec<u8>, frames: &[crate::indexed::Frame]) -> Vec<(
     edits
 }
 
+/// How files are divided into frames.
+#[derive(Clone, Copy)]
+pub(super) struct Layout {
+    v6: bool,
+    preset: Preset,
+    /// Large containers need the full eight-frame reach.
+    pub wide: bool,
+    long_history: bool,
+    /// Similar files share a frame, and others start a new one.
+    align: bool,
+}
+
+impl Layout {
+    pub(super) fn new(
+        sources: &[Source],
+        total: u64,
+        preset: Preset,
+        v6: bool,
+        job: &Job,
+    ) -> Result<Self> {
+        let dense = v6 && preset == Preset::Small;
+        // Use the full eight-frame reach for larger backups. Per-file cuts
+        // otherwise consume history slots even for short tails, preventing
+        // matches that the Balanced writer can still see.
+        let dense_window = dense && !(1..96).contains(&job.options.memory_mib);
+        // Larger jobs use the full reach anyway, unless memory is tight.
+        let limit = if dense { similar::LIMIT } else { 256 << 20 };
+        let wide = v6
+            && (dense_window || preset == Preset::Balanced)
+            && large_containers(sources, total, limit, job)?;
+        let continuous = dense_window && (wide || total >= limit);
+        Ok(Self {
+            v6,
+            preset,
+            wide,
+            long_history: wide || (dense_window && total >= 256 << 20),
+            align: dense && !continuous,
+        })
+    }
+}
+
+/// Files to store, and what the planner found about them.
+pub(super) struct Files<'a> {
+    sources: &'a [Source],
+    /// The number of entries before them in the directory.
+    base: usize,
+    // Entry numbers in these already count the entries before them. They
+    // can also refer to those.
+    copies: HashMap<usize, usize>,
+    recipes: HashMap<usize, sections::Recipe>,
+}
+
+impl<'a> Files<'a> {
+    /// What is known already refers to the entries before these files.
+    pub(super) fn new(
+        sources: &'a [Source],
+        base: usize,
+        known: sections::Plan,
+        (mut copies, mut recipes): sections::Plan,
+    ) -> Self {
+        for original in copies.values_mut() {
+            *original += base;
+        }
+        for recipe in recipes.values_mut() {
+            recipe.shift(base);
+        }
+        copies.extend(known.0);
+        recipes.extend(known.1);
+        Self {
+            sources,
+            base,
+            copies,
+            recipes,
+        }
+    }
+}
+
 pub(super) fn write(
     out: &mut dyn Write,
     sources: &[Source],
@@ -160,24 +237,48 @@ pub(super) fn write(
     pair: Option<zip_neighbors::Scans>,
 ) -> Result<Vec<(u64, u8)>> {
     let total = job.total.load(Relaxed);
-    let dense = v6 && job.options.preset == Preset::Small;
-    let (copies, recipes) = sections::indexed_plan(sources, job, v6, pair)?;
+    let preset = job.options.preset;
+    let plan = sections::indexed_plan(sources, &HashSet::new(), job.options, job, v6, pair)?;
+    let files = Files::new(sources, 0, Default::default(), plan);
     let mut dir = Builder::new(sources.len())?;
     job.done.store(0, Relaxed);
     job.total.store(total, Relaxed);
     job.phase("Archiving", sources.len());
-    // Use the full eight-frame reach for larger backups. Per-file cuts
-    // otherwise consume history slots even for short tails, preventing
-    // matches that the Balanced writer can still see.
-    let dense_window = dense && !(1..96).contains(&job.options.memory_mib);
-    // Larger jobs use the full reach anyway, unless memory is tight.
-    let limit = if dense { similar::LIMIT } else { 256 << 20 };
-    let wide = v6
-        && (dense_window || job.options.preset == Preset::Balanced)
-        && large_containers(sources, total, limit, job)?;
-    let continuous = dense_window && (wide || total >= limit);
-    let align = dense && !continuous;
-    let threads = workers(job.options, v6, wide, total);
+    let layout = Layout::new(sources, total, preset, v6, job)?;
+    let threads = workers(job.options, v6, layout.wide, total);
+    let level = Qf.compression_level(preset).unwrap() as i32;
+    let version = if v6 { 6 } else { 5 };
+    let mut tags = Vec::new();
+    let track = (v6 && !job.has_password()).then_some(&mut tags);
+    let frames = qf::encode_tracked(out, level, threads, total, version, track, |stream| {
+        if layout.long_history {
+            stream.widen_history();
+        }
+        stream.checkpoint = job.checkpoint.clone();
+        append(stream, &files, layout, threads, &mut dir, job)
+    })?;
+    job.check()?;
+    job.phase("Writing QFold index", sources.len());
+    dir.finish(out, &frames)?;
+    Ok(retained(tags, &frames))
+}
+
+/// Compress the files and add their records to the directory.
+pub(super) fn append(
+    stream: &mut qf::Encoder<'_>,
+    files: &Files<'_>,
+    layout: Layout,
+    threads: usize,
+    dir: &mut Builder,
+    job: &Job,
+) -> Result<()> {
+    let Layout {
+        v6, preset, align, ..
+    } = layout;
+    #[cfg(test)]
+    let dense = v6 && preset == Preset::Small;
+    let sources = files.sources;
+    let inline = |i: usize| is_inline(&sources[i]) && !files.copies.contains_key(&i);
     let (inline_count, repeated) = inline_lengths(sources);
     let pool = (threads > 1 && inline_count > 1)
         .then(|| {
@@ -187,156 +288,141 @@ pub(super) fn write(
         })
         .transpose()?;
     let mut seen = HashMap::new();
-    let level = Qf.compression_level(job.options.preset).unwrap() as i32;
-    let version = if v6 { 6 } else { 5 };
-    let mut tags = Vec::new();
-    let track = (v6 && !job.has_password()).then_some(&mut tags);
-    let frames = qf::encode_tracked(out, level, threads, total, version, track, |stream| {
-        if wide || (dense_window && total >= 256 << 20) {
-            stream.widen_history();
-        }
-        stream.checkpoint = job.checkpoint.clone();
-        stream.restore_overhead = job.options.restore_overhead;
-        // Smaller Small jobs choose which files share a frame. A zero-capacity
-        // writer forwards every byte before such a choice.
-        let mut buf = BufWriter::with_capacity(if align { 0 } else { 256 << 10 }, stream);
-        let bounded =
-            pool.is_some() && v6 && threads >= 8 && job.options.preset == Preset::Balanced;
-        let mut start = 0;
-        while start < sources.len() {
+    stream.restore_overhead = job.options.restore_overhead;
+    // Smaller Small jobs choose which files share a frame. A zero-capacity
+    // writer forwards every byte before such a choice.
+    let mut buf = BufWriter::with_capacity(if align { 0 } else { 256 << 10 }, stream);
+    let bounded = pool.is_some() && v6 && threads >= 8 && preset == Preset::Balanced;
+    let mut start = 0;
+    while start < sources.len() {
+        job.check()?;
+        let batch = &sources[start..(start + BATCH).min(sources.len())];
+        let (len, read) = if bounded {
+            inline_batch(batch)
+        } else {
+            (batch.len(), true)
+        };
+        let batch = &batch[..len];
+        // Only the read barrier moves. The source indices, deduplication map,
+        // frame boundaries, and order of writes are unchanged.
+        // Do not dispatch directory-only or single-reader batches.
+        let parallel = pool
+            .as_ref()
+            .filter(|_| read && (start..start + len).filter(|&i| inline(i)).nth(1).is_some());
+        let small = if let Some(pool) = parallel {
+            pool.install(|| {
+                batch
+                    .par_iter()
+                    .enumerate()
+                    .map(|(j, s)| -> Result<_> {
+                        if !inline(start + j) {
+                            return Ok(None);
+                        }
+                        job.check()?;
+                        job.parallel_item(start + j, &s.entry.name);
+                        let data = read_inline(s, &repeated)?;
+                        job.finished_item(start + j);
+                        Ok(Some(data))
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })?
+        } else {
+            Vec::new()
+        };
+        let mut small = small.into_iter();
+        for (j, s) in batch.iter().enumerate() {
+            let i = start + j;
             job.check()?;
-            let batch = &sources[start..(start + BATCH).min(sources.len())];
-            let (len, read) = if bounded {
-                inline_batch(batch)
+            job.file_item(i, &s.entry.name, s.entry.size);
+            let data = if parallel.is_none() && inline(i) {
+                Some(read_inline(s, &repeated)?)
             } else {
-                (batch.len(), true)
+                small.next().flatten()
             };
-            let batch = &batch[..len];
-            // Only the read barrier moves. The source indices, deduplication map,
-            // frame boundaries, and order of writes are unchanged.
-            // Do not dispatch directory-only or single-reader batches.
-            let parallel = pool
-                .as_ref()
-                .filter(|_| read && batch.iter().filter(|s| is_inline(s)).nth(1).is_some());
-            let small = if let Some(pool) = parallel {
-                pool.install(|| {
-                    batch
-                        .par_iter()
-                        .enumerate()
-                        .map(|(j, s)| -> Result<_> {
-                            if !is_inline(s) {
-                                return Ok(None);
-                            }
-                            job.check()?;
-                            job.parallel_item(start + j, &s.entry.name);
-                            let data = read_inline(s, &repeated)?;
-                            job.finished_item(start + j);
-                            Ok(Some(data))
-                        })
-                        .collect::<Result<Vec<_>>>()
-                })?
+            let size = s.entry.size;
+            // A copy stores nothing here, and a recipe often very little.
+            let stored = if files.copies.contains_key(&i) {
+                0
             } else {
-                Vec::new()
+                files.recipes.get(&i).map_or(size, |recipe| recipe.length)
             };
-            let mut small = small.into_iter();
-            for (j, s) in batch.iter().enumerate() {
-                let i = start + j;
-                job.check()?;
-                job.file_item(i, &s.entry.name, s.entry.size);
-                let data = if parallel.is_none() && is_inline(s) {
-                    Some(read_inline(s, &repeated)?)
-                } else {
-                    small.next().flatten()
-                };
-                let size = s.entry.size;
-                // A copy stores nothing here, and a recipe often very little.
-                let stored = if copies.contains_key(&i) {
-                    0
-                } else {
-                    recipes.get(&i).map_or(size, |recipe| recipe.length)
-                };
-                let divide = align && stored >= INLINE;
-                if divide {
-                    buf.get_mut().divide(stored)?;
-                }
-                let kind = if s.entry.dir {
-                    Kind::Directory
-                } else if let Some((hash, bytes)) = data {
-                    let source = if let Some(hash) = hash {
-                        *seen.entry((size, hash)).or_insert(i)
-                    } else {
-                        i
-                    };
-                    job.done.fetch_add(size, Relaxed);
-                    if source == i {
-                        buf.write_all(&bytes)?;
-                        Kind::File
-                    } else {
-                        Kind::Copy(source)
-                    }
-                } else if let Some(&original) = copies.get(&i) {
-                    job.done.fetch_add(size, Relaxed);
-                    Kind::Copy(original)
-                } else if let Some(recipe) = recipes.get(&i) {
-                    ensure!(
-                        io::copy(&mut recipe.reader(s, job)?, &mut buf)? == recipe.length,
-                        "Invalid recipe length"
-                    );
-                    Kind::Recipe(recipe.length)
-                } else {
-                    let mut file = Tracked(File::open(&s.path)?, job);
-                    #[cfg(test)]
-                    let size = if dense && split_lab::enabled(size) {
-                        let mut raw = vec![0; size as usize];
-                        file.read_exact(&mut raw)?;
-                        let mut start = 0;
-                        for cut in split_lab::cuts(i, &raw) {
-                            buf.write_all(&raw[start..cut])?;
-                            buf.get_mut().submit()?;
-                            start = cut;
-                        }
-                        buf.write_all(&raw[start..])?;
-                        0 // The ordinary copy below must now see EOF.
-                    } else {
-                        size
-                    };
-                    if v6 && size >= 8 << 20 {
-                        if !buf.buffer().is_empty() {
-                            // Forward a preceding small file without flushing the
-                            // encoder's current frame or draining its worker queue.
-                            // Otherwise one short file forces the entire next file
-                            // through the staging buffer.
-                            let capacity = buf.capacity();
-                            let stream = buf.into_inner().map_err(|e| e.into_error())?;
-                            buf = BufWriter::with_capacity(capacity, stream);
-                        }
-                        buf.get_mut().ingest(&mut file, size)?;
-                    } else {
-                        ensure!(
-                            io::copy(&mut file, &mut buf)? == size,
-                            "Source length changed"
-                        );
-                    }
-                    Kind::File
-                };
-                if divide {
-                    buf.get_mut().divide(0)?;
-                }
-                let mtime = filetime::FileTime::from_system_time(s.metadata.modified()?)
-                    .unix_seconds()
-                    .clamp(-11_644_473_600, 253_402_300_799);
-                dir.push(&s.entry, mtime, kind)?;
+            let divide = align && stored >= INLINE;
+            if divide {
+                buf.get_mut().divide(stored)?;
             }
-            start += len;
+            let kind = if s.entry.dir {
+                Kind::Directory
+            } else if let Some(&original) = files.copies.get(&i) {
+                job.done.fetch_add(size, Relaxed);
+                Kind::Copy(original)
+            } else if let Some((hash, bytes)) = data {
+                let source = if let Some(hash) = hash {
+                    *seen.entry((size, hash)).or_insert(i)
+                } else {
+                    i
+                };
+                job.done.fetch_add(size, Relaxed);
+                if source == i {
+                    buf.write_all(&bytes)?;
+                    Kind::File
+                } else {
+                    Kind::Copy(files.base + source)
+                }
+            } else if let Some(recipe) = files.recipes.get(&i) {
+                ensure!(
+                    io::copy(&mut recipe.reader(s, job)?, &mut buf)? == recipe.length,
+                    "Invalid recipe length"
+                );
+                Kind::Recipe(recipe.length)
+            } else {
+                let mut file = Tracked(File::open(&s.path)?, job);
+                #[cfg(test)]
+                let size = if dense && split_lab::enabled(size) {
+                    let mut raw = vec![0; size as usize];
+                    file.read_exact(&mut raw)?;
+                    let mut start = 0;
+                    for cut in split_lab::cuts(i, &raw) {
+                        buf.write_all(&raw[start..cut])?;
+                        buf.get_mut().submit()?;
+                        start = cut;
+                    }
+                    buf.write_all(&raw[start..])?;
+                    0 // The ordinary copy below must now see EOF.
+                } else {
+                    size
+                };
+                if v6 && size >= 8 << 20 {
+                    if !buf.buffer().is_empty() {
+                        // Forward a preceding small file without flushing the
+                        // encoder's current frame or draining its worker queue.
+                        // Otherwise one short file forces the entire next file
+                        // through the staging buffer.
+                        let capacity = buf.capacity();
+                        let stream = buf.into_inner().map_err(|e| e.into_error())?;
+                        buf = BufWriter::with_capacity(capacity, stream);
+                    }
+                    buf.get_mut().ingest(&mut file, size)?;
+                } else {
+                    ensure!(
+                        io::copy(&mut file, &mut buf)? == size,
+                        "Source length changed"
+                    );
+                }
+                Kind::File
+            };
+            if divide {
+                buf.get_mut().divide(0)?;
+            }
+            let mtime = filetime::FileTime::from_system_time(s.metadata.modified()?)
+                .unix_seconds()
+                .clamp(-11_644_473_600, 253_402_300_799);
+            dir.push(&s.entry, mtime, kind)?;
         }
-        job.phase("Finishing compression", sources.len());
-        buf.flush()?;
-        Ok(())
-    })?;
-    job.check()?;
-    job.phase("Writing QFold index", sources.len());
-    dir.finish(out, &frames)?;
-    Ok(retained(tags, &frames))
+        start += len;
+    }
+    job.phase("Finishing compression", sources.len());
+    buf.flush()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -450,9 +536,69 @@ mod tests {
         assert!(!large_containers(&sources, 128 << 20, 256 << 20, &job)?);
         job.options.memory_mib = 32;
         assert!(!large_containers(&sources, 48 << 20, 256 << 20, &job)?);
+
+        // Whether a job is wide, has a long history, and starts new frames
+        // for files that do not resemble each other.
+        let mut check = |size: u64, total, preset, memory, expected| -> Result<()> {
+            for source in sources.iter_mut().filter(|s| !s.entry.dir) {
+                source.entry.size = size;
+            }
+            job.options.memory_mib = memory;
+            let layout = Layout::new(&sources, total, preset, true, &job)?;
+            let found = (layout.wide, layout.long_history, layout.align);
+            assert_eq!(found, expected, "{size} {total} {preset:?} {memory}");
+            Ok(())
+        };
+        let (small, balanced) = (Preset::Small, Preset::Balanced);
+        const MIB: u64 = 1 << 20;
+        for memory in [0, 96] {
+            check(MIB, 2 * MIB, small, memory, (false, false, true))?;
+            check(24 * MIB, 48 * MIB, small, memory, (true, true, false))?;
+            check(MIB, 256 * MIB - 1, small, memory, (false, false, true))?;
+            check(MIB, 256 * MIB, small, memory, (false, true, true))?;
+            check(MIB, 1024 * MIB - 1, small, memory, (false, true, true))?;
+            check(MIB, 1024 * MIB, small, memory, (false, true, false))?;
+        }
+        // Too little memory for the long reach.
+        for memory in [64, 95] {
+            check(24 * MIB, 48 * MIB, small, memory, (false, false, true))?;
+            check(MIB, 1024 * MIB, small, memory, (false, false, true))?;
+        }
+        check(24 * MIB, 48 * MIB, balanced, 64, (true, true, false))?;
+        check(MIB, 1024 * MIB, balanced, 0, (false, false, false))?;
+        check(24 * MIB, 48 * MIB, Preset::Fast, 0, (false, false, false))?;
+        for source in sources.iter_mut().filter(|s| !s.entry.dir) {
+            source.entry.size = 24 << 20;
+        }
         job.options.memory_mib = 128;
         job.cancel();
         assert!(large_containers(&sources, 48 << 20, 256 << 20, &job).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_long_history_uses_the_largest_frames() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let first = dir.path().join("first.zip");
+        let second = dir.path().join("second.zip");
+        let mut job = Job::default();
+        job.options.preset = Preset::Balanced;
+        for (signature, expected) in [(b"PK\x03\x04", true), (b"data", false)] {
+            let mut total = 0;
+            for (path, size) in [(&first, 16 << 20), (&second, (16 << 20) + 1)] {
+                let mut bytes = vec![0; size];
+                bytes[..4].copy_from_slice(signature);
+                fs::write(path, bytes)?;
+                total += size as u64;
+            }
+            let (sources, _) = collect(&[first.clone(), second.clone()], None, &job)?;
+            job.total.store(total, Relaxed);
+            let mut out = Vec::new();
+            write(&mut out, &sources, &job, true, None)?;
+            let archive = crate::indexed::Directory::load(&mut Cursor::new(out), &job)?;
+            let largest = archive.frames.iter().map(|frame| frame.raw as usize).max();
+            assert_eq!(largest == Some(qf::LARGE), expected, "{largest:?}");
+        }
         Ok(())
     }
 }

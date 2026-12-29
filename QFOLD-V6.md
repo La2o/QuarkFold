@@ -75,17 +75,22 @@ The 0.10.0 development reader can reconstruct a queued patch in parallel once al
 
 ### Edits that copy compressed blocks
 
-The development writer removes and renames entries of an unencrypted v6 archive without unpacking it. The layout does not change, so 0.5.0 and later can read the result.
+The development writer adds, removes and renames entries of a v6 archive without unpacking it. The layout does not change, so 0.5.0 and later can read the result.
 
 - A block whose content stays the same is copied in its compressed form. If fewer blocks now lie between a patch and its sources, only the distances in the patch change.
 - A block that loses bytes is decoded, cut and compressed again. So is a patch if one of its sources changed. It keeps its content and its own block, so later patches can still refer to it.
 - If a removed file has exact copies, the first remaining copy takes over its content and its place in the directory.
 - A file that shares sections with a removed file receives those sections. If it no longer refers to any other file, it becomes an ordinary file, and other files that shared the same sections refer to it.
 - Entry numbers in partial references are updated. This changes a few bytes of the blocks that hold them, which are compressed again.
+- Added files follow in new blocks after the original ones, and their entries come last in the directory. They can share content with each other as in a new archive.
+- An added file that equals a file in the archive is stored as a copy of it. A copy can refer only to an ordinary file. If the archived file consists of partial references instead, the added one gets the same references, and only the sections that the archived file holds itself are stored again.
+- The archive holds no checksums of whole files, so the writer decodes files of the same size and compares every byte. It decodes at most twice the size of the added files, or 64 MiB if that is more, and counts the blocks that patches refer to. An equal file that does not fit into this limit is not found and is stored in full. This can happen if many files have the same size.
 
-The new archive contains no data of a removed file, except where a remaining file has the same bytes. Blocks that are compressed again use the Small models if the original has any, and otherwise Balanced or Fast. The whole new archive is verified before it is saved, and the original stays as it is.
+The new archive contains no data of a removed file, except where a remaining file has the same bytes. New blocks and blocks that are compressed again use the Small models if the original has any, and otherwise the preset of the edit. The whole new archive is verified before it is saved, and the original stays as it is.
 
-Adding files, choosing a preset, password protection and archives before v6 still need the full rebuild.
+A password-protected v6 archive is read through its decrypted view, and no unpacked file is written to temporary storage. The new archive gets a new file key. Its history marks are kept as they are, because the writer cannot go back in an encrypted file to set them. A password for an unencrypted archive gives a protected copy.
+
+A new file that only resembles one in the archive is stored in full. Many small additions leave many short blocks. Choose a preset to compress everything again. That needs the full rebuild, which unpacks the archive to temporary storage. Archives before v6 need it too, as do those with more than 1,000,000 operations in partial references or close to the limit of 1,048,576 blocks.
 
 ## Writer changes in 0.6.0 development
 

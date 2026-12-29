@@ -46,11 +46,13 @@ impl Job {
 // age scrypt uses r=8 and p=1. Bound memory to approximately 128 MiB for
 // the KDF, independently of the sender's machine and the archive size.
 const WORK_FACTOR: u8 = 17;
+// Unit tests derive many keys. The integration tests use the real cost.
+const WRITE_FACTOR: u8 = if cfg!(test) { 10 } else { WORK_FACTOR };
 
 pub(super) fn writer<W: Write>(out: W, job: &Job) -> Result<age::stream::StreamWriter<W>> {
     job.check()?;
     let mut recipient = age::scrypt::Recipient::new(job.password.clone().ok_or(PasswordRequired)?);
-    recipient.set_work_factor(WORK_FACTOR);
+    recipient.set_work_factor(WRITE_FACTOR);
     let enc = age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))?;
     job.check()?;
     Ok(enc.wrap_output(out)?)

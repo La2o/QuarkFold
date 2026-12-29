@@ -15,7 +15,7 @@ pub(crate) const LARGE: usize = 4 << 20;
 pub(crate) use hybrid::{RETAIN, diverse, redirect, use_window};
 mod rows;
 mod shuffle;
-pub(super) use encoder::{COMPACT_LIMIT, encode, encode_tracked, single};
+pub(super) use encoder::{COMPACT_LIMIT, Encoder, encode, encode_tracked, single};
 const V1: &[u8; 8] = b"QFAR\r\n\x1a\x01";
 pub(super) const MAGIC: &[u8; 8] = b"QFAR\r\n\x1a\x02";
 const V5: &[u8; 8] = b"QFAR\r\n\x1a\x05";

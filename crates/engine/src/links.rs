@@ -24,7 +24,11 @@ impl Job {
     }
 
     pub(super) fn reset_links(&self) {
-        self.skipped.lock().unwrap().clear();
+        self.set_links(Vec::new());
+    }
+
+    pub(super) fn set_links(&self, skipped: Vec<PathBuf>) {
+        *self.skipped.lock().unwrap() = skipped;
     }
 
     pub(super) fn skip_link(&self, path: &Path) -> Result<()> {

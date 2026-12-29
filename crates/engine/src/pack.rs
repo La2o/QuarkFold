@@ -254,6 +254,7 @@ fn build(
 ) -> Result<Summary> {
     job.options.level_for(format)?;
     job.reset_links();
+    job.unpacked.store(false, Relaxed);
     ensure!(
         job.options.links != LinkPolicy::Preserve || format.supports_links(),
         "Preserving symbolic links requires TAR or compressed TAR"
@@ -299,17 +300,28 @@ fn build(
     // An edit reads the original into a private staging area. Only the final
     // archive is published, after validating the newly encoded output.
     let workspace;
+    // Collecting twice would report every skipped link twice.
+    let added = match edits {
+        Some((_, changes)) if !changes.add.is_empty() => {
+            collect(&changes.add, Some(&output), job)?.0
+        }
+        _ => Vec::new(),
+    };
+    // Reading an archive starts a new list.
+    let mut skipped = job.skipped_links();
     let mut carried = None;
     if let Some((archive, changes)) = edits
         && v6
     {
-        carried = carry::plan(archive, changes, job)?;
+        carried = carry::plan(archive, changes, &added, job)?;
     }
     let (mut sources, index) = if let Some((_, index)) = &mut carried {
-        (Vec::new(), std::mem::take(index))
+        (added, std::mem::take(index))
     } else if let Some((archive, changes)) = edits {
         workspace = edit::workspace()?;
-        edit::plan(archive, changes, &output, workspace.path(), job)?
+        let plan = edit::plan(archive, changes, added, &output, workspace.path(), job)?;
+        skipped.extend(job.skipped_links());
+        plan
     } else {
         collect(inputs, Some(&output), job)?
     };
@@ -325,7 +337,11 @@ fn build(
         } else {
             None
         };
-    if v6 && job.options.preset == Preset::Small {
+    let preset = match &carried {
+        Some((plan, _)) => plan.preset,
+        None => job.options.preset,
+    };
+    if v6 && preset == Preset::Small {
         similar::reorder(&mut sources, job)?;
     }
     if let Some(cache) = &job.checkpoint {
@@ -375,7 +391,7 @@ fn build(
             Qf => {
                 let mut write = |out: &mut dyn Write| {
                     if let Some((plan, _)) = carried.take() {
-                        plan.write(out, job)
+                        plan.write(out, &sources, job)
                     } else if indexed {
                         v5::write(out, &sources, job, v6, pair)
                     } else {
@@ -414,6 +430,10 @@ fn build(
     if job.cancel_after_staging {
         job.cancel();
     }
+    #[cfg(test)]
+    if let Some(run) = &job.staged {
+        run();
+    }
     job.phase("Checking source files", sources.len());
     for (i, s) in sources.iter().enumerate() {
         job.check()?;
@@ -445,6 +465,7 @@ fn build(
             checked.bytes == summary.bytes && checked.count == summary.count,
             "Edited archive differs from plan"
         );
+        job.set_links(skipped);
         job.check()?;
     }
     stage.publish(&output)?;

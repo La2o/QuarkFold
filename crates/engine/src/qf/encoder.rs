@@ -753,18 +753,21 @@ impl Encoder<'_> {
     }
 
     /// Write a frame that is already compressed. Its content is needed only
-    /// if one of the next frames may refer to it.
+    /// if one of the next frames may refer to it. Keep its mark for the
+    /// patches that already do.
     pub(crate) fn carry(
         &mut self,
         kind: u8,
         payload: Vec<u8>,
         frame: &Frame,
+        retain: bool,
         content: Option<Vec<u8>>,
     ) -> io::Result<()> {
         const WAITING: usize = 16 << 20;
         self.submit()?;
         self.check()?;
         self.retained_mask = self.retained_mask << 1 | u8::from(content.is_some());
+        let retain = retain || content.is_some();
         if let Some(history) = &mut self.history {
             match content {
                 Some(raw) => drop(history.prepare_shared(&Arc::new(raw), self.plan.later_level)),
@@ -780,7 +783,7 @@ impl Encoder<'_> {
             serial: false,
             restore_overhead: 0,
             hybrid: None,
-            retain: false,
+            retain,
             level: self.plan.later_level,
             constant: None,
             raw: Arc::new(raw),
@@ -798,6 +801,15 @@ impl Encoder<'_> {
         self.parked += slot.held();
         self.pending.push_back(Some(Ok(slot)));
         Ok(())
+    }
+
+    /// Compress the content of a frame from another archive again, in a frame
+    /// of its own. Its mark stays for the patches that refer to it.
+    pub(crate) fn renew(&mut self, content: &[u8], retain: bool) -> io::Result<()> {
+        self.submit()?;
+        // Writing a full frame would submit it at once, without the mark.
+        self.buffer()?.extend_from_slice(content);
+        self.submit_marked(retain)
     }
 
     fn check(&self) -> io::Result<()> {
@@ -864,6 +876,12 @@ impl Encoder<'_> {
     }
 
     pub(crate) fn submit(&mut self) -> io::Result<()> {
+        self.submit_marked(false)
+    }
+
+    /// Submit a frame that patches may refer to, even if the history does not
+    /// keep it.
+    fn submit_marked(&mut self, retain: bool) -> io::Result<()> {
         self.part = 0;
         self.quick = None;
         self.check()?;
@@ -873,10 +891,12 @@ impl Encoder<'_> {
         if slot.raw.is_empty() {
             return Ok(());
         }
+        let mut held = false;
         let slot = if let Some(history) = &mut self.history {
             let mut slot = slot;
             let task = history.prepare_shared(&slot.raw, slot.level);
-            slot.retain = task.retain();
+            held = task.retain();
+            slot.retain = held || retain;
             slot.restore_overhead = self.restore_overhead;
             slot.hybrid = Some(task);
             slot
@@ -886,7 +906,7 @@ impl Encoder<'_> {
         if let Some(pool) = &self.pool {
             // One bit per history entry, newest in the low bit.
             const _: () = assert!(super::hybrid::WINDOW == u8::BITS as usize);
-            self.retained_mask = self.retained_mask << 1 | u8::from(slot.retain);
+            self.retained_mask = self.retained_mask << 1 | u8::from(held);
             let position = self.written + self.pending.len();
             let tx = self.finished.0.clone();
             let cache = self.checkpoint.clone();

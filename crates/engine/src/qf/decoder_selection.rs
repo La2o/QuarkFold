@@ -40,13 +40,14 @@ fn inspect(input: &mut (impl Read + Seek), (offset, frame): (u64, Frame)) -> io:
     hybrid::dependencies(input.take(u64::from(frame.packed)))
 }
 
-/// Check a frame's header against the directory. Return its kind and one bit
-/// per distance for the frames that a patch refers to.
+/// Check a frame's header against the directory. Return its kind, whether
+/// patches may refer to it, and one bit per distance for the frames that a
+/// patch refers to.
 pub(crate) fn describe(
     input: &mut (impl Read + Seek),
     offset: u64,
     frame: &Frame,
-) -> io::Result<(u8, u8)> {
+) -> io::Result<(u8, bool, u8)> {
     input.seek(SeekFrom::Start(offset))?;
     let [tag] = take(input)?;
     let mut word = || Ok::<_, io::Error>(u32::from_le_bytes(take(input)?));
@@ -59,7 +60,7 @@ pub(crate) fn describe(
     } else {
         0
     };
-    Ok((kind, sources))
+    Ok((kind, tag & RETAIN != 0, sources))
 }
 
 fn enqueue(pending: &mut BTreeSet<usize>, i: usize, mask: u8) -> io::Result<()> {
@@ -143,6 +144,11 @@ impl Selection {
                 .map(|block| Ok(block.decode()?.bytes))
                 .collect()
         })
+    }
+
+    /// Whether a frame can be read again without decoding it.
+    pub(crate) fn holds(&self, i: usize) -> bool {
+        self.verified.contains_key(&i)
     }
 
     fn store(&mut self, i: usize, bytes: Rc<Vec<u8>>) {

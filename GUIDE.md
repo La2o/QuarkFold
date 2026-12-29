@@ -215,14 +215,19 @@ quarkfold test backup.qfold
 quarkfold bench projects --extended
 ```
 
-### Remove or rename entries
+### Add, remove or rename entries
 
 ```sh
+quarkfold edit backup.qfold larger.qfold --add new-project
 quarkfold edit backup.qfold smaller.qfold --remove projects/old
 quarkfold edit backup.qfold renamed.qfold --rename projects/notes.txt projects/ideas.txt
 ```
 
-The original stays unchanged. For an unencrypted v6 archive the development version [copies the compressed blocks that stay the same](QFOLD-V6.md#edits-that-copy-compressed-blocks) and keeps the archive's compression. Add `--preset` to compress everything again instead. All other edits unpack the archive to temporary storage and rebuild it.
+The original stays unchanged. For a v6 archive the development version [copies the compressed blocks that stay the same](QFOLD-V6.md#edits-that-copy-compressed-blocks), keeps the archive's compression and compresses only what is new. An added file that equals one in the archive usually takes little space. The search for it reads at most 64 MiB of the archive's content, or twice the size of the added files if that is more, so it can miss one of many files with the same size and store it in full. A file that only resembles one in the archive is always stored in full. Add `--preset` to compress everything again instead, for example after many small additions.
+
+To replace a file or folder at the archive root, use `--remove` and `--add` with the same name in one command.
+
+With `--password` the new archive gets the same password. An edit of a protected v6 archive writes no unpacked files to temporary storage. Edits with `--preset` and edits of ZIP, 7Z and earlier QFold versions unpack all files to temporary storage without encryption and rebuild the archive. So do a few very large v6 archives. The command says so when it has done this.
 
 ### QFold matching options
 

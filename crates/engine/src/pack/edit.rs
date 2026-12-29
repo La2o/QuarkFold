@@ -13,8 +13,7 @@ pub struct Edits {
     /// Original path and new archive path, applied simultaneously.
     pub rename: Vec<(String, String)>,
     /// Compress everything again with the chosen preset. Otherwise an edit of
-    /// an unencrypted QFold v6 archive that adds nothing copies the compressed
-    /// data that stays the same.
+    /// a QFold v6 archive copies the compressed data that stays the same.
     pub recompress: bool,
 }
 
@@ -130,18 +129,15 @@ pub(super) fn workspace() -> Result<tempfile::TempDir> {
 pub(super) fn plan(
     archive: &Path,
     changes: &Edits,
+    mut sources: Vec<Source>,
     output: &Path,
     workspace: &Path,
     job: &Job,
 ) -> Result<(Vec<Source>, Index)> {
     let actions = actions(changes)?;
-    let mut sources = if changes.add.is_empty() {
-        vec![]
-    } else {
-        collect(&changes.add, Some(output), job)?.0
-    };
     let tree = workspace.join("contents");
     crate::extract(archive, &tree, job)?;
+    job.unpacked.store(true, Relaxed);
     let mut roots = fs::read_dir(&tree)?
         .map(|item| item.map(|v| v.path()))
         .collect::<io::Result<Vec<_>>>()?;

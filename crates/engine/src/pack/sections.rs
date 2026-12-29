@@ -20,18 +20,37 @@ struct Origin {
     offset: u64,
 }
 
+#[derive(Clone)]
 struct Op {
     origin: Option<Origin>,
     len: u32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Recipe {
     operations: Vec<Op>,
     pub length: u64,
 }
 
 impl Recipe {
+    pub(super) fn new() -> Self {
+        Self {
+            operations: Vec::new(),
+            length: 8,
+        }
+    }
+
+    /// Add bytes of an entry, from the given offset on.
+    pub(super) fn copy(&mut self, entry: usize, offset: u64, len: u32) {
+        let entry = entry as u64;
+        self.push(Some(Origin { entry, offset }), len);
+    }
+
+    /// Add bytes that no other entry holds.
+    pub(super) fn literal(&mut self, len: u32) {
+        self.push(None, len);
+    }
+
     fn push(&mut self, origin: Option<Origin>, len: u32) {
         if let Some(last) = self.operations.last_mut()
             && let Some(total) = last.len.checked_add(len)
@@ -64,6 +83,17 @@ impl Recipe {
         self.length = 8;
         for op in ops {
             self.push(op.origin.filter(|_| op.len >= MIN as u32), op.len);
+        }
+    }
+
+    /// Count the entries before the planned files in every reference.
+    pub(super) fn shift(&mut self, base: usize) {
+        for origin in self
+            .operations
+            .iter_mut()
+            .filter_map(|op| op.origin.as_mut())
+        {
+            origin.entry += base as u64;
         }
     }
 
@@ -176,21 +206,25 @@ fn scan_large(
     Ok(digest.map(|hash| hash.finalize().into()))
 }
 
-type Plan = (HashMap<usize, usize>, HashMap<usize, Recipe>);
+pub(super) type Plan = (HashMap<usize, usize>, HashMap<usize, Recipe>);
 
 pub(super) fn plan(sources: &[Source], job: &Job) -> Result<Plan> {
-    plan_sections(sources, job, false, false, None)
+    let options = job.options;
+    plan_sections(sources, &HashSet::new(), options, job, (false, false), None)
 }
 
+/// Plan new files. Leave out the known ones, which will not be stored.
 pub(super) fn indexed_plan(
     sources: &[Source],
+    known: &HashSet<usize>,
+    options: Options,
     job: &Job,
     v6: bool,
     pair: Option<zip_neighbors::Scans>,
 ) -> Result<Plan> {
-    let dense = v6 && job.options.preset == Preset::Small;
-    let (copies, mut recipes) =
-        plan_sections(sources, job, !job.options.thorough, v6 && !dense, pair)?;
+    let dense = v6 && options.preset == Preset::Small;
+    let modes = (!options.thorough, v6 && !dense);
+    let (copies, mut recipes) = plan_sections(sources, known, options, job, modes, pair)?;
     if dense {
         for (&i, recipe) in &mut recipes {
             job.check()?;
@@ -270,9 +304,10 @@ fn refine_edges(recipe: &mut Recipe, current: &Source, sources: &[Source]) -> Re
 
 fn plan_sections(
     sources: &[Source],
+    known: &HashSet<usize>,
+    options: Options,
     job: &Job,
-    sample: bool,
-    v6: bool,
+    (sample, v6): (bool, bool),
     pair: Option<zip_neighbors::Scans>,
 ) -> Result<Plan> {
     let mut result = HashMap::<usize, Recipe>::new();
@@ -282,7 +317,7 @@ fn plan_sections(
     // Limit each reader to 8 MiB, together at most a quarter of an
     // explicit budget. Also scale down the section index and recipe caps.
     // Running out of either only loses opportunities to save bytes.
-    let memory = job.options.memory_mib;
+    let memory = options.memory_mib;
     let (max_readers, index_limit, mut budget) = if memory == 0 {
         (4, INDEX_LIMIT, OPS_LIMIT)
     } else {
@@ -296,13 +331,13 @@ fn plan_sections(
     let mut candidates: Vec<_> = sources
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.entry.size >= TARGET as u64)
+        .filter(|(i, s)| s.entry.size >= TARGET as u64 && !known.contains(i))
         .collect();
     if candidates.len() < 2 {
         return Ok((duplicates, result));
     }
     let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(job.options.threads.min(max_readers).min(candidates.len()))
+        .num_threads(options.threads.min(max_readers).min(candidates.len()))
         .build()?;
     let mut fine = HashSet::new();
     if sample {
@@ -311,7 +346,7 @@ fn plan_sections(
         // Large jobs have room for the rolling frame search. Avoid
         // changing their frame boundaries by splitting individual files.
         let fine_bytes = if v6
-            && job.options.preset == Preset::Balanced
+            && options.preset == Preset::Balanced
             && sources
                 .iter()
                 .try_fold(0u64, |sum, s| sum.checked_add(s.entry.size))
@@ -613,7 +648,7 @@ fn edited_source_recipe_restores_full_and_selective() -> Result<()> {
     let mut job = Job::default();
     job.options.preset = Preset::Balanced;
     let (sources, _) = collect(&files, None, &job)?;
-    let (_, recipes) = indexed_plan(&sources, &job, true, None)?;
+    let (_, recipes) = indexed_plan(&sources, &HashSet::new(), job.options, &job, true, None)?;
     let recipe = &recipes[&1];
     assert!(recipe.length < edited.len() as u64 / 2);
     assert!(

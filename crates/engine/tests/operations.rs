@@ -174,7 +174,7 @@ fn small_edits_keep_similar_files_together() -> Result<()> {
     let summary = edit(&archive, &output, &changes, &job)?;
     assert_eq!(
         names(&output)?,
-        ["new.txt", "docs/a.bin", "docs/c.bin", "docs/b.txt"]
+        ["docs/a.bin", "docs/c.bin", "docs/b.txt", "new.txt"]
     );
     let out = dir.path().join("out");
     assert_eq!(extract(&output, &out, &job)?, summary);

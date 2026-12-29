@@ -1,5 +1,5 @@
 use anyhow::Result;
-use quarkfold_engine::{Job, LinkPolicy, create, extract, list, test};
+use quarkfold_engine::{Edits, Job, LinkPolicy, create, edit, extract, list, test};
 use std::{fs, path::Path};
 
 fn fixture(path: &Path, target: &str) -> Result<()> {
@@ -169,17 +169,22 @@ fn filesystem_links_can_be_rejected_skipped_or_preserved() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn zip_links_can_be_skipped_without_publishing_the_target_text() -> Result<()> {
+fn zip_with_link(path: &Path) -> Result<()> {
     use std::io::Write;
-    let tmp = tempfile::tempdir()?;
-    let archive = tmp.path().join("links.zip");
-    let mut writer = zip::ZipWriter::new(fs::File::create(&archive)?);
+    let mut writer = zip::ZipWriter::new(fs::File::create(path)?);
     let options = zip::write::FileOptions::<()>::default();
     writer.add_symlink("alias", "target", options)?;
     writer.start_file("target", options)?;
     writer.write_all(b"original")?;
     writer.finish()?;
+    Ok(())
+}
+
+#[test]
+fn zip_links_can_be_skipped_without_publishing_the_target_text() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let archive = tmp.path().join("links.zip");
+    zip_with_link(&archive)?;
     let dest = tmp.path().join("restored");
     let mut job = Job::default();
     let err = extract(&archive, &dest, &job).unwrap_err();
@@ -190,6 +195,15 @@ fn zip_links_can_be_skipped_without_publishing_the_target_text() -> Result<()> {
     assert_eq!(job.skipped_links(), [Path::new("alias")]);
     assert_eq!(fs::read(dest.join("target"))?, b"original");
     assert!(dest.join("alias").symlink_metadata().is_err());
+
+    // An edit leaves the link out of the new archive and reports it.
+    let edited = tmp.path().join("edited.zip");
+    let changes = Edits {
+        rename: vec![("target".into(), "renamed".into())],
+        ..Edits::default()
+    };
+    assert_eq!(edit(&archive, &edited, &changes, &job)?.count, 1);
+    assert_eq!(job.skipped_links(), [Path::new("alias")]);
     Ok(())
 }
 
@@ -234,5 +248,36 @@ fn junctions_are_named_and_never_followed() -> Result<()> {
     assert_eq!(fs::read(restored.join("source/readme"))?, b"include");
     assert!(restored.join("source/external").symlink_metadata().is_err());
     assert_eq!(fs::read(outside.join("separate"))?, b"exclude");
+
+    let other = tmp.path().join("other");
+    fs::write(&other, b"other")?;
+    let original = tmp.path().join("original.qfold");
+    create(&original, &[other], &job)?;
+    // Each link is reported once, whether or not the archive is rebuilt.
+    for recompress in [false, true] {
+        let output = tmp.path().join(format!("{recompress}.qfold"));
+        let changes = Edits {
+            add: inputs.to_vec(),
+            recompress,
+            ..Edits::default()
+        };
+        job.options.links = LinkPolicy::Reject;
+        assert!(edit(&original, &output, &changes, &job).is_err());
+        assert!(!output.exists());
+        job.options.links = LinkPolicy::Skip;
+        assert_eq!(edit(&original, &output, &changes, &job)?.count, 3);
+        assert_eq!(job.unpacked(), recompress);
+        assert_eq!(job.skipped_links(), skipped);
+    }
+    // Links in the archive are reported as well.
+    let original = tmp.path().join("original.zip");
+    zip_with_link(&original)?;
+    let changes = Edits {
+        add: inputs.to_vec(),
+        ..Edits::default()
+    };
+    edit(&original, &tmp.path().join("out.zip"), &changes, &job)?;
+    let all = [skipped[0].as_path(), Path::new("alias")];
+    assert_eq!(job.skipped_links(), all);
     Ok(())
 }
