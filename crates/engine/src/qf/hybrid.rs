@@ -2605,33 +2605,170 @@ mod parser_fuzz {
     use super::*;
     use std::cell::Cell;
 
+    const LEN: usize = 12288;
+    const SOURCE: usize = 8192;
+
+    /// The source at each distance. The dictionary is the whole of one.
+    type Sources = [Option<Vec<u8>>; WINDOW];
+
+    fn sources() -> Sources {
+        let mut x = 1u32;
+        std::array::from_fn(|_| {
+            Some(
+                (0..SOURCE)
+                    .map(|_| {
+                        x ^= x << 13;
+                        x ^= x >> 17;
+                        x ^= x << 5;
+                        x as u8
+                    })
+                    .collect(),
+            )
+        })
+    }
+
+    fn patch(copies: &[(u8, u32, u32)], kind: u8, literals: &[u8]) -> Vec<u8> {
+        let mut patch = (copies.len() as u16).to_le_bytes().to_vec();
+        for (distance, start, source) in copies {
+            patch.push(*distance);
+            for n in [*start, *source, MIN as u32] {
+                patch.extend(n.to_le_bytes());
+            }
+        }
+        patch.push(kind);
+        patch.extend(literals);
+        patch
+    }
+
+    /// The restored bytes and the distances that were needed for them.
+    fn restored(
+        data: &[u8],
+        mut out: Vec<u8>,
+        tail: Option<usize>,
+        sources: &Sources,
+    ) -> Option<(Vec<u8>, u8)> {
+        let observed = Cell::new(0u8);
+        let result = restore_with_tail(data, LEN, &mut out, tail, |back| {
+            let i = usize::from(back).checked_sub(1).ok_or_else(invalid)?;
+            let source = sources.get(i).and_then(Option::as_ref);
+            observed.set(observed.get() | (1 << i));
+            source.map(Vec::as_slice).ok_or_else(invalid)
+        });
+        result.is_ok().then_some((out, observed.get()))
+    }
+
+    /// Read raw literals into the end of a used buffer first, as the decoder
+    /// does for large patches. Nothing if it would not do so with this patch.
+    fn with_literals_read_first(data: &[u8], sources: &Sources) -> Option<Option<(Vec<u8>, u8)>> {
+        let header = patch_header_size([*data.first()?, *data.get(1)?]).ok()?;
+        let (table, literals) = data.split_at_checked(header)?;
+        if table.last() != Some(&0) || data.len() > LEN {
+            return None;
+        }
+        let mut out = vec![0x55; LEN];
+        out[LEN - literals.len()..].copy_from_slice(literals);
+        Some(restored(table, out, Some(literals.len()), sources))
+    }
+
+    #[test]
+    fn packed_rows_may_not_take_more_room_than_their_content() {
+        let steps = [0, 1, 0, 0, 0, b'a'].repeat(100);
+        let mut rows = (steps.len() as u32).to_le_bytes().to_vec();
+        rows.extend(zstd::bulk::compress(&steps, 1).unwrap());
+        assert!(decode_rows(&rows, 100).is_err());
+    }
+
     #[test]
     fn patch_references_match_the_restored_sources() {
-        // Two 4 KiB copies, at opposite ends of the eight-frame window.
-        let mut seed = vec![2, 0];
-        for (distance, start) in [(1, 0u32), (8, 4096)] {
-            seed.push(distance);
-            seed.extend(start.to_le_bytes());
-            seed.extend(0u32.to_le_bytes());
-            seed.extend(4096u32.to_le_bytes());
+        let sources = sources();
+        let source = |distance: usize| sources[distance - 1].as_deref().unwrap();
+        // Two copies, at opposite ends of the eight-frame window, between
+        // literals that a third frame almost holds.
+        let copies = [(1, 1000, 0), (8, 6000, 4096)];
+        let mut literals = source(3)[2000..2000 + LEN - 2 * MIN].to_vec();
+        literals[1500] ^= 1;
+        let packed = zstd::bulk::compress(&literals, 3).unwrap();
+        let shared = Compressor::with_dictionary(3, source(3))
+            .unwrap()
+            .compress(&literals)
+            .unwrap();
+        assert!(shared.len() < 100);
+        let expected = [
+            &literals[..1000],
+            &source(1)[..MIN],
+            &literals[1000..1904],
+            &source(8)[4096..],
+            &literals[1904..],
+        ]
+        .concat();
+        let full = [(1, 0, 0), (8, 4096, 4096), (5, 8192, 1)];
+        let seeds = [
+            patch(&copies, 0, &literals),
+            patch(&copies, 1, &packed),
+            patch(&copies, 1 + 3, &shared),
+            patch(&full, 0, &[]),
+        ];
+        for (seed, mask) in seeds.iter().zip([0x81, 0x81, 0x85, 0x91]) {
+            let (bytes, observed) = restored(seed, Vec::new(), None, &sources).unwrap();
+            assert!(observed == mask && (mask == 0x91 || bytes == expected));
         }
-        seed.push(0);
-        let frames: [[u8; 4096]; WINDOW] = std::array::from_fn(|i| [i as u8; 4096]);
-        crate::parser_fuzz::mutate_bytes(&seed, |data| {
-            let observed = Cell::new(0u8);
-            let mut out = Vec::new();
-            let result = restore_with(data, 8192, &mut out, |back| {
-                let i = usize::from(back).checked_sub(1).ok_or_else(invalid)?;
-                let frame = frames.get(i).ok_or_else(invalid)?;
-                observed.set(observed.get() | (1 << i));
-                Ok(frame.as_slice())
-            });
-            if result.is_ok() {
-                assert_eq!(out.len(), 8192);
-                assert_eq!(dependencies(data).unwrap(), observed.get());
-            } else {
-                assert_ne!(data, seed);
+        assert!(with_literals_read_first(&seeds[0], &sources).is_some());
+
+        crate::parser_fuzz::campaign(|rng| {
+            // Few changed patches are still valid, so keep some as they are
+            // for the move below.
+            let seed = &seeds[rng.draw(seeds.len())];
+            let data = match rng.draw(4) {
+                0 => seed.clone(),
+                _ => rng.change(seed),
+            };
+            let result = restored(&data, Vec::new(), None, &sources);
+            let mask = dependencies(data.as_slice());
+            if let Some((bytes, observed)) = &result {
+                assert_eq!(bytes.len(), LEN);
+                assert_eq!(mask.as_ref().unwrap(), observed);
             }
+            if let Some(other) = with_literals_read_first(&data, &sources) {
+                assert!(other == result);
+            }
+
+            // Move the sources, and sometimes leave one out.
+            let mut distances: [u8; WINDOW] = std::array::from_fn(|i| i as u8 + 1);
+            for i in 1..WINDOW {
+                distances.swap(i, rng.draw(i + 1));
+            }
+            if rng.draw(4) == 0 {
+                distances[rng.draw(WINDOW)] = [0, WINDOW as u8 + 1][rng.draw(2)];
+            }
+            let mut moved = Sources::default();
+            let mut known = 0u8;
+            for (i, &distance) in distances.iter().enumerate() {
+                if (1..=WINDOW as u8).contains(&distance) {
+                    known |= 1 << i;
+                    moved[usize::from(distance - 1)] = sources[i].clone();
+                }
+            }
+            let mut patch = data.clone();
+            let redirected = redirect(&mut patch, &distances).is_ok();
+            assert_eq!(redirected, mask.is_ok_and(|mask| mask & !known == 0));
+            if !redirected {
+                assert!(patch == data);
+                return;
+            }
+            let end = patch_header_size([data[0], data[1]]).unwrap() - 1;
+            for (i, (&new, &old)) in patch.iter().zip(&data).enumerate() {
+                let distance = |old: u8| distances[usize::from(old) - 1];
+                let wanted = if i == end && old > 1 {
+                    distance(old - 1) + 1
+                } else if (2..end).contains(&i) && (i - 2) % COPY_BYTES == 0 {
+                    distance(old)
+                } else {
+                    old
+                };
+                assert_eq!(new, wanted, "{i}");
+            }
+            let after = restored(&patch, Vec::new(), None, &moved);
+            assert!(after.map(|(bytes, _)| bytes) == result.map(|(bytes, _)| bytes));
         });
     }
 }

@@ -1034,6 +1034,7 @@ mod tests {
     use super::*;
 
     mod added;
+    mod parser_fuzz;
     mod protected;
     mod update;
 
@@ -1368,77 +1369,6 @@ mod tests {
             fs::remove_dir_all(&folder)?;
         }
         assert!(failed > 32, "{failed}");
-        Ok(())
-    }
-
-    #[test]
-    fn changed_recipes_are_refused_or_restore_the_same_file() -> Result<()> {
-        let entry = |name: &str, size: usize| Entry {
-            name: name.into(),
-            dir: false,
-            size: size as u64,
-        };
-        // The recipe takes 32 KiB from each of two files around a literal.
-        let first = noise(1, 65536);
-        let second = noise(2, 65536);
-        let mut seed = 65541u64.to_le_bytes().to_vec();
-        for (id, offset) in [(1u64, 0u64), (2, 512)] {
-            seed.push(1);
-            seed.extend(32768u32.to_le_bytes());
-            seed.extend(id.to_le_bytes());
-            seed.extend(offset.to_le_bytes());
-            if id == 1 {
-                seed.push(0);
-                seed.extend(5u32.to_le_bytes());
-                seed.extend(b"value");
-            }
-        }
-        let accepted = std::sync::atomic::AtomicUsize::new(0);
-        crate::parser_fuzz::mutate_bytes(&seed, |bytes| {
-            let run = || -> Result<()> {
-                let dir = tempfile::tempdir()?;
-                let archive = dir.path().join("a.qfold");
-                let mut out = Vec::new();
-                let payload = [b"x", first.as_slice(), &second, bytes].concat();
-                let frames = qf::encode(&mut out, 1, 1, payload.len() as u64, 6, |to| {
-                    Ok(to.write_all(&payload)?)
-                })?;
-                let mut records = Builder::new(4)?;
-                records.push(&entry("gone", 1), 0, Kind::File)?;
-                records.push(&entry("first", 65536), 0, Kind::File)?;
-                records.push(&entry("second", 65536), 0, Kind::File)?;
-                let n = bytes.len() as u64;
-                records.push(&entry("mixed", 65541), 0, Kind::Recipe(n))?;
-                records.finish(&mut out, &frames)?;
-                fs::write(&archive, out)?;
-                let job = Job::default();
-                let valid = crate::extract(&archive, &dir.path().join("before"), &job).is_ok();
-                for name in ["gone", "first", "second"] {
-                    let mut remove = vec!["gone".to_owned()];
-                    if name != "gone" {
-                        remove.push(name.into());
-                    }
-                    let changes = Edits {
-                        remove,
-                        ..Edits::default()
-                    };
-                    let output = dir.path().join(format!("{name}.qfold"));
-                    let result = edit(&archive, &output, &changes, &job);
-                    assert_eq!(result.is_ok(), valid, "{result:?}");
-                    if valid {
-                        let restored = dir.path().join(name);
-                        crate::extract(&output, &restored, &job)?;
-                        let before = fs::read(dir.path().join("before/mixed"))?;
-                        assert!(fs::read(restored.join("mixed"))? == before);
-                        assert!(!restored.join(name).exists());
-                    }
-                }
-                accepted.fetch_add(usize::from(valid), Relaxed);
-                Ok(())
-            };
-            run().unwrap();
-        });
-        assert!(accepted.into_inner() > 0);
         Ok(())
     }
 

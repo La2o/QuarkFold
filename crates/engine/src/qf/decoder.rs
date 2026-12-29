@@ -1188,6 +1188,14 @@ mod parser_fuzz {
         // Both transforms are bijections even for incomplete records. Start
         // from the decoded Zstd payload so mutations reach the filters.
         let seed: Vec<_> = (0..151).map(|i| (i * 137) as u8).collect();
+        for stride in [1, 2, 64, 65] {
+            let raw = seed.repeat(9);
+            let packed = zstd::bulk::compress(&shuffle::forward(&raw, stride), 1).unwrap();
+            let payload = [&[stride as u8], packed.as_slice()].concat();
+            let crc = crc32fast::hash(&raw);
+            let read = super::decode_cached(super::SHUFFLE, &payload, raw.len(), crc);
+            assert_eq!(read.is_ok(), (2..=64).contains(&stride));
+        }
         crate::parser_fuzz::mutate_bytes(&seed, |bytes| {
             let mut samples = bytes.to_vec();
             let mut scratch = vec![0x55; bytes.len() / 3];

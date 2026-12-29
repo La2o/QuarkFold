@@ -606,6 +606,8 @@ mod tests {
     use super::*;
     use ppmd_rust::Ppmd7Encoder;
 
+    mod parser_fuzz;
+
     fn decode(kind: u8, data: &[u8], n: usize, out: &mut Vec<u8>) -> io::Result<()> {
         super::decode(kind, data, n, out, &mut None, &mut None)
     }

@@ -84,3 +84,101 @@ pub(super) fn reader(mut input: BufReader<File>, job: &Job) -> Result<Box<dyn Re
     job.check()?;
     Ok(Box::new(decrypted))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use age::DecryptError;
+
+    #[test]
+    fn header_limits_come_before_the_password_step() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let input = root.path().join("private.bin");
+        // Three encrypted chunks of 64 KiB.
+        let mut state = 7u32;
+        let data: Vec<u8> = (0..150_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect();
+        fs::write(&input, &data)?;
+        let protected = |password: &str| -> Result<Job> {
+            let mut job = Job::default();
+            job.set_password(password.into())?;
+            Ok(job)
+        };
+        let job = protected("example")?;
+        let archive = root.path().join("sample.qfold");
+        create(&archive, &[input], &job)?;
+        let raw = fs::read(&archive)?;
+        let lines: Vec<_> = raw.splitn(5, |b| *b == b'\n').collect();
+        let [version, recipient, key, mac, stream] = lines[..] else {
+            panic!("Unexpected header");
+        };
+        let salt = str::from_utf8(recipient)?
+            .strip_prefix("-> scrypt ")
+            .and_then(|rest| rest.strip_suffix(" 10"))
+            .unwrap();
+        let with = |recipient: &str| [version, recipient.as_bytes(), key, mac, stream].join(&b'\n');
+        assert!(with(&format!("-> scrypt {salt} 10")) == raw);
+
+        let changed = root.path().join("changed.qfold");
+        let out = root.path().join("out");
+        let count = fs::read_dir(root.path())?.count() + 1;
+        let refused = |bytes: &[u8], job: &Job| -> Result<anyhow::Error> {
+            fs::write(&changed, bytes)?;
+            let error = extract(&changed, &out, job).unwrap_err();
+            assert_eq!(fs::read_dir(root.path())?.count(), count, "{error:#}");
+            Ok(error)
+        };
+        // The stream starts with a nonce of 16 bytes, which is checked with the header.
+        let room = 4096 - (raw.len() - stream.len() + 16) - 1;
+        let long = |n: usize| with(&format!("-> scrypt {salt} 10 {}", "a".repeat(n)));
+        let other = "Expected password-protected QFold data";
+        let oversized = "Invalid or oversized encrypted QFold header";
+        // The password step would tell the wrong password from the right one.
+        for job in [&job, &protected("wrong")?] {
+            for cost in [18, 63] {
+                let error = refused(&with(&format!("-> scrypt {salt} {cost}")), job)?;
+                assert!(
+                    matches!(
+                        error.downcast_ref(),
+                        Some(DecryptError::ExcessiveWork { required, .. }) if *required == cost
+                    ),
+                    "{error:#}"
+                );
+            }
+            let error = refused(&with(&format!("-> X25519 {salt}")), job)?;
+            assert_eq!(error.to_string(), other);
+            let error = refused(&long(room + 1), job)?;
+            assert_eq!(error.to_string(), oversized);
+            // This header is wrong as well, but not too long.
+            let error = refused(&long(room), job)?;
+            assert_ne!(error.to_string(), oversized);
+            assert!(matches!(
+                error.downcast_ref(),
+                Some(DecryptError::InvalidHeader)
+            ));
+        }
+        let error = refused(&with(&format!("-> scrypt {salt} 18")), &Job::default())?;
+        assert!(error.is::<PasswordRequired>());
+
+        // The salt, the checksum of the header and the first two chunks.
+        let start = raw.len() - stream.len();
+        let salt = version.len() + 1 + "-> scrypt ".len();
+        for at in [salt, start - 10, start + 100, start + 70_000] {
+            let mut bytes = raw.clone();
+            bytes[at] = if bytes[at] == b'A' { b'B' } else { b'A' };
+            let error = refused(&bytes, &job)?;
+            assert_eq!(error.is::<PasswordRejected>(), at == salt, "{error:#}");
+            let header = matches!(error.downcast_ref(), Some(DecryptError::InvalidMac));
+            assert_eq!(header, at == start - 10, "{error:#}");
+        }
+        extract(&archive, &out, &job)?;
+        assert!(fs::read(out.join("private.bin"))? == data);
+        Ok(())
+    }
+}

@@ -15,7 +15,7 @@ permissions:
 jobs:
   fuzz:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -27,10 +27,16 @@ jobs:
         env:
           QFOLD_FUZZ_SEED: ${{ inputs.seed || github.run_id }}
           QFOLD_FUZZ_CASES: '100000'
+          # Each of these writes, restores and edits archives.
+          QFOLD_RECIPE_CASES: '1000'
+          # The PPMd model is slow in a debug build, which it needs for its checks.
+          QFOLD_DENSE_CASES: '1000'
+          # Every reader and two edits run on each of these archives.
+          QFOLD_ARCHIVE_CASES: '250'
         run: |
-          echo "First seed $QFOLD_FUZZ_SEED, $QFOLD_FUZZ_CASES cases per target"
+          echo "First seed $QFOLD_FUZZ_SEED, $QFOLD_FUZZ_CASES cases per target, $QFOLD_RECIPE_CASES for recipes, $QFOLD_DENSE_CASES per kind of dense block, $QFOLD_ARCHIVE_CASES per structure of an archive"
           ulimit -v 2097152
-          timeout --kill-after=15s 3m cargo test --offline --locked -p quarkfold-engine --lib parser_fuzz:: -- --nocapture --test-threads=1
+          timeout --kill-after=15s 15m cargo test --offline --locked -p quarkfold-engine --lib parser_fuzz:: -- --nocapture --test-threads=1
       - name: Check archive readers and failed extraction cleanup
         env:
           QFOLD_FUZZ_SEED: ${{ inputs.seed || github.run_id }}

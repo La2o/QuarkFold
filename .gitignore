@@ -8,4 +8,3 @@ artifacts/
 .avalonia-build-tasks/
 target/
 __pycache__/
-vendor/ppmd-turbo/Cargo.lock
