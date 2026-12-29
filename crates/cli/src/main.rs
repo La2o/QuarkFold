@@ -1,7 +1,11 @@
 use anyhow::{Context, ensure};
 use clap::{Parser, Subcommand, ValueEnum};
 use quarkfold_engine::{self as engine, Format, Job, Preset};
-use std::{path::PathBuf, sync::Arc, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
 use zeroize::Zeroizing;
 
 #[derive(Parser)]
@@ -19,18 +23,18 @@ struct Args {
     /// Maximum worker count for QuarkFold, ZIP and Zstandard creation
     #[arg(long,global=true,value_parser=clap::value_parser!(u32).range(1..=64))]
     threads: Option<u32>,
-    /// Request all available CPU threads (up to 64) for create, edit, repack and bench.
+    /// Request all available CPU threads (up to 64) for create, edit, update, repack and bench.
     /// Codec, input size and QFold memory limits still apply.
     #[arg(long, global = true, conflicts_with = "threads")]
     max_threads: bool,
     /// QFold worker memory target in MiB (64-65536). Total process memory can be higher.
     #[arg(long, global=true, value_parser=clap::value_parser!(u32).range(64..=65536))]
     memory_mib: Option<u32>,
-    /// Prompt privately for a ZIP, 7Z or QFold password on create, edit, repack, list, test or extract.
+    /// Prompt privately for a ZIP, 7Z or QFold password on create, edit, update, repack, list, test or extract.
     /// ZIP filenames remain visible. Never put the password on the command line.
     #[arg(long, global = true)]
     password: bool,
-    /// Link handling for create, extract and repack. Preserve supports relative TAR symlinks to regular files.
+    /// Link handling for create, update, extract and repack. Preserve supports relative TAR symlinks to regular files.
     #[arg(long, global = true, value_enum)]
     links: Option<Links>,
 }
@@ -68,22 +72,47 @@ enum Action {
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
     },
-    /// Edit ZIP, 7Z or QFold into a new archive.
+    /// Edit ZIP, 7Z or QFold into a new archive, or in place.
     /// Edits of a QFold v6 archive copy unchanged compressed data and compress only what is new.
     /// Other archives need temporary space for all unpacked files, also if they are password-protected.
     /// So does --preset, which compresses everything again.
     Edit {
         archive: PathBuf,
-        output: PathBuf,
+        #[arg(required_unless_present = "in_place")]
+        output: Option<PathBuf>,
+        /// Change the archive itself. The previous one stays beside it under a new name.
+        #[arg(long, conflicts_with = "output")]
+        in_place: bool,
         /// Add a file or folder at the archive root. Repeat for more.
         #[arg(long)]
         add: Vec<PathBuf>,
+        /// Add a file or folder under an exact archive path, using forward slashes.
+        #[arg(long,num_args=2,value_names=["PATH","NAME"],action=clap::ArgAction::Append)]
+        add_as: Vec<String>,
         /// Remove an archive path and its descendants.
         #[arg(long)]
         remove: Vec<String>,
         /// Rename a file or directory by archive path, using forward slashes.
         #[arg(long,num_args=2,value_names=["FROM","TO"],action=clap::ArgAction::Append)]
         rename: Vec<String>,
+    },
+    /// Update a QFold v6 archive with the new and changed files of the folder it was made from.
+    /// Files of the same size and date count as unchanged and are not compressed again.
+    /// The previous archive stays beside the new one under a new name.
+    Update {
+        archive: PathBuf,
+        /// The folder, or everything that the archive was made from
+        #[arg(required = true, value_name = "FOLDER")]
+        sources: Vec<PathBuf>,
+        /// Also delete files from the archive that are gone from the folder
+        #[arg(long)]
+        delete: bool,
+        /// Only show what would change
+        #[arg(long)]
+        dry_run: bool,
+        /// Also compare the content of files with the same size and date
+        #[arg(long)]
+        exact: bool,
     },
     /// Convert an archive to a new one with another format or --preset, and compare the sizes.
     /// Needs temporary space for all unpacked files, also if they are password-protected.
@@ -157,7 +186,7 @@ fn prompt_password(
             );
             (output, true)
         }
-        Action::Edit { archive, .. } => (archive, true),
+        Action::Edit { archive, .. } | Action::Update { archive, .. } => (archive, true),
         Action::Repack { output, .. } => (output, true),
         Action::List { archive } | Action::Test { archive } | Action::Extract { archive, .. } => {
             (archive, false)
@@ -168,7 +197,9 @@ fn prompt_password(
         | Action::Bench { .. }
         | Action::Split { .. }
         | Action::Join { .. } => {
-            anyhow::bail!("Use --password only with create, edit, repack, list, test or extract.")
+            anyhow::bail!(
+                "Use --password only with create, edit, update, repack, list, test or extract."
+            )
         }
     };
     let format = if creating {
@@ -224,7 +255,16 @@ impl Args {
             Some(Level::Fast) => Preset::Fast,
             Some(Level::Small) => Preset::Small,
             None => match &self.action {
-                Action::Edit { output, .. }
+                Action::Edit {
+                    output: Some(output),
+                    ..
+                }
+                | Action::Edit {
+                    archive: output, ..
+                }
+                | Action::Update {
+                    archive: output, ..
+                }
                 | Action::Repack { output, .. }
                 | Action::Create {
                     auto: false,
@@ -255,9 +295,12 @@ fn main() -> anyhow::Result<()> {
         ensure!(
             matches!(
                 args.action,
-                Action::Create { .. } | Action::Extract { .. } | Action::Repack { .. }
+                Action::Create { .. }
+                    | Action::Update { .. }
+                    | Action::Extract { .. }
+                    | Action::Repack { .. }
             ),
-            "--links applies to create, extract and repack."
+            "--links applies to create, update, extract and repack."
         );
         job.options.links = match links {
             Links::Reject => engine::LinkPolicy::Reject,
@@ -283,10 +326,11 @@ fn main() -> anyhow::Result<()> {
                 &args.action,
                 Action::Create { .. }
                     | Action::Edit { .. }
+                    | Action::Update { .. }
                     | Action::Repack { .. }
                     | Action::Bench { .. }
             ),
-            "--max-threads applies to create, edit, repack and bench."
+            "--max-threads applies to create, edit, update, repack and bench."
         );
         job.options.threads = engine::Options::max_threads();
     } else if let Some(n) = args.threads {
@@ -311,6 +355,9 @@ fn main() -> anyhow::Result<()> {
     if let Action::Bench { extended, .. } = &args.action {
         job.options.extended_benchmark = *extended;
     }
+    if let Action::Update { exact, .. } = &args.action {
+        job.options.compare_contents = *exact;
+    }
     if let Action::Create {
         resume: Some(path),
         output,
@@ -324,7 +371,7 @@ fn main() -> anyhow::Result<()> {
         job.use_checkpoints(path)?;
     }
     if args.password {
-        if let Action::Edit { archive, .. } = &args.action {
+        if let Action::Edit { archive, .. } | Action::Update { archive, .. } = &args.action {
             eprintln!(
                 "{}",
                 edit_notice(Format::for_creation(archive)?, recompress)
@@ -357,6 +404,48 @@ fn main() -> anyhow::Result<()> {
             error
         }
     })
+}
+
+/// Follows the archive's own name in the names of the previous ones.
+const BEFORE_EDIT: &str = " - before edit";
+
+/// A free name beside the archive for the one that an edit replaces.
+fn backup_name(archive: &Path) -> anyhow::Result<PathBuf> {
+    let stem = archive.file_stem().context("Missing archive name")?;
+    let extension = archive.extension().unwrap_or_default().to_string_lossy();
+    // Windows counts UTF-16 units, other systems count bytes.
+    let length = |name: &str| {
+        if cfg!(windows) {
+            name.encode_utf16().count()
+        } else {
+            name.len()
+        }
+    };
+    Ok((1..)
+        .map(|n| {
+            let mut end = BEFORE_EDIT.to_owned();
+            if n > 1 {
+                end += &format!(" {n}");
+            }
+            end += &format!(".{extension}");
+            let mut name = stem.to_string_lossy().into_owned();
+            while length(&name) + length(&end) > 255 && name.pop().is_some() {}
+            archive.with_file_name(name + &end)
+        })
+        .find(|path| path.symlink_metadata().is_err())
+        .expect("an unused number"))
+}
+
+fn edit_in_place(
+    archive: &Path,
+    changes: &engine::Edits,
+    expected: &engine::FileStamp,
+    job: &Job,
+) -> anyhow::Result<engine::Summary> {
+    let backup = backup_name(archive)?;
+    let summary = engine::edit_in_place(archive, &backup, changes, expected, job)?;
+    println!("The previous archive is now {}", backup.display());
+    Ok(summary)
 }
 
 fn run(action: Action, recompress: bool, job: &Job) -> anyhow::Result<()> {
@@ -398,23 +487,93 @@ fn run(action: Action, recompress: bool, job: &Job) -> anyhow::Result<()> {
         Action::Edit {
             archive,
             output,
+            in_place: _,
             add,
+            add_as,
             remove,
             rename,
         } => {
+            let pairs = |list: Vec<String>| list.as_chunks::<2>().0.to_vec().into_iter();
             let changes = engine::Edits {
                 add,
-                add_as: vec![],
+                add_as: pairs(add_as)
+                    .map(|[path, name]| (path.into(), name))
+                    .collect(),
                 remove,
                 recompress,
-                rename: rename
-                    .as_chunks::<2>()
-                    .0
-                    .iter()
-                    .map(|pair| (pair[0].clone(), pair[1].clone()))
-                    .collect(),
+                rename: pairs(rename).map(|[from, to]| (from, to)).collect(),
+                ..engine::Edits::default()
             };
-            engine::edit(&archive, &output, &changes, job)?
+            if let Some(output) = output {
+                engine::edit(&archive, &output, &changes, job)?
+            } else {
+                let stamp = engine::FileStamp::of(&archive)
+                    .with_context(|| archive.display().to_string())?;
+                edit_in_place(&archive, &changes, &stamp, job)?
+            }
+        }
+        Action::Update {
+            archive,
+            sources,
+            delete,
+            dry_run,
+            ..
+        } => {
+            let stamp =
+                engine::FileStamp::of(&archive).with_context(|| archive.display().to_string())?;
+            let changes = engine::changes(&archive, &sources, job)?;
+            if dry_run {
+                let lists = [
+                    ('+', &changes.added),
+                    ('*', &changes.changed),
+                    ('-', &changes.removed),
+                ];
+                for (mark, names) in lists {
+                    for name in names {
+                        println!("{mark} {name}");
+                    }
+                }
+            }
+            println!(
+                "{} new | {} changed | {} gone from the folder | {} unchanged",
+                changes.added.len(),
+                changes.changed.len(),
+                changes.removed.len(),
+                changes.unchanged
+            );
+            let stem = archive.file_stem().unwrap_or_default().to_string_lossy();
+            let previous = format!("{stem}{BEFORE_EDIT}");
+            let others = changes.not_compared.iter();
+            let others: Vec<_> = others.filter(|n| !n.starts_with(&previous)).collect();
+            for name in &others {
+                println!("Not in the archive: {name}");
+            }
+            if !delete && !changes.removed.is_empty() {
+                println!("What is gone from the folder stays in the archive without --delete.");
+            }
+            if dry_run {
+                return Ok(());
+            }
+            if changes.is_empty(delete) {
+                println!(
+                    "{}",
+                    if others.is_empty() {
+                        "The archive is up to date."
+                    } else {
+                        "What the archive holds is up to date. Add the rest with edit --add."
+                    }
+                );
+                return Ok(());
+            }
+            // The edit starts a new list.
+            for path in &changes.skipped_links {
+                eprintln!("Skipped link {}", path.display());
+            }
+            let edits = engine::Edits {
+                recompress,
+                ..changes.edits(delete)
+            };
+            edit_in_place(&archive, &edits, &stamp, job)?
         }
         Action::Repack { archive, output } => {
             let format = Format::for_creation(&output)?;
@@ -670,6 +829,93 @@ mod tests {
     }
 
     #[test]
+    fn edits_need_an_output_or_the_choice_to_edit_in_place() {
+        let edit = |more: &[&str]| {
+            let start = ["qf", "edit", "a.zip", "--remove", "x"];
+            Args::try_parse_from(start.iter().chain(more))
+        };
+        assert!(edit(&[]).is_err());
+        assert!(edit(&["b.zip"]).is_ok());
+        assert!(edit(&["--in-place"]).is_ok());
+        assert!(edit(&["b.zip", "--in-place"]).is_err());
+        assert!(Args::try_parse_from(["qf", "update", "a.qfold"]).is_err());
+    }
+
+    #[test]
+    fn updates_and_edits_in_place_keep_each_previous_archive() -> anyhow::Result<()> {
+        use std::fs;
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("data");
+        fs::create_dir(&folder)?;
+        fs::write(folder.join("old.txt"), b"old")?;
+        fs::write(folder.join("same.txt"), b"same")?;
+        let archive = dir.path().join("a.b.qfold");
+        let paths = [&archive, &folder].map(|p| p.to_str().unwrap());
+        let start = |argv: &[&str]| -> anyhow::Result<()> {
+            let args = Args::try_parse_from(std::iter::once(&"qf").chain(argv))?;
+            run(args.action, false, &Job::default())
+        };
+        start(&["create", paths[0], paths[1]])?;
+        let first = fs::read(&archive)?;
+        let update = ["update", paths[0], paths[1]];
+        start(&update)?;
+        fs::remove_file(folder.join("old.txt"))?;
+        fs::write(folder.join("new.txt"), b"new")?;
+        start(&[&update[..], &["--dry-run"]].concat())?;
+        assert_eq!(fs::read(&archive)?, first);
+        assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+
+        let names = || -> anyhow::Result<Vec<String>> {
+            let list = engine::list(&archive, &Job::default())?.into_iter();
+            let mut names: Vec<_> = list.map(|entry| entry.name).collect();
+            names.sort();
+            Ok(names)
+        };
+        start(&update)?;
+        let all = ["data", "data/new.txt", "data/old.txt", "data/same.txt"];
+        assert_eq!(names()?, all);
+        let backup = dir.path().join("a.b - before edit.qfold");
+        assert_eq!(fs::read(&backup)?, first);
+        let second = fs::read(&archive)?;
+        start(&[&update[..], &["--delete"]].concat())?;
+        assert_eq!(names()?, ["data", "data/new.txt", "data/same.txt"]);
+        assert_eq!(fs::read(&backup)?, first);
+        let backup = dir.path().join("a.b - before edit 2.qfold");
+        assert_eq!(fs::read(backup)?, second);
+
+        let new = folder.join("new.txt");
+        let new = new.to_str().unwrap();
+        start(&[
+            "edit",
+            paths[0],
+            "--in-place",
+            "--add-as",
+            new,
+            "data/two/copy",
+        ])?;
+        let all = ["data", "data/new.txt", "data/same.txt", "data/two/copy"];
+        assert_eq!(names()?, all);
+        assert!(dir.path().join("a.b - before edit 3.qfold").is_file());
+        Ok(())
+    }
+
+    #[test]
+    fn long_names_leave_room_for_the_name_of_the_previous_archive() -> anyhow::Result<()> {
+        for n in [10, 235, 240, 249] {
+            let dir = tempfile::tempdir()?;
+            let archive = dir.path().join(format!("{}.qfold", "x".repeat(n)));
+            for end in [" - before edit.qfold", " - before edit 2.qfold"] {
+                let backup = backup_name(&archive)?;
+                let name = backup.file_name().unwrap().to_str().unwrap();
+                assert_eq!(name.len(), 255.min(n + end.len()));
+                assert!(name.ends_with(end), "{name}");
+                std::fs::write(&backup, b"previous")?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn password_is_an_opt_in_flag_without_a_value() {
         assert!(
             !Args::try_parse_from(["qf", "list", "a.zip"])
@@ -712,6 +958,7 @@ mod tests {
                 2,
             ),
             (vec!["qf", "repack", "--password", "a.zip", "b.qfold"], 2),
+            (vec!["qf", "update", "--password", "a.qfold", "c"], 2),
             (vec!["qf", "test", "a.qfold", "--password"], 1),
             (vec!["qf", "test", "demo.cb7", "--password"], 1),
             (vec!["qf", "extract", "--password", "a.zip", "out"], 1),

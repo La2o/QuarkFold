@@ -73,6 +73,12 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 - [ ] Close the gap to Fast. Profile serial decoding, Mozilla, and text reconstruction and reusable workspaces on Webster. Reduce peak memory on Webster under Linux. Measure isolated creation cost across all groups before selecting a writer.
 - [ ] Reduce the v7 recovery gap to standalone v6 on nine of ten real patch targets.
 
+## Development · Edits in place and updated backups
+
+- [x] [Change an archive under its own name](GUIDE.md#add-remove-or-rename-entries) from the command line. The new archive is verified before it takes the name, and the previous one keeps a second name. Tests cancel at every step, change the archive meanwhile, keep it open in another program and make the swap fail with and without hard links.
+- [x] [Update a v6 backup from its folder](GUIDE.md#update-a-backup). Compare the result with a new archive of the same folder and check that blocks without changed files are copied.
+- [ ] Offer both in the app. Test the swap on a real FAT drive and after a power loss. Copy other access rights on Windows, where an edit in place refuses such archives now.
+
 ## Development · Faster edits
 
 - [x] [Remove and rename entries without a full rebuild](benchmarks/fast-remove/README.md). Blocks that stay the same are copied in their compressed form. Removing one file from six Balanced archives takes 1.6 instead of 11.0 seconds together, and from six Small archives 6.4 instead of 69.6 seconds. The new archive is still verified before it is saved. The format did not change.

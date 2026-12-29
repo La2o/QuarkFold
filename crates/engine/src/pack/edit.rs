@@ -10,9 +10,13 @@ pub struct Edits {
     pub add: Vec<PathBuf>,
     /// A file or folder on disk and its exact path in the archive, with forward slashes.
     pub add_as: Vec<(PathBuf, String)>,
+    /// A folder on disk and its exact path in the archive. Stores the folder
+    /// without its contents, or its present date if the archive has it already.
+    pub folders: Vec<(PathBuf, String)>,
     /// Exact paths, with forward slashes. Directories include their descendants.
     pub remove: Vec<String>,
-    /// Original path and new archive path, applied simultaneously.
+    /// Original path and new archive path, applied simultaneously. Edits below
+    /// a renamed folder use the original path too.
     pub rename: Vec<(String, String)>,
     /// Compress everything again with the chosen preset. Otherwise an edit of
     /// a QFold v6 archive copies the compressed data that stays the same.
@@ -23,7 +27,9 @@ pub(super) type Actions<'a> = HashMap<&'a str, Option<&'a str>>;
 
 pub(super) fn actions(changes: &Edits) -> Result<Actions<'_>> {
     let mut actions = HashMap::new();
-    for (_, name) in &changes.rename {
+    let added = changes.add_as.iter().chain(&changes.folders);
+    let names = changes.rename.iter().map(|(_, name)| name);
+    for name in names.chain(added.map(|(_, name)| name)) {
         // Longer parts could be written, but never extracted again.
         ensure!(
             name.split('/')
@@ -45,7 +51,7 @@ pub(super) fn actions(changes: &Edits) -> Result<Actions<'_>> {
     for path in actions.keys() {
         for (n, _) in path.match_indices('/') {
             ensure!(
-                !actions.contains_key(&path[..n]),
+                !matches!(actions.get(&path[..n]), Some(None)),
                 "Overlapping edits for {path}"
             );
         }
@@ -70,16 +76,59 @@ pub(super) fn relocate(
     actions: &Actions<'_>,
     missing: &mut HashSet<&str>,
 ) -> Option<String> {
-    let prefix = name
-        .match_indices('/')
-        .map(|(n, _)| n)
-        .chain([name.len()])
-        .find(|&n| actions.contains_key(&name[..n]));
+    // The edit of the entry itself or of its nearest folder counts.
+    let mut prefix = None;
+    for n in name.match_indices('/').map(|(n, _)| n).chain([name.len()]) {
+        if actions.contains_key(&name[..n]) {
+            missing.remove(&name[..n]);
+            prefix = Some(n);
+        }
+    }
     let Some(n) = prefix else {
         return Some(name.to_owned());
     };
-    missing.remove(&name[..n]);
     actions[&name[..n]].map(|to| format!("{to}{}", &name[n..]))
+}
+
+/// The entries that an edit adds.
+pub(super) fn added(changes: &Edits, output: Option<&Path>, job: &Job) -> Result<Vec<Source>> {
+    let mut sources = Vec::new();
+    for (path, name) in &changes.folders {
+        job.check()?;
+        let metadata = path
+            .symlink_metadata()
+            .with_context(|| path.display().to_string())?;
+        ensure!(
+            metadata.is_dir() && !links::is_link(&metadata),
+            "Unexpected file type or link: {}",
+            path.display()
+        );
+        sources.push(Source {
+            path: path.clone(),
+            entry: Entry {
+                name: name.clone(),
+                size: 0,
+                dir: true,
+            },
+            metadata,
+            link: None,
+            mode: None,
+            unpacked: false,
+        });
+    }
+    if !changes.add.is_empty() || !changes.add_as.is_empty() {
+        let root = changes.add.iter().map(|path| (path, None));
+        let places = changes.add_as.iter();
+        let places = places.map(|(path, name)| (path, Some(name.as_str())));
+        sources.extend(collect_as(root.chain(places), output, job)?.0);
+    }
+    Ok(sources)
+}
+
+/// Archive paths whose folder entry an added one replaces.
+pub(super) fn folders(changes: &Edits) -> HashSet<&str> {
+    let names = changes.folders.iter();
+    names.map(|(_, name)| name.as_str()).collect()
 }
 
 pub(super) fn check_tree<'a>(
@@ -106,11 +155,12 @@ pub(super) fn check_tree<'a>(
 }
 
 pub fn edit(archive: &Path, output: &Path, changes: &Edits, job: &Job) -> Result<Summary> {
-    if let Some((path, name)) = changes.add_as.first() {
-        anyhow::bail!("Cannot add {} as {name} yet", path.display());
-    }
     ensure!(
-        !changes.add.is_empty() || !changes.remove.is_empty() || !changes.rename.is_empty(),
+        !changes.add.is_empty()
+            || !changes.add_as.is_empty()
+            || !changes.folders.is_empty()
+            || !changes.remove.is_empty()
+            || !changes.rename.is_empty(),
         "Choose at least one change"
     );
     let format = Format::for_creation(output)?;
@@ -131,13 +181,18 @@ pub fn edit(archive: &Path, output: &Path, changes: &Edits, job: &Job) -> Result
 }
 
 pub(crate) fn workspace() -> Result<tempfile::TempDir> {
+    Ok(workspace_in(&tempfile::env::temp_dir())?)
+}
+
+/// A new folder that only this user can open.
+pub(super) fn workspace_in(folder: &Path) -> io::Result<tempfile::TempDir> {
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(fs::Permissions::from_mode(0o700));
     }
-    Ok(builder.prefix("quarkfold-edit-").tempdir()?)
+    builder.prefix("quarkfold-edit-").tempdir_in(folder)
 }
 
 pub(super) fn plan(
@@ -162,9 +217,12 @@ pub(super) fn plan(
         collect(&roots, None, job)?.0
     };
     let mut missing = names(&actions);
+    let folders = folders(changes);
     for mut source in existing {
         source.mode = modes.get(&fold(&source.entry.name)).copied();
-        if let Some(name) = relocate(&source.entry.name, &actions, &mut missing) {
+        if let Some(name) = relocate(&source.entry.name, &actions, &mut missing)
+            && !(source.entry.dir && folders.contains(name.as_str()))
+        {
             source.entry.name = name;
             sources.push(source);
         }

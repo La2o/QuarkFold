@@ -285,6 +285,9 @@ pub struct Options {
     /// Override a preset only for this output format. None keeps automatic tuning.
     pub custom_level: Option<(Format, u32)>,
     pub links: LinkPolicy,
+    /// Also read the content when looking for changed files. Otherwise the same
+    /// size and date are enough.
+    pub compare_contents: bool,
     /// Include 7Z, XZ and Bzip2 in comparisons. These can take much longer.
     pub extended_benchmark: bool,
     pub qfold_mode: QfoldMode,
@@ -307,6 +310,7 @@ impl Default for Options {
         Self {
             custom_level: None,
             links: LinkPolicy::Reject,
+            compare_contents: false,
             extended_benchmark: false,
             qfold_mode: QfoldMode::Auto,
             thorough: false,

@@ -225,9 +225,26 @@ quarkfold edit backup.qfold renamed.qfold --rename projects/notes.txt projects/i
 
 The original stays unchanged. For a v6 archive the development version [copies the compressed blocks that stay the same](QFOLD-V6.md#edits-that-copy-compressed-blocks), keeps the archive's compression and compresses only what is new. An added file that equals one in the archive usually takes little space. The search for it reads at most 64 MiB of the archive's content, or twice the size of the added files if that is more, so it can miss one of many files with the same size and store it in full. A file that only resembles one in the archive is always stored in full. Add `--preset` to compress everything again instead, for example after many small additions.
 
-To replace a file or folder at the archive root, use `--remove` and `--add` with the same name in one command.
+To replace a file or folder at the archive root, use `--remove` and `--add` with the same name in one command. The development version also has `--add-as PATH NAME`, which adds a file or folder under an exact archive path.
+
+With `--in-place` instead of a second archive, the development version changes the archive itself. The new archive is complete and verified before it takes the name. The previous one stays beside it, for example as `backup - before edit.qfold`, until you delete it. If the archive changes in the meantime or another program keeps it open, nothing is replaced. After a crash or power loss, a folder named `quarkfold-edit-` and some letters can stay beside the archive. Delete it when no edit is running.
+
+On Windows the new archive gets the access rights of a new file in its folder. An archive with other rights is refused, because more people could read the new one. This includes archives that were moved here from a folder with other rights. To edit such an archive in place, set the rights for the folder and let the archive inherit them. On Linux and macOS it keeps its permissions and its group. If the group cannot be kept, it gets no rights. Linux access lists are kept as well, those of macOS are not.
 
 With `--password` the new archive gets the same password. An edit of a protected v6 archive writes no unpacked files to temporary storage. Edits with `--preset` and edits of ZIP, 7Z and earlier QFold versions unpack all files to temporary storage without encryption and rebuild the archive. So do a few very large v6 archives. The command says so when it has done this.
+
+### Update a backup
+
+```sh
+quarkfold update backup.qfold projects --dry-run
+quarkfold update backup.qfold projects
+```
+
+The development version compares a v6 archive with the folder it was made from and stores only what is new or changed. The previous archive stays beside the new one, as with `--in-place`. Files that are gone from the folder stay in the archive unless you add `--delete`.
+
+Files of the same size and date count as unchanged. Dates are compared in whole seconds. Add `--exact` to compare the content of these files as well. A changed file is stored in full.
+
+The folder stands for the only folder at the top of the archive, also under another name. If the archive has several entries at the top, choose the folder that holds all of them. What else is in that folder is listed as not in the archive and left out. Add it once with `edit --add` to include it in later updates. A missing or empty folder is an error and never counts as deleted files. If a file or folder has become a link, `--links skip` keeps what the archive has in its place. A new date of a folder alone is no reason for an update, but it is stored with the next one.
 
 ### Convert an archive
 

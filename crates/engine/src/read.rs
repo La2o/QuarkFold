@@ -14,6 +14,8 @@ mod zip_member;
 #[cfg(windows)]
 mod zone;
 pub(crate) use kept::{Kept, Lost, Mark};
+#[cfg(windows)]
+pub(crate) use zone::copy_mark;
 
 #[cfg(all(windows, feature = "v7-lab"))]
 pub(crate) fn lab_marked_archive(path: &Path) -> Result<(File, impl Fn(&Path) -> Result<File>)> {

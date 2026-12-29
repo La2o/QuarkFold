@@ -129,12 +129,26 @@ pub(super) const ENGINE: &[&str] = &[
     "Choose at least one change",
     "Edit requires matching ZIP, 7Z or .qfold input and output",
     "Edited archive differs from plan",
+    "{0} has changed since it was opened. Open it again.",
+    "{0} is a link. Choose the file or folder it points to.",
+    "{0} is write-protected. Remove the protection or save a new archive.",
+    "Only current .qfold archives can be updated. {0} has another format.",
+    "{0} is in the archive, but not in {1}. Choose the folder that the archive was made from.",
+    "{0} is in the archive, but not among the chosen files and folders",
+    "{0} is empty, but the archive holds files from it. Check that its drive is connected.",
+    "{0} has another name than the folder in the archive, but contains one called {1}. Choose that one or rename the outer folder.",
+    "{0} has other access rights than a new file in its folder, and an edit in place cannot keep them. Save a new archive or adjust the rights.",
 ];
 
 /// Engine context, recognized only in front of its cause.
 pub(super) const ENGINE_CONTEXT: &[&str] = &[
     "Cannot repair stripe {0}",
     "Cannot restore symbolic link {0}",
+    "Cannot create files in {0}",
+    "Cannot replace {0}",
+    "Cannot remove {0}",
+    "Cannot keep the previous archive as {0}",
+    "The archive is now at {0}",
     "Scanning {0}",
     "Reading {0}",
     "Restoring {0}",

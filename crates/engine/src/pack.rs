@@ -74,14 +74,29 @@ fn scan_link(path: &Path, meta: &fs::Metadata, job: &Job) -> Result<Option<Strin
 }
 
 fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<Source>, Index)> {
+    collect_as(inputs.iter().map(|path| (path, None)), output, job)
+}
+
+/// An input can have another path in the archive than its own name.
+fn collect_as<'a>(
+    inputs: impl IntoIterator<Item = (&'a PathBuf, Option<&'a str>)>,
+    output: Option<&Path>,
+    job: &Job,
+) -> Result<(Vec<Source>, Index)> {
     job.check()?;
     let mut index = Index::default();
     let mut sources = Vec::new();
-    for input in inputs {
+    for (input, place) in inputs {
         let initial = input
             .symlink_metadata()
             .with_context(|| input.display().to_string())?;
         let root = if links::is_link(&initial) {
+            // Skipping it would lose the entry that it was to replace.
+            ensure!(
+                place.is_none() || job.options.links != LinkPolicy::Skip,
+                "{} is a link. Choose the file or folder it points to.",
+                input.display()
+            );
             // Canonicalizing the last component would follow it before policy
             // validation. Resolve only the directory chosen by the user.
             let absolute = std::path::absolute(input)?;
@@ -122,10 +137,15 @@ fn collect(inputs: &[PathBuf], output: Option<&Path>, job: &Job) -> Result<(Vec<
                 None
             };
             let name = path
-                .strip_prefix(parent)?
+                .strip_prefix(if place.is_some() { &root } else { parent })?
                 .to_str()
                 .context("Filename is not UTF-8")?
                 .replace(std::path::MAIN_SEPARATOR, "/");
+            let name = match place {
+                Some(place) if name.is_empty() => place.to_owned(),
+                Some(place) => format!("{place}/{name}"),
+                None => name,
+            };
             let dir = meta.is_dir() && link.is_none();
             let entry = Entry {
                 name,
@@ -316,10 +336,8 @@ fn build(
     let workspace;
     // Collecting twice would report every skipped link twice.
     let added = match edits {
-        Some((_, changes)) if !changes.add.is_empty() => {
-            collect(&changes.add, Some(&output), job)?.0
-        }
-        _ => Vec::new(),
+        Some((_, changes)) => edit::added(changes, Some(&output), job)?,
+        None => Vec::new(),
     };
     // Reading an archive starts a new list.
     let mut skipped = job.skipped_links();

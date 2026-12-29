@@ -597,6 +597,54 @@ fn known(
     Ok(known)
 }
 
+/// Compare files of an archive with files on disk, byte by byte. Return the
+/// entry numbers of those that differ.
+pub(super) fn different(
+    file: Box<dyn ReadSeek>,
+    records: &[Record],
+    frames: Vec<Frame>,
+    mut files: Vec<(usize, &Path)>,
+    job: &Job,
+) -> Result<HashSet<usize>> {
+    let mut blocks = Blocks::new(file, frames, job)?;
+    job.phase("Comparing files", files.len());
+    job.done.store(0, Relaxed);
+    let sizes = files.iter().map(|&(i, _)| records[i].entry.size);
+    job.total.store(sizes.sum(), Relaxed);
+    let content = |i: usize| match records[i].kind {
+        Kind::Copy(source) => &records[source],
+        _ => &records[i],
+    };
+    // In the order of the payload, neighbors share a decoded frame.
+    files.sort_by_key(|&(i, _)| content(i).offset);
+    let mut different = HashSet::new();
+    for (n, (i, path)) in files.into_iter().enumerate() {
+        let Record { entry, offset, .. } = content(i);
+        job.file_item(n, &records[i].entry.name, entry.size);
+        let parts = match records[i].kind {
+            Kind::Recipe(length) => {
+                parts(&operations(&mut blocks, records, i, length, job)?, records)
+            }
+            _ => vec![(0, *offset..offset + entry.size)],
+        };
+        let stored = Stored {
+            size: entry.size,
+            parts,
+            place: i,
+            recipe: None,
+        };
+        let (mut budget, mut compared) = (u64::MAX, 0);
+        let equal = blocks
+            .equals(&stored, &[], path, &mut budget, &mut compared, job)
+            .with_context(|| format!("Reading {}", path.display()))?;
+        if !equal {
+            different.insert(i);
+        }
+        job.done.fetch_add(entry.size - compared, Relaxed);
+    }
+    Ok(different)
+}
+
 /// The most frames that the new archive can have.
 fn most_frames(steps: &[Step], added: &[Source]) -> u64 {
     const LARGE: u64 = qf::LARGE as u64;
@@ -644,10 +692,14 @@ pub(super) fn plan(
     let dir = Directory::load(&mut file, job)?;
     let actions = edit::actions(changes)?;
     let mut missing = edit::names(&actions);
+    let folders = edit::folders(changes);
     let names: Vec<_> = dir
         .records
         .iter()
-        .map(|r| edit::relocate(&r.entry.name, &actions, &mut missing))
+        .map(|r| {
+            edit::relocate(&r.entry.name, &actions, &mut missing)
+                .filter(|name| !r.entry.dir || !folders.contains(name.as_str()))
+        })
         .collect();
     edit::all_found(&missing)?;
     let old = &dir.records;
@@ -975,6 +1027,7 @@ mod tests {
 
     mod added;
     mod protected;
+    mod update;
 
     type Tree = BTreeMap<String, (Option<Vec<u8>>, i64)>;
 

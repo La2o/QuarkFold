@@ -141,5 +141,12 @@ impl Origin {
     }
 }
 
+/// Give a new archive the download warning of the one that it replaces.
+pub(crate) fn copy_mark(from: &Path, to: &Path) -> Result<()> {
+    Origin::read(from)
+        .context("Could not read the archive's Windows download mark")?
+        .attach(to)
+}
+
 #[cfg(test)]
 mod tests;

@@ -23,6 +23,12 @@ pub(crate) const MAX_FRAMES: usize = 1 << 20;
 const FIRST_DATE: i64 = -11_644_473_600;
 const LAST_DATE: i64 = 253_402_300_799;
 
+/// The date that the directory holds for a file, in whole seconds.
+pub(crate) fn stored_date(seconds: i64) -> i64 {
+    // Released Windows versions cannot restore the very first date.
+    seconds.clamp(FIRST_DATE + 1, LAST_DATE)
+}
+
 /// Check the visible signature only. For encrypted archives use list_with_index.
 /// Whether an edit can copy compressed blocks. False for protected archives.
 pub fn is_v6(path: &Path) -> bool {
@@ -82,8 +88,7 @@ impl Builder {
         })
     }
     pub fn push(&mut self, entry: &Entry, mtime: i64, kind: Kind) -> Result<()> {
-        // Released Windows versions cannot restore the very first date.
-        let mtime = mtime.clamp(FIRST_DATE + 1, LAST_DATE);
+        let mtime = stored_date(mtime);
         let (tag, extra) = match kind {
             Kind::File => (0, 0),
             Kind::Directory => (1, 0),

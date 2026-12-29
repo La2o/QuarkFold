@@ -11,3 +11,6 @@ ctrlc = "3.5"
 clap = { version = "4.5", features = ["derive"] }
 rpassword = "7.5"
 zeroize = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
