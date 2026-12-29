@@ -1,5 +1,5 @@
 use super::*;
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use std::collections::HashSet;
 
 fn creation_input(path: PathBuf) -> Result<PathBuf> {
@@ -47,60 +47,72 @@ impl App {
             if self.error.is_some() {
                 return Ok(());
             }
-            // A search result can span folders. Highlight only rows in the first one.
-            let visible: HashSet<_> = paths
-                .iter()
-                .filter(|p| p.parent() == Some(parent))
-                .filter_map(|p| p.file_name()?.to_str())
-                .collect();
-            self.selected.extend(
-                self.rows
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, row)| visible.contains(row.name.as_str()).then_some(i)),
-            );
+            self.highlight(parent, &paths);
             self.pending = paths;
             return Ok(());
         }
-        let extract = first == Path::new("--extract");
-        let path = if extract {
-            args.next().context("Choose an archive to extract.")?
-        } else {
-            first
-        };
+        if first == Path::new("--extract") {
+            return self.launch_extract(ctx, args);
+        }
         ensure!(args.next().is_none(), "Choose one item to open or extract.");
-        let path = std::path::absolute(path)?;
+        let path = std::path::absolute(first)?;
         let metadata = path
             .metadata()
             .with_context(|| format!("Cannot access {}", path.display()))?;
-        if !extract && metadata.is_dir() {
+        if metadata.is_dir() {
             self.browse(path);
             return Ok(());
         }
         let parent = path
             .parent()
             .context("Choose an item below the drive root")?;
-        if extract {
-            ensure!(
-                metadata.is_file() && Format::detect(&path).is_ok(),
-                "Choose a supported archive to extract."
-            );
-        }
         self.browse(parent.to_owned());
-        if let Some(i) = self
-            .rows
-            .iter()
-            .position(|e| Some(e.name.as_ref()) == path.file_name())
-        {
-            self.selected.insert(i);
-        }
-        // Explorer verbs only prepare a dialog. A user action is required to write files.
-        if extract {
-            self.extract_prompt = Some(path);
-        } else {
-            self.start(ctx, Task::Open(path));
-        }
+        self.highlight(parent, std::slice::from_ref(&path));
+        self.start(ctx, Task::Open(path));
         Ok(())
+    }
+
+    /// Explorer verbs only prepare a dialog. A user action is required to write files.
+    fn launch_extract(&mut self, ctx: &Context, args: impl Iterator<Item = PathBuf>) -> Result<()> {
+        let paths = args.map(std::path::absolute);
+        let paths = paths.collect::<std::io::Result<Vec<_>>>()?;
+        // Validate the whole selection first, so that nothing is left out unseen.
+        for path in &paths {
+            let metadata = path
+                .metadata()
+                .with_context(|| format!("Cannot access {}", path.display()))?;
+            if metadata.is_file() && Format::detect(path).is_ok() {
+                continue;
+            }
+            ensure!(paths.len() > 1, "Choose a supported archive to extract.");
+            let reason = "{0} is not a supported archive. Choose only archives.";
+            bail!(locale::render(ctx, reason, &[&filename(path)]));
+        }
+        let parent = paths
+            .first()
+            .context("Choose an archive to extract.")?
+            .parent()
+            .context("Choose an item below the drive root")?;
+        self.browse(parent.to_owned());
+        self.highlight(parent, &paths);
+        self.open_batch(paths);
+        Ok(())
+    }
+
+    /// Select the rows of these paths. A search result can span folders, but
+    /// only the first one is shown.
+    fn highlight(&mut self, parent: &Path, paths: &[PathBuf]) {
+        let visible: HashSet<_> = paths
+            .iter()
+            .filter(|p| p.parent() == Some(parent))
+            .filter_map(|p| p.file_name()?.to_str())
+            .collect();
+        self.selected.extend(
+            self.rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, row)| visible.contains(row.name.as_str()).then_some(i)),
+        );
     }
 }
 
@@ -156,6 +168,8 @@ mod tests {
         let second = dir.path().join("two.zip");
         fs::write(&archive, [])?;
         fs::write(&second, [])?;
+        let text = dir.path().join("notes.txt");
+        fs::write(&text, [])?;
         for args in [
             vec![PathBuf::from("--create")],
             vec![
@@ -164,14 +178,55 @@ mod tests {
                 dir.path().join("missing"),
                 second.clone(),
             ],
-            vec![PathBuf::from("--extract"), archive.clone(), second.clone()],
+            vec![PathBuf::from("--extract")],
+            vec![
+                PathBuf::from("--extract"),
+                archive.clone(),
+                text.clone(),
+                second.clone(),
+            ],
+            vec![
+                PathBuf::from("--extract"),
+                archive.clone(),
+                dir.path().join("missing.zip"),
+            ],
             vec![archive, second],
         ] {
             let app = App::with_args(&Context::default(), args.into_iter());
             assert!(app.error.is_some());
             assert!(app.selected.is_empty() && app.pending.is_empty());
             assert!(app.running.is_none() && app.extract_prompt.is_none());
+            assert!(!app.batch.is_open());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn extract_prepares_one_window_for_several_archives() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let elsewhere = dir.path().join("other");
+        fs::create_dir(&elsewhere)?;
+        let archives = [
+            dir.path().join("صور (1).zip"),
+            dir.path().join("b & c.TAR.ZST"),
+            elsewhere.join("d.7z"),
+        ];
+        for archive in &archives {
+            fs::write(archive, [])?;
+        }
+        let verb = std::iter::once(PathBuf::from("--extract"));
+        let app = App::with_args(&Context::default(), verb.chain(archives.clone()));
+        assert!(app.error.is_none() && app.running.is_none() && app.extract_prompt.is_none());
+        assert_eq!(app.batch.archives, archives);
+        assert_eq!(app.folder, dir.path());
+        assert_eq!(app.selected.len(), 2);
+        assert_eq!(fs::read_dir(dir.path())?.count(), 3);
+
+        let text = dir.path().join("notes.txt");
+        fs::write(&text, [])?;
+        let args = [PathBuf::from("--extract"), archives[0].clone(), text];
+        let app = App::with_args(&Context::default(), args.into_iter());
+        assert!(app.error.unwrap().starts_with("notes.txt "));
         Ok(())
     }
 

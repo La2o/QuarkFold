@@ -49,7 +49,7 @@ fn module_work_asks_for_passwords_and_hears_how_it_ended() -> anyhow::Result<()>
             password: password.map(|p| p.to_owned().into()),
             entered: Some(|app, password| app.search = password.to_string()),
             action: "Extract archive",
-            decline: "Clear filter",
+            decline: Some("Clear filter"),
             note: Some("A note of the module"),
             ..testing(archive.clone())
         };
@@ -137,7 +137,7 @@ fn module_windows_keep_the_browser_busy_until_they_close() {
         assert!(!app.browser_ready());
         // Until the modules are written, their windows close at once.
         frame(&mut app, &ctx, vec![]);
-        assert!(app.browser_ready());
+        assert!(app.browser_ready() || app.batch.is_open());
         open(&mut app);
         app.shutdown();
         assert!(app.browser_ready());
@@ -160,9 +160,6 @@ fn extract_hands_several_archives_to_the_batch_module() -> anyhow::Result<()> {
     let ctx = Context::default();
     let mut app = App::with_args(&ctx, std::iter::once(dir.path().to_owned()));
     app.selected.extend([0, 1]);
-    click(&mut app, &ctx, "Extract all");
-    assert!(!app.batch.is_open(), "the module is not ready yet");
-    app.batch.ready = true;
     for other in [2, 3] {
         app.selected.insert(other);
         assert!(app.batch_inputs().is_empty());

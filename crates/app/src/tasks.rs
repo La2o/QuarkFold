@@ -67,8 +67,9 @@ type Run = Box<dyn Fn(&Job) -> anyhow::Result<Reply> + Send>;
 
 /// Why a task ended without a result.
 pub enum Stopped {
+    /// Also if the password prompt was closed.
     Cancelled,
-    /// The password prompt was closed.
+    /// The `decline` button of the password prompt was pressed.
     NoPassword,
     /// `cancelled`: Cancel was pressed as well.
     Failed {
@@ -94,9 +95,10 @@ pub struct Work {
     pub password: Option<Zeroizing<String>>,
     /// Receives a password entered for this work.
     pub entered: Option<fn(&mut crate::App, Zeroizing<String>)>,
-    /// The buttons of the password prompt, and its note if it needs another one.
+    /// The main button of the password prompt, one for going on without the
+    /// password if that makes sense, and its note if it needs another one.
     pub action: &'static str,
-    pub decline: &'static str,
+    pub decline: Option<&'static str>,
     pub note: Option<&'static str>,
 }
 
@@ -117,7 +119,7 @@ impl Work {
             password: None,
             entered: None,
             action: "Continue",
-            decline: "Cancel",
+            decline: None,
             note: None,
         }
     }

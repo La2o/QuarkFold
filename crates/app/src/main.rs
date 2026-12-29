@@ -669,6 +669,10 @@ impl App {
                 self.message = "Benchmark complete".into();
             }
         }
+        // The next piece of a module's work stays in the small window too.
+        if let Some(next) = &mut self.running {
+            next.compact |= compact;
+        }
     }
     fn reveal(&mut self, path: &Path) {
         self.browse(path.parent().unwrap_or(&self.folder).to_owned());

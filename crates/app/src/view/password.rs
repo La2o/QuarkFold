@@ -57,10 +57,11 @@ impl PasswordPrompt {
         };
         let (decline, note) = match &self.task {
             Task::Module(work) => (work.decline, work.note),
-            _ => ("Cancel", None),
+            _ => (None, None),
         };
         let creating = matches!(self.task, Task::Create(..));
         let mut submit = false;
+        let mut declined = false;
         let mut cancel = false;
         let response = dialog(ctx, "archive-password-prompt", c).show(ctx, |ui| {
             ui.set_width(454.);
@@ -137,10 +138,15 @@ impl PasswordPrompt {
             }
             action_row(ui, |ui| {
                 submit |= primary(ui, action);
-                cancel = ui.button(tr(ui.ctx(), decline)).clicked();
+                if let Some(text) = decline {
+                    declined = ui.button(tr(ui.ctx(), text)).clicked();
+                }
+                cancel = ui.button(tr(ui.ctx(), "Cancel")).clicked();
             });
         });
-        if cancel || response.should_close() {
+        if declined {
+            Decision::Decline
+        } else if cancel || response.should_close() {
             Decision::Cancel
         } else if submit {
             match self.apply() {
@@ -160,6 +166,7 @@ impl PasswordPrompt {
 enum Decision {
     Wait,
     Cancel,
+    Decline,
     Start,
 }
 
@@ -187,7 +194,7 @@ impl App {
                 self.password_prompt = Some(prompt);
                 return;
             }
-            Decision::Cancel => {
+            end @ (Decision::Cancel | Decision::Decline) => {
                 if self.queue.prompting {
                     self.queue.cancel_prompt(prompt.task);
                     ctx.request_repaint();
@@ -196,7 +203,11 @@ impl App {
                         Task::Module(work) => work.stopped,
                         _ => Self::report_stopped,
                     };
-                    stopped(self, ctx, Stopped::NoPassword);
+                    let reason = match end {
+                        Decision::Decline => Stopped::NoPassword,
+                        _ => Stopped::Cancelled,
+                    };
+                    stopped(self, ctx, reason);
                 }
             }
             Decision::Start => {

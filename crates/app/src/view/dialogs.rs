@@ -133,9 +133,6 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
     rtl::row(ui, |ui| {
         ui.add(Spinner::new().size(20.).color(c.blue));
         ui.label(RichText::new(tr(ui.ctx(), r.label)).size(19.).strong());
-        if !r.detail.is_empty() {
-            ui.colored_label(c.muted, &r.detail);
-        }
         ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
             super::compact::toggle(ui, r);
             if let Some(f) = p.format {
@@ -152,6 +149,11 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
                     .background_color(c.pale),
                 );
             }
+            // Last, so that a long name is cut instead of pushing the others out.
+            ui.with_layout(Flow::new(ui.ctx()).layout(), |ui| {
+                let detail = RichText::new(&r.detail).color(c.muted);
+                ui.add(Label::new(detail).truncate());
+            });
         });
     });
     ui.add_space(6.);
