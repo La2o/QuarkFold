@@ -1,5 +1,19 @@
 # Third-party code kept here
 
+## rar-reader 0.1.0
+
+Reads RAR archives, by Josh Lambert, from [centrevilletech/rar-reader](https://github.com/centrevilletech/rar-reader). It keeps its [BSD-2-Clause license](rar-reader/LICENSE) and [notices](rar-reader/NOTICE). The sources are those of the crates.io package. The manifest is shorter.
+
+QuarkFold replaces the RAR 5 decoder and the BLAKE2sp code and adds reading on several threads and RAR 5 passwords. [All changes](rar-reader/README.md#changes-in-quarkfold).
+
+After any change here, also run:
+
+```bash
+cargo test --release --manifest-path vendor/rar-reader/Cargo.toml --all-features
+```
+
+The published crate cannot take its place any more, because the engine uses the new functions.
+
 ## ppmd-turbo 0.2.3
 
 The PPMd coder behind Small, by NZB Man and contributors, from [scryer-media/ppmd-turbo](https://github.com/scryer-media/ppmd-turbo). It keeps its [Apache-2.0 license](ppmd-turbo/LICENSE), [credits](ppmd-turbo/ATTRIBUTION.md) and [contributors](ppmd-turbo/CONTRIBUTORS.md). The sources are those of the crates.io package. The manifest is shorter.

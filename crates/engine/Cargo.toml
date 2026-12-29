@@ -35,7 +35,7 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 lzma-rust2 = "0.26"
 lzma-turbo = { version = "0.12.2", default-features = false, features = ["asm"] }
 sevenz-rust2 = "0.28"
-rar-reader = "0.1"
+rar-reader = { version = "0.1.0", path = "../../vendor/rar-reader" }
 ms-cabinet = { version = "0.1.5", path = "../../vendor/ms-cabinet", default-features = false, features = ["mszip", "lzx", "quantum"] }
 bzip2 = "0.6"
 lz4_flex = "0.12"

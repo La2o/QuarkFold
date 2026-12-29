@@ -99,6 +99,15 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 - [ ] Close the LZX gap to 7-Zip. Two small changes to the decoder in ms-compress gave no clear gain.
 - [ ] Reduce the processor work of TAR.BZ2. It stays above 7-Zip because the block decoder is unchanged.
 
+## Development · Faster and more complete RAR reading
+
+- [x] [Decode RAR 5 with a new decoder on several threads](vendor/rar-reader/README.md#changes-in-quarkfold). On Silesia, testing takes 1.5 instead of 3.8 billion CPU cycles at one thread, where 7-Zip 26 takes 1.7 and UnRAR 7.30 takes 2.9. At eight threads, testing large archives takes up to 7% more cycles than 7-Zip.
+- [x] Restore the dates of files and folders, open RAR 5 archives with a password, and read sets of several parts. Compare every restored byte. The new decoder agreed with the ported one on 178,000 damaged streams.
+- [x] Read only the selected file from an archive that is not solid.
+- [ ] Read solid RAR 4 archives beyond their first file, and RAR 4 passwords. The only solid RAR 4 archives at hand are encrypted, so there was nothing to check a decoder against.
+- [ ] Time the extraction of many small files at one thread on a quiet PC. Runs on a busy one disagreed about whether 7-Zip is faster.
+- [ ] Check RAR dates around a change of clocks and on Unix, and the decoder on ARM.
+
 ## Development · Edits in place and updated backups
 
 - [x] [Change an archive under its own name](GUIDE.md#add-remove-or-rename-entries) from the command line. The new archive is verified before it takes the name, and the previous one keeps a second name. Tests cancel at every step, change the archive meanwhile, keep it open in another program and make the swap fail with and without hard links.

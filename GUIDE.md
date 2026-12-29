@@ -160,6 +160,8 @@ quarkfold test private.7z --password
 quarkfold extract private.7z restored-private --password
 ```
 
+QuarkFold also opens RAR 5 archives with a password. RAR can encrypt the contents only or the filenames too.
+
 `--password` opens a hidden interactive prompt. It also works with `edit`, `update`, `repack` and `repair`. Keep the password out of command arguments. QuarkFold cannot recover a lost password. Password protection is unavailable with Auto, **Compare formats** and `bench`.
 
 ## Links and permissions
@@ -199,10 +201,22 @@ QuarkFold writes 13 formats. CAB files, software packages and comic archives can
 | .tar.lz | Lzip | Create, list, test, extract |
 | .tar.sz | Framed Snappy | Create, list, test, extract |
 | .tar | Uncompressed | Create, list, test, extract |
-| .rar | A subset of RAR 4 and 5 via [rar-reader](https://crates.io/crates/rar-reader) | List, test, extract |
+| .rar | RAR 5, and [most of RAR 4](#rar-archives), via [a changed rar-reader](vendor/rar-reader/README.md) | List, test, extract |
 | .cab | Single-volume Microsoft Cabinet with ASCII or UTF-8 names, via [ms-cabinet](https://crates.io/crates/ms-cabinet) | List, test, extract |
 | .jar, .war, .ear, .apk, .aab, .epub, .whl, .nupkg, .vsix, .xpi, .kmz, .cbz | ZIP contents | List, test, extract |
 | .cbr, .cb7, .cbt | RAR, 7Z and TAR comics respectively | List, test, extract |
+
+### RAR archives
+
+Several parts (`.part1.rar`, or `.rar` with `.r00`) are read as one archive. Keep them in one folder and open the first. Dates of files and folders are restored. RAR 5 stores them in UTC. RAR 4 stores local time without its zone, so QuarkFold assumes yours, as other programs do.
+
+These RAR archives are refused:
+
+- RAR 4 with a password
+- RAR 4 solid archives, except for their first file
+- Compression from before RAR 2.9, or the new kind of RAR 7 for dictionaries that are not a power of two or above 4 GiB
+- Dictionaries above 512 MiB, if the files need them
+- Links, unless you skip them, and file copies
 
 Detection uses the extension. TAR shortcuts include `.tgz`, `.txz`, `.tbz2`, `.tbz`, `.tzst`, `.tar.zstd`, `.tlz4` and `.tlz` (LZMA). Fast, Balanced and Small apply to QFold, ZIP, Zstandard, Gzip, Brotli, Bzip2, XZ, LZMA, Lzip and 7Z.
 

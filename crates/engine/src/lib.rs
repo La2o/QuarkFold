@@ -116,6 +116,10 @@ impl Format {
     pub fn supports_password(self) -> bool {
         matches!(self, Zip | Seven | Qf)
     }
+    /// Whether a password can open archives that others made.
+    pub fn reads_password(self) -> bool {
+        self.supports_password() || self == Rar
+    }
     /// Default for explicit creation. Benchmarks use a common preset for all formats.
     pub fn default_preset(self) -> Preset {
         match self {

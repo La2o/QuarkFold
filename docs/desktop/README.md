@@ -39,7 +39,7 @@ QuarkFold checks a single file and opens a temporary copy with the default app f
 
 Use **Save As** in the viewer to keep edits. Changes to the temporary copy do not update the archive. The temporary file is unencrypted even if the archive has a password. QuarkFold tries to remove it on startup once it is 24 hours old and retries locked files on later startups. The copy keeps the Windows download warning mark.
 
-ZIP and indexed QFold can go directly to a file. TAR and its compressed variants, 7z, RAR and CAB may need to read the entire archive. Only the selected file is saved. For older unindexed QFold archives, other file types or files larger than 64 MiB, extract first. Only open documents from sources you trust.
+ZIP and indexed QFold can go directly to a file, and so can RAR unless the archive is solid. TAR and its compressed variants, 7z and CAB may need to read the entire archive. Only the selected file is saved. For older unindexed QFold archives, other file types or files larger than 64 MiB, extract first. Only open documents from sources you trust.
 
 ### Work inside an open archive
 

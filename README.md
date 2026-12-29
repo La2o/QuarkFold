@@ -105,7 +105,7 @@ quarkfold bench photos
 
 ## Formats
 
-QuarkFold creates [13 formats](GUIDE.md#formats), including ZIP, 7Z, compressed TAR and QFold. It also opens CAB and a subset of RAR archives. [Zarr integration](zarr/README.md) is available separately.
+QuarkFold creates [13 formats](GUIDE.md#formats), including ZIP, 7Z, compressed TAR and QFold. It also opens CAB and most RAR archives, including RAR 5 archives with a password. [Zarr integration](zarr/README.md) is available separately.
 
 **New QFold archives use v6.** The reader supports [v1 through v6](QFOLD.md#format-history-and-compatibility). V7 remains a research build.
 

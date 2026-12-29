@@ -33,7 +33,8 @@ struct Args {
     /// QFold worker memory target in MiB (64-65536). Total process memory can be higher.
     #[arg(long, global=true, value_parser=clap::value_parser!(u32).range(64..=65536))]
     memory_mib: Option<u32>,
-    /// Prompt privately for a ZIP, 7Z or QFold password on create, edit, update, repack, list, test, extract or repair.
+    /// Prompt privately for a ZIP, 7Z or QFold password on create, edit, update, repack, list, test, extract or repair,
+    /// or for a RAR password on list, test and extract.
     /// ZIP filenames remain visible. Never put the password on the command line.
     #[arg(long, global = true)]
     password: bool,
@@ -225,8 +226,8 @@ fn prompt_password(
         Format::detect(path)?
     };
     ensure!(
-        format.supports_password(),
-        "Password protection supports ZIP, 7Z and QFold archives."
+        format.supports_password() || !creating && format.reads_password(),
+        "Password protection supports ZIP, 7Z and QFold archives. RAR archives can be read."
     );
     if creating && format == Format::Zip {
         eprintln!("ZIP encrypts file contents. Filenames remain visible.");
@@ -1093,6 +1094,28 @@ mod tests {
                 prompt_password(&args.action, &mut job, |_| panic!("unexpected prompt")).is_err()
             );
             assert!(!job.has_password());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn rar_archives_take_a_password_only_to_read_them() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join("a.rar");
+        std::fs::write(&archive, b"Rar!\x1a\x07\x01\0")?;
+        let archive = archive.to_str().unwrap();
+        let cases = [
+            (vec!["list", archive], true),
+            (vec!["test", archive], true),
+            (vec!["extract", archive, "out"], true),
+            (vec!["edit", archive, "new.rar"], false),
+        ];
+        for (words, allowed) in cases {
+            let words = ["qf", "--password"].into_iter().chain(words);
+            let args = Args::try_parse_from(words)?;
+            let mut job = Job::default();
+            let result = prompt_password(&args.action, &mut job, |_| Ok("secret".into()));
+            assert_eq!((result.is_ok(), job.has_password()), (allowed, allowed));
         }
         Ok(())
     }

@@ -96,8 +96,8 @@ fn campaign(format: Format, clean: &[u8], mutate: impl Fn(u64) -> Result<Vec<u8>
             );
         }
         // Streaming readers must discard the first file on a later error.
-        // ZIP intentionally seeks to just the selected entry.
-        if format != Format::Zip {
+        // ZIP and RAR intentionally seek to just the selected entry.
+        if !matches!(format, Format::Zip | Format::Rar) {
             ensure!(
                 extract_member(&archive, &output, FILES[0].0, FIRST.len() as u64, &job).is_err()
             );

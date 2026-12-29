@@ -1,0 +1,45 @@
+# rar-reader 0.1.0 as published on crates.io, with the changes that README.md
+# lists. The manifest was shortened.
+[package]
+name = "rar-reader"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "BSD-2-Clause"
+repository = "https://github.com/centrevilletech/rar-reader"
+description = "Reads RAR archives (RAR 1.5 to 4.x and RAR 5), ported from libarchive's RAR readers"
+readme = "README.md"
+publish = false
+
+[features]
+# The ported RAR 5 decoder, to compare the fast one with it.
+compare = []
+
+[dependencies]
+aes = {version = "0.9", features = ["zeroize"]}
+cbc = {version = "0.2", features = ["zeroize"]}
+crc32fast = "1.5"
+hmac = {version = "0.13", features = ["zeroize"]}
+rayon = "1.11"
+sha2 = {version = "0.11", features = ["zeroize"]}
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+# The original code is written for an older Rust.
+[lints.clippy]
+chunks_exact_to_as_chunks = "allow"
+manual_is_multiple_of = "allow"
+precedence = "allow"
+
+# A workspace of its own: the product workspaces only depend on it.
+[workspace]
+
+[[test]]
+name = "damage"
+required-features = ["compare"]

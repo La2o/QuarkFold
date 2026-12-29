@@ -9,3 +9,4 @@ artifacts/
 target/
 __pycache__/
 vendor/ms-cabinet/Cargo.lock
+vendor/rar-reader/Cargo.lock

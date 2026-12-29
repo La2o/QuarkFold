@@ -571,6 +571,8 @@
   "Unsupported 7Z link or anti-item {0}": "Lien 7Z ou anti-élément non pris en charge {0}",
   "Unsupported RAR entry {0}": "Élément RAR non pris en charge {0}",
   "Unsupported RAR link or encryption {0}": "Lien ou chiffrement RAR non pris en charge {0}",
+  "A part of this archive is missing: {0}": "Il manque une partie de cette archive : {0}",
+  "Open the first part of this RAR archive instead": "Ouvrez plutôt la première partie de cette archive RAR",
   "Unsupported TAR link {0}": "Lien TAR non pris en charge {0}",
   "Unsupported TAR hard link {0}": "Lien physique TAR non pris en charge {0}",
   "Unsupported TAR link or special entry {0}": "Lien TAR ou élément spécial non pris en charge {0}",

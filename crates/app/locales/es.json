@@ -571,6 +571,8 @@
   "Unsupported 7Z link or anti-item {0}": "Enlace 7Z o antielemento no admitido {0}",
   "Unsupported RAR entry {0}": "Elemento RAR no admitido {0}",
   "Unsupported RAR link or encryption {0}": "Enlace o cifrado RAR no admitido {0}",
+  "A part of this archive is missing: {0}": "Falta una parte de este archivo: {0}",
+  "Open the first part of this RAR archive instead": "Abre en su lugar la primera parte de este archivo RAR",
   "Unsupported TAR link {0}": "Enlace TAR no admitido {0}",
   "Unsupported TAR hard link {0}": "Enlace duro TAR no admitido {0}",
   "Unsupported TAR link or special entry {0}": "Enlace TAR o elemento especial no admitido {0}",

@@ -20,7 +20,8 @@ fn stream(path: &Path) -> PathBuf {
     name.into()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The later, the stricter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Origin {
     Local,
     Internet,

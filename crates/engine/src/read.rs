@@ -7,6 +7,7 @@ mod cabinet;
 mod here;
 mod kept;
 mod lz4;
+mod rar;
 mod recipe;
 #[path = "read/links.rs"]
 mod tar_links;
@@ -786,7 +787,7 @@ impl<'a> Scan<'a> {
     fn run_format(&mut self, path: &Path, format: Format) -> Result<Summary> {
         names::check(self.job, format)?;
         let file = self.open_archive(path)?;
-        let packed = file.metadata()?.len();
+        let mut packed = file.metadata()?.len();
         let buffered = |file| BufReader::with_capacity(128 << 10, file);
         match format {
             Zip => {
@@ -951,65 +952,7 @@ impl<'a> Scan<'a> {
                 }
             }
             Cab => self.cabinet(file)?,
-            Rar => {
-                let mut rar = rar_reader::Archive::new(buffered(file))?;
-                self.read_totals(rar.entries().len(), || {
-                    rar.entries()
-                        .iter()
-                        .try_fold(0u64, |sum, e| sum.checked_add(e.size))
-                });
-                for i in 0..rar.entries().len() {
-                    let item = &rar.entries()[i];
-                    let attributes = item.attributes;
-                    use rar_reader::HostOs::{BeOs, MacOs, Unix};
-                    let unix = matches!(item.host_os, Unix | MacOs | BeOs);
-                    let mode = if unix { attributes } else { 0 };
-                    // A folder can lack the flag that RAR has for it.
-                    let marked = if unix {
-                        mode & TYPE == FOLDER
-                    } else {
-                        attributes & 0x10 != 0
-                    };
-                    let dir = item.is_dir() || (item.is_file() && item.size == 0 && marked);
-                    if self.member.is_some() {
-                        let regular = if unix {
-                            let kind = mode & TYPE;
-                            kind == 0 || kind == if dir { FOLDER } else { 0o100000 }
-                        } else {
-                            attributes & 0x400 == 0 && (dir || !marked)
-                        };
-                        ensure!(regular, "Unsupported RAR entry {:?}", item.name);
-                    }
-                    let link = item.is_link() || mode & TYPE == LINK;
-                    // A copy stands for a real file. Skipping it would lose data.
-                    let copy = matches!(item.kind, rar_reader::EntryKind::FileCopy { .. });
-                    if link && !copy && !item.encrypted && self.omit_link(&item.name)? {
-                        continue;
-                    }
-                    ensure!(
-                        !link && !item.encrypted,
-                        "Unsupported RAR link or encryption {:?}",
-                        item.name
-                    );
-                    ensure!(
-                        !is_special(mode),
-                        "Unsupported RAR special entry {:?}",
-                        item.name
-                    );
-                    if item.created.is_some() || item.accessed.is_some() {
-                        self.lose(Lost::OtherDates);
-                    }
-                    if mode != 0 {
-                        self.keep_mode(&item.name, mode);
-                    } else {
-                        self.note_attributes(attributes);
-                    }
-                    self.visit(&item.name.clone(), item.size, dir, None, |to| {
-                        rar.extract(i, to)?;
-                        Ok(())
-                    })?;
-                }
-            }
+            Rar => packed = self.rar(path, file)?,
             Qf => {
                 let threads = if packed >= 1 << 20 {
                     self.job.options.qfold_workers(true)

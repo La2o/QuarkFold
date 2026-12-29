@@ -77,7 +77,7 @@ fn repack_in(
     );
     job.options.level_for(format)?;
     let hidden = format == Zip
-        && matches!(source, Seven | Qf)
+        && matches!(source, Seven | Qf | Rar)
         && job.has_password()
         && list(archive, &Job::default()).is_err_and(|e| e.is::<PasswordRequired>());
 

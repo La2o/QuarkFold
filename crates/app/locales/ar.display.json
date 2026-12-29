@@ -571,6 +571,8 @@
   "Unsupported 7Z link or anti-item {0}": "{0} ﻡﻮﻋﺪﻣ ﺮﻴﻏ ﺩﺎﻀﻣ ﺮﺼﻨﻋ ﻭﺃ 7Z ﻂﺑﺍﺭ",
   "Unsupported RAR entry {0}": "{0} ﻡﻮﻋﺪﻣ ﺮﻴﻏ RAR ﺮﺼﻨﻋ",
   "Unsupported RAR link or encryption {0}": "{0} ﻡﻮﻋﺪﻣ ﺮﻴﻏ ﺮﻴﻔﺸﺗ ﻭﺃ RAR ﻂﺑﺍﺭ",
+  "A part of this archive is missing: {0}": "{0} :ﺩﻮﻘﻔﻣ ﻒﻴﺷﺭﻷﺍ ﺍﺬﻫ ﻦﻣ ﺀﺰﺟ",
+  "Open the first part of this RAR archive instead": "ﺍﺬﻫ RAR ﻒﻴﺷﺭﺃ ﻦﻣ ﻝﻭﻷﺍ ﺀﺰﺠﻟﺍ ﺢﺘﻓﺍ",
   "Unsupported TAR link {0}": "{0} ﻡﻮﻋﺪﻣ ﺮﻴﻏ TAR ﻂﺑﺍﺭ",
   "Unsupported TAR hard link {0}": "{0} ﻡﻮﻋﺪﻣ ﺮﻴﻏ ﺐﻠﺻ TAR ﻂﺑﺍﺭ",
   "Unsupported TAR link or special entry {0}": "{0} ﻡﻮﻋﺪﻣ ﺮﻴﻏ ﺹﺎﺧ ﺮﺼﻨﻋ ﻭﺃ TAR ﻂﺑﺍﺭ",

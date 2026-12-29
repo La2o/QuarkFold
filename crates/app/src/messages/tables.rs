@@ -193,6 +193,8 @@ pub(super) const ENGINE: &[&str] = &[
     "Unsupported 7Z link or anti-item {0}",
     "Unsupported RAR entry {0}",
     "Unsupported RAR link or encryption {0}",
+    "A part of this archive is missing: {0}",
+    "Open the first part of this RAR archive instead",
     "Unsupported TAR link {0}",
     "Unsupported TAR hard link {0}",
     "Unsupported TAR link or special entry {0}",

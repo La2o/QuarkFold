@@ -571,6 +571,8 @@
   "Unsupported 7Z link or anti-item {0}": "رابط 7Z أو عنصر مضاد غير مدعوم {0}",
   "Unsupported RAR entry {0}": "عنصر RAR غير مدعوم {0}",
   "Unsupported RAR link or encryption {0}": "رابط RAR أو تشفير غير مدعوم {0}",
+  "A part of this archive is missing: {0}": "جزء من هذا الأرشيف مفقود: {0}",
+  "Open the first part of this RAR archive instead": "افتح الجزء الأول من أرشيف RAR هذا",
   "Unsupported TAR link {0}": "رابط TAR غير مدعوم {0}",
   "Unsupported TAR hard link {0}": "رابط TAR صلب غير مدعوم {0}",
   "Unsupported TAR link or special entry {0}": "رابط TAR أو عنصر خاص غير مدعوم {0}",
