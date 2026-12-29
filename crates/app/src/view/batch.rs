@@ -2,6 +2,7 @@
 //! own. One archive that fails or is skipped does not stop the others.
 use super::outcome::{Outcome, archive_row, list, result_row};
 use super::*;
+use quarkfold_engine::naming::fitted;
 
 /// The archives and where they go, then what became of each one.
 #[derive(Default)]
@@ -105,22 +106,14 @@ fn space_needed(archive: &Path, format: Format, job: &Job) -> u64 {
 fn folder_name(archive: &Path, format: Format, number: u32) -> String {
     let name = extraction_name(&filename(archive), format);
     let ending = " - extracted";
-    let (mut stem, mut end) = match name.strip_suffix(ending) {
-        Some(stem) => (stem.to_owned(), ending.to_owned()),
-        None => (name, String::new()),
+    let (stem, mut end) = match name.strip_suffix(ending) {
+        Some(stem) => (stem, ending.to_owned()),
+        None => (&*name, String::new()),
     };
     if number > 1 {
         end += &format!(" ({number})");
     }
-    // Windows counts UTF-16 units and Linux counts bytes. Both allow 255.
-    let length = |text: &str| match cfg!(windows) {
-        true => text.encode_utf16().count(),
-        false => text.len(),
-    };
-    while length(&stem) + length(&end) > 255 {
-        stem.pop();
-    }
-    stem + &end
+    fitted(stem, &end)
 }
 
 /// Extract below `parent`. A name that is taken gets a number.
@@ -169,6 +162,7 @@ impl App {
     }
 
     pub(crate) fn open_batch(&mut self, mut archives: Vec<PathBuf>) {
+        self.recycle.reset();
         // The first file of a split set stands for the whole set.
         let all = archives.clone();
         archives.retain(|path| {
@@ -251,6 +245,7 @@ impl App {
                     .filter(|_| formats().all(Format::supports_links));
                 self.link_options(ui, tar, true, c);
             }
+            self.recycle_option(ui, &self.batch.archives.clone(), true);
             action_row(ui, |ui| {
                 extract = primary(ui, "Extract");
                 cancel = ui.button(tr(ctx, "Cancel")).clicked();
@@ -278,6 +273,7 @@ impl App {
         let parent = self.batch.target.as_deref().or(archive.parent());
         let parent = parent.unwrap_or(&self.folder).to_owned();
         let path = archive.clone();
+        self.recycle.begin(&archive);
         let mut work = Work::new("Extracting", archive, move |job| {
             let folder = extract_beside(&path, &parent, job)?;
             let links = job.skipped_links();
@@ -289,6 +285,7 @@ impl App {
         work.detail = detail;
         work.options.links = self.batch.links;
         work.options.memory_mib = self.memory_mib;
+        work.waits = true;
         work.password = self.batch.password.clone();
         work.entered = Some(|app, password| app.batch.entered = Some(password));
         work.action = "Extract archive";
@@ -311,6 +308,18 @@ impl App {
     /// Note what became of an archive and go on, unless the user cancelled.
     fn extracted_one(&mut self, ctx: &Context, outcome: Outcome, cancelled: bool) {
         self.batch.entered = None;
+        let links = match &outcome {
+            Outcome::Extracted { links, .. } => Some(links.len()),
+            _ => None,
+        };
+        let ended = Extraction {
+            archive: self.batch.archives.get(self.batch.results.len()).cloned(),
+            whole: true,
+            cancelled,
+            failed: links.is_none(),
+            links: links.unwrap_or_default(),
+        };
+        self.recycle_after(ctx, ended);
         self.batch.results.push(outcome);
         if !cancelled && self.batch.results.len() < self.batch.archives.len() {
             self.extract_next(ctx);
@@ -352,7 +361,8 @@ impl App {
                             if row > 0 {
                                 ui.separator();
                             }
-                            if let Some(links) = result_row(ui, path, result, c) {
+                            let note = self.recycle.note(ctx, path);
+                            if let Some(links) = result_row(ui, path, result, note.as_deref(), c) {
                                 skipped = Some(links.to_vec());
                             }
                         }

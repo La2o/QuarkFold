@@ -124,6 +124,7 @@ fn body(ui: &mut Ui, r: &mut Running, c: Palette) {
     );
     ui.add(ProgressBar::new(fraction).desired_height(7.).fill(color));
     ui.add_space(4.);
+    disk::space_wait(ui, &r.job, c);
     if let Some(path) = path {
         ui.add(Label::new(RichText::new(filename(&path)).strong()).truncate())
             .on_hover_text(path.display().to_string());

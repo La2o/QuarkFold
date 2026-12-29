@@ -13,9 +13,12 @@ use locale::tr;
 use naming::extraction_name;
 #[cfg(windows)]
 mod placement;
+mod shell;
+mod staging;
 mod tasks;
 mod theme;
 mod updates;
+mod vault;
 mod view;
 
 use eframe::egui::*;
@@ -97,6 +100,16 @@ struct App {
     update: view::Update,
     repack: view::Repack,
     member_preview: view::MemberPreview,
+    names: view::Names,
+    keys: view::Keys,
+    here: view::Here,
+    repair: view::Repair,
+    recycle: view::Recycle,
+    separate: view::Separate,
+    vault: view::Vault,
+    checksums: view::Checksums,
+    find: view::Find,
+    drag: view::Drag,
     member_prompt: Option<Member>,
     editor: Option<view::Editor>,
     /// The editor of the change that is being saved, in case that fails.
@@ -151,7 +164,7 @@ struct App {
     extended: bool,
     result_sort: usize,
     parts_dialog: bool,
-    recovery_tab: bool,
+    tool_tab: view::ToolTab,
     part_mib: u64,
     results: Vec<Measurement>,
     winner: Option<std::sync::Arc<quarkfold_engine::VerifiedArchives>>,
@@ -197,6 +210,16 @@ impl App {
             update: Default::default(),
             repack: Default::default(),
             member_preview: Default::default(),
+            names: Default::default(),
+            keys: Default::default(),
+            here: Default::default(),
+            repair: Default::default(),
+            recycle: Default::default(),
+            separate: Default::default(),
+            vault: Default::default(),
+            checksums: Default::default(),
+            find: Default::default(),
+            drag: Default::default(),
             member_prompt: None,
             editor: None,
             unsaved: None,
@@ -246,7 +269,7 @@ impl App {
             extended: false,
             result_sort: 0,
             parts_dialog: false,
-            recovery_tab: false,
+            tool_tab: Default::default(),
             part_mib: 100,
             results: vec![],
             destination: None,
@@ -276,6 +299,7 @@ impl App {
         self.update.reset();
         self.repack.reset();
         self.member_preview.reset();
+        self.find.reset();
     }
     fn directory(dir: &Path, prefix: &Path) -> std::io::Result<Vec<Entry>> {
         let read = fs::read_dir(dir)?;
@@ -302,15 +326,18 @@ impl App {
                 return;
             }
         };
+        self.place_left();
         self.reset();
         self.folder = dir;
         self.archive = None;
-        let notice = self.leave_undo();
+        self.names.reset();
+        let notice = self.leave_undo().or(self.drag.leave());
         self.archive_stamp = None;
         self.archive_indexed = false;
         self.archive_protected = false;
         self.rows = rows;
         self.message = notice.unwrap_or_else(|| "Ready".into());
+        self.place_shown();
     }
     /// Returns what the user has to know about a copy for Undo.
     fn show_archive(
@@ -331,7 +358,12 @@ impl App {
         self.keep_copy(&path);
         // Undo cannot bring back what another program has changed.
         let stays = same && self.undo.as_ref().is_none_or(view::Undo::fits);
-        let notice = if stays { None } else { self.leave_undo() };
+        let mut notice = if stays { None } else { self.leave_undo() };
+        if !same {
+            self.names.reset();
+            notice = notice.or(self.drag.leave());
+        }
+        self.place_left();
         self.reset();
         self.remember(&path);
         self.rows = rows;
@@ -340,6 +372,7 @@ impl App {
         self.archive_indexed = indexed;
         self.archive_protected = protected || secret.is_some();
         self.secret = secret;
+        self.place_shown();
         notice
     }
     fn remember(&mut self, path: &Path) {
@@ -350,9 +383,19 @@ impl App {
     fn job_for(&self, task: &Task) -> Job {
         let mut job = Job::default();
         job.track_items();
+        view::wait_for_space(&mut job, task);
         if let Task::Module(work) = task {
             job.options = work.options;
+        }
+        // Every job has to find the same names as the list.
+        if let Some(archive) = task.reads() {
+            job.options.names = self.names_encoding(archive);
+        }
+        if matches!(task, Task::Module(_)) {
             return job;
+        }
+        if matches!(task, Task::Create(..)) {
+            job.options.repair = self.repair.amount();
         }
         if self.max_cpu
             && matches!(
@@ -427,6 +470,9 @@ impl App {
     fn reading_job(&self) -> anyhow::Result<Job> {
         let mut job = Job::default();
         job.options.memory_mib = self.memory_mib;
+        if let Some(archive) = &self.archive {
+            job.options.names = self.names_encoding(archive);
+        }
         if let Some(secret) = &self.secret {
             job.set_password(secret.to_string())?;
         }
@@ -450,6 +496,56 @@ impl App {
             }
         }
     }
+    /// A task that waited for a password will not run.
+    fn give_up(&mut self, ctx: &Context, task: &Task, reason: Stopped) {
+        let stopped = match task {
+            Task::Module(work) => work.stopped,
+            Task::Edit(..) => Self::edit_stopped,
+            _ => Self::report_stopped,
+        };
+        stopped(self, ctx, reason);
+        let whole = matches!(task, Task::Extract(..));
+        if whole || matches!(task, Task::ExtractSelected(..)) {
+            let ended = view::Extraction {
+                archive: task.reads().map(Path::to_owned),
+                whole,
+                cancelled: true,
+                failed: false,
+                links: 0,
+            };
+            self.recycle_after(ctx, ended);
+        }
+    }
+    /// What a new archive needs besides the settings from `job_for`. The error
+    /// is for the window.
+    fn prepare_creation(&self, task: &Task, job: &mut Job) -> Result<(), String> {
+        if self.protect
+            && !matches!(task, Task::Create(_, path)
+            if self.format.is_some_and(|f| f.supports_password() && Format::detect(path).ok() == Some(f)))
+        {
+            return Err("Choose a format that supports password protection.".into());
+        }
+        if !self.protect
+            && self.format == Some(Format::Qf)
+            && matches!(task, Task::Create(_, path) if Format::for_creation(path).ok() == Some(Format::Qf))
+            && let Some(path) = &self.checkpoint
+            && let Err(e) = job.use_checkpoints(path)
+        {
+            return Err(format!(
+                "Cannot use checkpoint folder {}. {e:#}",
+                path.display()
+            ));
+        }
+        Ok(())
+    }
+    /// Run a task again with a password that nobody had to type for it. The job
+    /// already has it.
+    fn start_known(&mut self, ctx: &Context, task: Task, job: Job, password: Zeroizing<String>) {
+        let mut run = Running::start(ctx, task, job);
+        run.password = Some(password);
+        run.remembered = true;
+        self.running = Some(run);
+    }
     fn start(&mut self, ctx: &Context, task: Task) {
         if self.running.is_some() || self.password_prompt.is_some() || self.member_prompt.is_some()
         {
@@ -467,23 +563,8 @@ impl App {
             return;
         }
         self.destination = None;
-        if self.protect
-            && !matches!(&task, Task::Create(_, path)
-            if self.format.is_some_and(|f| f.supports_password() && Format::detect(path).ok() == Some(f)))
-        {
-            self.error = Some("Choose a format that supports password protection.".into());
-            return;
-        }
-        if !self.protect
-            && self.format == Some(Format::Qf)
-            && matches!(&task, Task::Create(_, path) if Format::for_creation(path).ok() == Some(Format::Qf))
-            && let Some(path) = &self.checkpoint
-            && let Err(e) = job.use_checkpoints(path)
-        {
-            self.error = Some(format!(
-                "Cannot use checkpoint folder {}. {e:#}",
-                path.display()
-            ));
+        if let Err(reason) = self.prepare_creation(&task, &mut job) {
+            self.error = Some(reason);
             return;
         }
         if self.queue.busy()
@@ -507,10 +588,21 @@ impl App {
                 && matches!(task, Task::OpenMember(_))
                 && self.known_password(&task).is_none())
         {
-            self.password_prompt = Some(view::PasswordPrompt::new(task, job, false));
+            self.ask_password(ctx, task, job, false);
             return;
         }
         self.running = Some(Running::start(ctx, task, job));
+    }
+    /// Try what is remembered, or ask. A new archive always gets a question.
+    fn ask_password(&mut self, ctx: &Context, task: Task, job: Job, retry: bool) {
+        let waiting = if task.reads().is_some() {
+            self.find_password(ctx, task, job, retry)
+        } else {
+            Some((task, job))
+        };
+        if let Some((task, job)) = waiting {
+            self.password_prompt = Some(view::PasswordPrompt::new(task, job, retry));
+        }
     }
     fn poll(&mut self, ctx: &Context) {
         self.poll_queue(ctx);
@@ -536,13 +628,38 @@ impl App {
         if let Ok(Done::Created(path, summary)) = &result
             && r.creating
         {
-            self.completion.finished(path, *summary, r.elapsed());
+            self.completion
+                .finished(path, *summary, r.elapsed(), &r.job);
         }
         let mut finished = self.running.take().unwrap();
         let (reads, stopped, remembered) =
             (finished.reads.take(), finished.stopped, finished.remembered);
         let compact = finished.compact;
         let password = finished.password.take();
+        let (job, restores) = (finished.job.clone(), finished.restores);
+        let ended = view::Extraction {
+            archive: reads.clone().filter(|_| finished.extracts),
+            whole: finished.whole,
+            cancelled,
+            failed: result.is_err(),
+            links: job.skipped_links().len(),
+        };
+        let asks = matches!(result, Ok(Done::PasswordNeeded(..)));
+        if let Some(archive) = &reads
+            && !asks
+        {
+            if let Err(error) = &result
+                && restores
+                && !cancelled
+            {
+                self.repair_failed(archive, error);
+            }
+            if let Some(password) = &password
+                && result.is_ok()
+            {
+                self.password_worked(archive, password, restores);
+            }
+        }
         if let Ok(Done::PasswordNeeded(_, retry)) = result {
             if retry && reads == self.archive {
                 self.secret = None;
@@ -560,7 +677,7 @@ impl App {
         match result {
             Ok(Done::PasswordNeeded(task, retry)) => {
                 if cancelled {
-                    stopped(self, ctx, Stopped::Cancelled);
+                    self.give_up(ctx, &task, Stopped::Cancelled);
                     return;
                 }
                 let mut job = self.job_for(&task);
@@ -569,16 +686,12 @@ impl App {
                     && let Some(known) = self.known_password(&task)
                     && job.set_password(known.to_string()).is_ok()
                 {
-                    let mut run = Running::start(ctx, task, job);
-                    run.password = Some(known);
-                    run.remembered = true;
-                    run.compact = compact;
-                    self.running = Some(run);
-                    return;
+                    self.start_known(ctx, task, job, known);
+                } else {
+                    // Do not blame the user for a password that nobody typed.
+                    let retry = retry && !remembered;
+                    self.ask_password(ctx, task, job, retry);
                 }
-                // Do not blame the user for a password that nobody typed here.
-                let retry = retry && !remembered;
-                self.password_prompt = Some(view::PasswordPrompt::new(task, job, retry));
             }
             Ok(Done::Module(reply)) => reply(self, ctx, cancelled),
             Ok(Done::Previewed(result)) => self.preview = (!cancelled).then_some(result),
@@ -667,6 +780,14 @@ impl App {
                 self.message = "Benchmark complete".into();
             }
         }
+        if let Some(archive) = &reads
+            && !asks
+        {
+            self.names_read(ctx, archive, &job);
+        }
+        if ended.archive.is_some() && !asks {
+            self.recycle_after(ctx, ended);
+        }
         // The next piece of a module's work stays in the small window too.
         if let Some(next) = &mut self.running {
             next.compact |= compact;
@@ -724,6 +845,14 @@ impl App {
             self.start(ctx, Task::Open(p));
         }
     }
+    /// Whether single entries can be selected, to extract or change only them.
+    fn selectable(&self) -> bool {
+        self.archive.is_none() || self.archive_indexed || self.editing().is_some()
+    }
+    /// Whether that includes a folder that has no entry of its own.
+    fn folders_selectable(&self) -> bool {
+        self.editing().is_some()
+    }
     fn extracting_selection(&self) -> bool {
         self.archive_indexed && self.archive.is_some() && !self.selected.is_empty()
     }
@@ -780,6 +909,10 @@ impl App {
             && !self.batch.is_open()
             && !self.update.is_open()
             && !self.repack.is_open()
+            && !self.names.is_open()
+            && !self.here.is_open()
+            && !self.repair.is_open()
+            && !self.vault.is_open()
             && !self.completion.showing()
             && self.pending.is_empty()
             && self.extract_prompt.is_none()
@@ -860,7 +993,14 @@ impl eframe::App for App {
         Palette::new(self.dark).line.to_normalized_gamma_f32()
     }
 
+    fn raw_input_hook(&mut self, _: &Context, input: &mut RawInput) {
+        self.drag_input(input);
+    }
+
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if self.small_window(ctx) {
+            return;
+        }
         #[cfg(windows)]
         if let Some(bounds) = placement::capture(_frame) {
             self.placement = Some(bounds);
@@ -892,12 +1032,7 @@ impl eframe::App for App {
                 self.recommendation = None;
                 self.pending = dropped;
             }
-            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)) {
-                self.open_dialog(ctx);
-            }
-            if ctx.input(|i| i.key_pressed(Key::Backspace)) && !ctx.wants_keyboard_input() {
-                self.up();
-            }
+            self.window_keys(ctx);
         }
         self.panels(ctx);
         self.dialogs(ctx);
@@ -911,10 +1046,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "QuarkFold",
         launch::options(),
-        Box::new(|cc| {
-            #[cfg(windows)]
-            placement::restore(cc);
-            Ok(Box::new(App::new(&cc.egui_ctx)))
-        }),
+        Box::new(|cc| Ok(Box::new(launch::app(cc)))),
     )
 }

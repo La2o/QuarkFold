@@ -23,20 +23,18 @@ impl App {
                     if self.search.is_empty() {
                         "Drop files here or click Add to create an archive"
                     } else {
-                        "No matching files"
+                        self.find.nothing()
                     },
                 ))
             });
             return;
         }
-        if (self.archive.is_none()
-            || self.archive_indexed
-            || self.archive.as_deref().and_then(edit::editable).is_some())
+        if self.selectable()
             && !ctx.wants_keyboard_input()
             && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A))
         {
             self.selected = if hierarchy && self.archive.is_some() {
-                let folders = if self.editing().is_some() {
+                let folders = if self.folders_selectable() {
                     self.tree.implied()
                 } else {
                     0
@@ -50,9 +48,11 @@ impl App {
         let mut local_to_open = None;
         let mut member_to_open = None;
         let mut expand = None;
-        // Changes to the archive work on folders without an entry as well.
         let editing = self.editing().is_some();
+        let folders = self.folders_selectable();
         let mut change = None;
+        let mut dragged = None;
+        let mut checksums = false;
         let drag = edit::drag_position(ctx).filter(|_| {
             let held = |i: &InputState| !i.raw.hovered_files.is_empty();
             editing && ctx.input(|i| held(i) || !i.raw.dropped_files.is_empty())
@@ -72,7 +72,7 @@ impl App {
                     let idx = indices[visible];
                     let e = self.tree.entry(&self.rows, idx);
                     let member = idx < self.rows.len();
-                    let selectable = member || editing;
+                    let selectable = member || folders;
                     let packed = self.archive.is_some();
                     let name = if hierarchy {
                         tree::leaf(&e.name, packed)
@@ -103,23 +103,31 @@ impl App {
                     if branch {
                         hit.min.x = x + 12.;
                     }
-                    let res = ui.interact(
-                        flow.rect(r, hit),
-                        ui.id().with(("member", idx)),
-                        Sense::click(),
-                    );
+                    let sense = if self.drag.ready() {
+                        Sense::click_and_drag()
+                    } else {
+                        Sense::click()
+                    };
+                    let res =
+                        ui.interact(flow.rect(r, hit), ui.id().with(("member", idx)), sense);
+                    if res.drag_started_by(PointerButton::Primary) {
+                        dragged = Some(idx);
+                    }
                     res.widget_info(|| {
                         WidgetInfo::labeled(WidgetType::SelectableLabel, true, name)
                     });
-                    if editing {
+                    if editing || (self.checksums.in_menu() && selectable) {
                         if res.secondary_clicked() && !self.selected.contains(&idx) {
                             self.selected = [idx].into();
                             self.anchor = Some(visible);
                         }
                         let count = self.selected.len();
                         res.context_menu(|ui| {
-                            let mode = Self::row_menu(ui, Some(count));
-                            change = change.or(mode.map(|mode| (mode, Some(idx))));
+                            if editing {
+                                let mode = Self::row_menu(ui, Some(count));
+                                change = change.or(mode.map(|mode| (mode, Some(idx))));
+                            }
+                            checksums |= checksum::menu_entry(ui);
                         });
                         if drag.is_some_and(|at| r.contains(at)) {
                             self.drop_into = Some(edit::folder_of(e));
@@ -228,6 +236,12 @@ impl App {
                         );
                     };
                     text(icon_x + 17., type_x - 18., name, c.ink);
+                    if let Some(note) = self.find.row_note(&e.name) {
+                        let font = FontId::proportional(14.);
+                        let name = p.layout_no_wrap(name.to_owned(), font, c.ink);
+                        let start = icon_x + 29. + name.size().x;
+                        text(start, type_x - 18., note, c.muted);
+                    }
                     if !e.dir && archive.is_some() {
                         let rect = Rect::from_min_size(
                             pos2(type_x - 6., y - 10.),
@@ -295,7 +309,7 @@ impl App {
                                 indices[a.min(visible)..=a.max(visible)]
                                     .iter()
                                     .copied()
-                                    .filter(|&i| editing || i < self.rows.len()),
+                                    .filter(|&i| folders || i < self.rows.len()),
                             );
                         } else {
                             if !self.selected.insert(idx) {
@@ -361,6 +375,12 @@ impl App {
             let folder = folder.unwrap_or_default();
             self.open_editor(mode, true, folder);
         }
+        if checksums {
+            self.open_checksums(ctx);
+        }
+        if let Some(row) = dragged {
+            self.drag_out(ctx, row);
+        }
         if let Some(id) = expand {
             self.toggle_branch(id);
         }
@@ -384,5 +404,38 @@ impl App {
                 self.start(ctx, Task::Open(path))
             }
         }
+    }
+}
+
+#[test]
+fn a_folder_without_an_entry_is_selected_only_where_that_works() {
+    use super::secret_tests::{click, frame};
+    let ctx = Context::default();
+    for (name, editable) in [("old.zip", true), ("old.cab", false)] {
+        let mut app = App::with_args(&ctx, std::iter::empty());
+        app.reset();
+        app.archive = Some(name.into());
+        app.archive_indexed = true;
+        let entry = |name: &str| Entry {
+            name: name.into(),
+            dir: false,
+            size: 1,
+        };
+        app.rows = ["docs/a.txt", "docs/b.txt", "top.txt"].map(entry).into();
+        assert!(editable <= app.folders_selectable());
+        let folder = app.rows.len();
+        click(&mut app, &ctx, "docs");
+        let selected = app.selected.contains(&folder);
+        assert_eq!(selected, app.folders_selectable(), "{name}");
+        let key = Event::Key {
+            key: Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        frame(&mut app, &ctx, vec![key]);
+        let all = folder + usize::from(app.folders_selectable());
+        assert_eq!(app.selected, (0..all).collect(), "{name}");
     }
 }

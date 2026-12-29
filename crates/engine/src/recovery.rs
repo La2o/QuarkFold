@@ -77,6 +77,29 @@ struct Found {
     records_damaged: bool,
 }
 
+/// What became of the repair data of a new archive.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RepairData {
+    /// Saved with this size in bytes.
+    Saved(u64),
+    /// The archive is complete, but has no repair data.
+    Failed(String),
+}
+
+impl Job {
+    /// The repair data that the last creation was asked for.
+    pub fn repair_data(&self) -> Option<RepairData> {
+        self.repair.lock().unwrap().clone()
+    }
+}
+
+/// Where the records of an archive belong, such as `Photos.qfold.qfr`.
+pub fn beside(archive: &Path) -> PathBuf {
+    let mut records = archive.to_owned();
+    records.as_mut_os_string().push(".qfr");
+    records
+}
+
 /// Finished records that have no name yet, so that a caller can publish an
 /// archive and its records together. Dropping them leaves nothing behind.
 #[must_use]

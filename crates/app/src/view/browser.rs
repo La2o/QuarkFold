@@ -138,9 +138,10 @@ pub(super) fn crumbs(
     ui: &mut Ui,
     current: &Path,
     archive: bool,
+    beside: f32,
     c: Palette,
 ) -> (Option<PathBuf>, bool) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 230., 36.), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - beside, 36.), Sense::hover());
     let p = ui.painter_at(r);
     p.rect(
         r,

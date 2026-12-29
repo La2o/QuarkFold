@@ -4,7 +4,7 @@
 use super::*;
 use std::collections::HashMap;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Edits {
     /// Files or folders to add at the archive root.
     pub add: Vec<PathBuf>,
@@ -175,6 +175,7 @@ pub fn edit(archive: &Path, output: &Path, changes: &Edits, job: &Job) -> Result
         job,
         format,
         job.options.qfold_mode,
+        None,
         Some((archive, changes)),
         None,
     )

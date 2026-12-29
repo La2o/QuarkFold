@@ -29,7 +29,14 @@ impl Completion {
         }
     }
 
-    pub(super) fn report(&mut self, path: &Path, actual: Summary, elapsed: Duration) -> Report {
+    /// What became of its repair data is in `job.repair_data()`.
+    pub(super) fn report(
+        &mut self,
+        path: &Path,
+        actual: Summary,
+        elapsed: Duration,
+        _job: &Job,
+    ) -> Report {
         let estimate = self
             .plans
             .iter()
@@ -45,8 +52,8 @@ impl Completion {
         }
     }
 
-    pub(crate) fn finished(&mut self, path: &Path, actual: Summary, elapsed: Duration) {
-        let report = self.report(path, actual, elapsed);
+    pub(crate) fn finished(&mut self, path: &Path, actual: Summary, elapsed: Duration, job: &Job) {
+        let report = self.report(path, actual, elapsed, job);
         self.open(path.to_owned(), report);
     }
 
@@ -237,9 +244,14 @@ mod tests {
         let mut completion = Completion::default();
         let path = Path::new("created.qfold");
         completion.plan(path, Some(PLAN));
-        let other = completion.report(Path::new("other.zip"), SUMMARY, Duration::ZERO);
+        let other = completion.report(
+            Path::new("other.zip"),
+            SUMMARY,
+            Duration::ZERO,
+            &Job::default(),
+        );
         assert!(other.estimate.is_none());
-        let mut report = completion.report(path, SUMMARY, Duration::from_secs(1));
+        let mut report = completion.report(path, SUMMARY, Duration::from_secs(1), &Job::default());
         assert!(report.estimate.is_some());
         assert!(!report.passed && !completion.showing());
         report.tested(Some(Summary {
@@ -259,6 +271,7 @@ mod tests {
                 ..SUMMARY
             },
             Duration::from_secs(1),
+            &Job::default(),
         );
         assert!(completion.visible.unwrap().1.estimate.is_none());
     }
@@ -295,7 +308,7 @@ mod tests {
         let path = PathBuf::from("long-name".repeat(100));
         app.completion.plan(&path, Some(PLAN));
         app.completion
-            .finished(&path, SUMMARY, Duration::from_millis(50));
+            .finished(&path, SUMMARY, Duration::from_millis(50), &Job::default());
         for dark in [false, true] {
             app.dark = dark;
             theme::apply(&ctx, dark);

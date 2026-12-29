@@ -1,6 +1,7 @@
 use super::*;
 use io::{BufReader, BufWriter, Cursor, Seek, SeekFrom};
 use rayon::prelude::*;
+use recovery::{Amount, RepairData};
 use zip::{ZipArchive, ZipWriter, write::FileOptions};
 
 mod auto;
@@ -11,7 +12,7 @@ mod dedup;
 mod edit;
 pub use edit::{Edits, edit};
 mod replace;
-pub use replace::{FileStamp, edit_in_place, undo_edit};
+pub use replace::{FileStamp, discard_backup, edit_in_place, undo_edit};
 mod sections;
 mod seven;
 mod similar;
@@ -263,13 +264,10 @@ fn output_counts_extent_across_header_patches() -> Result<()> {
 }
 
 pub fn create(output: &Path, inputs: &[PathBuf], job: &Job) -> Result<Summary> {
-    create_mode(
-        output,
-        inputs,
-        job,
-        Format::for_creation(output)?,
-        job.options.qfold_mode,
-    )
+    *job.repair.lock().unwrap() = None;
+    let format = Format::for_creation(output)?;
+    let (mode, repair) = (job.options.qfold_mode, job.options.repair);
+    build(output, inputs, job, format, mode, repair, None, None)
 }
 
 pub(super) fn create_mode(
@@ -279,21 +277,24 @@ pub(super) fn create_mode(
     format: Format,
     mode: QfoldMode,
 ) -> Result<Summary> {
-    build(output, inputs, job, format, mode, None, None)
+    build(output, inputs, job, format, mode, None, None, None)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build(
     output: &Path,
     inputs: &[PathBuf],
     job: &Job,
     format: Format,
     mode: QfoldMode,
+    repair: Option<Amount>,
     edits: Option<(&Path, &Edits)>,
     unpacked: Option<(Vec<Source>, Index)>,
 ) -> Result<Summary> {
     job.options.level_for(format)?;
     job.reset_links();
     job.unpacked.store(false, Relaxed);
+    *job.repair.lock().unwrap() = None;
     ensure!(
         job.options.links != LinkPolicy::Preserve || format.supports_links(),
         "Preserving symbolic links requires TAR or compressed TAR"
@@ -334,6 +335,16 @@ fn build(
         "Threads must be between 1 and 64"
     );
     let output = destination(output)?;
+    let repair = match repair {
+        // Refuse a name that is taken or too long before all the work.
+        Some(amount) => {
+            let records = destination(&recovery::beside(&output))?;
+            let name = records.file_name().unwrap().to_string_lossy();
+            ensure!(naming::fits(&name), "The file name {name} is too long");
+            Some((records, amount))
+        }
+        None => None,
+    };
     job.begin("Scanning", format);
     job.archive_bytes(0);
     // An edit reads the original into a private staging area. Only the final
@@ -513,8 +524,143 @@ fn build(
         job.set_links(skipped);
         job.check()?;
     }
+    // Without its repair data the archive is still complete.
+    let records = match repair {
+        Some((path, amount)) => {
+            let made = recovery::create_from(stage.file_mut(), &path, amount, job);
+            job.check()?;
+            Some(made)
+        }
+        None => None,
+    };
     stage.publish(&output)?;
+    if let Some(made) = records {
+        let saved = made.and_then(|records| {
+            let size = records.size();
+            records.publish().map(|()| size)
+        });
+        *job.repair.lock().unwrap() = Some(match saved {
+            Ok(size) => RepairData::Saved(size),
+            Err(error) => RepairData::Failed(format!("{error:#}")),
+        });
+    }
     Ok(summary)
+}
+
+#[cfg(test)]
+mod repair_tests {
+    use super::*;
+
+    fn sample(root: &Path) -> Result<PathBuf> {
+        let source = root.join("noise.bin");
+        let noise = (0..300_000u32).map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8);
+        fs::write(&source, noise.collect::<Vec<_>>())?;
+        Ok(source)
+    }
+
+    fn with_repair() -> Job {
+        let mut job = Job::default();
+        job.options.repair = Some(Amount::Normal);
+        job
+    }
+
+    #[test]
+    fn cancelling_at_any_point_leaves_neither_file() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = sample(root.path())?;
+        for extension in ["qfold", "zip", "tar.zst"] {
+            let mut n = 1;
+            loop {
+                let folder = tempfile::tempdir_in(root.path())?;
+                let archive = folder.path().join("a").with_extension(extension);
+                let job = Job {
+                    checks: n.into(),
+                    ..with_repair()
+                };
+                let made = create(&archive, std::slice::from_ref(&source), &job);
+                let left = fs::read_dir(folder.path())?.count();
+                if !job.cancelled.load(Relaxed) {
+                    made?;
+                    assert_eq!(left, 2);
+                    break;
+                }
+                assert!(made.is_err(), "{extension} {n}");
+                assert_eq!((left, job.repair_data()), (0, None), "{extension} {n}");
+                n += 1 + n / 25;
+            }
+            assert!(n > 10, "{extension} {n}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_taken_during_the_work_is_never_overwritten() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = sample(root.path())?;
+        let archive = root.path().join("a.zip");
+        let records = recovery::beside(&archive);
+        let taking = |path: &Path| {
+            let path = path.to_owned();
+            Job {
+                staged: Some(Box::new(move || fs::write(&path, "other").unwrap())),
+                ..with_repair()
+            }
+        };
+        // Without its archive the repair data has no use.
+        let job = taking(&archive);
+        assert!(create(&archive, std::slice::from_ref(&source), &job).is_err());
+        assert_eq!(fs::read(&archive)?, b"other");
+        assert!(!records.exists() && job.repair_data().is_none());
+
+        // The archive is complete without its repair data.
+        fs::remove_file(&archive)?;
+        let job = taking(&records);
+        create(&archive, &[source], &job)?;
+        let Some(RepairData::Failed(reason)) = job.repair_data() else {
+            panic!("{:?}", job.repair_data());
+        };
+        assert!(reason.contains("a.zip.qfr"), "{reason}");
+        assert_eq!(fs::read(&records)?, b"other");
+        crate::test(&archive, &Job::default())?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_name_without_room_for_the_ending_is_refused_at_once() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = sample(root.path())?;
+        let archive = |length: usize| root.path().join("n".repeat(length - 4) + ".zip");
+        for length in [252, 255] {
+            let mut job = with_repair();
+            job.staged = Some(Box::new(|| panic!("packed first")));
+            let made = create(&archive(length), std::slice::from_ref(&source), &job);
+            let error = format!("{:#}", made.unwrap_err());
+            assert!(error.contains("nnn.zip.qfr"), "{error}");
+        }
+        let job = with_repair();
+        create(&archive(251), std::slice::from_ref(&source), &job)?;
+        assert!(matches!(job.repair_data(), Some(RepairData::Saved(_))));
+        create(&archive(255), &[source], &Job::default())?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_creation_that_fails_early_says_nothing_about_the_one_before() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = sample(root.path())?;
+        let mut job = with_repair();
+        for (n, early) in ["b.zip", "b.unknown"].into_iter().enumerate() {
+            job.options.custom_level = None;
+            let first = root.path().join(format!("{n}.zip"));
+            create(&first, std::slice::from_ref(&source), &job)?;
+            assert!(job.repair_data().is_some());
+            job.options.custom_level = Some((Zip, 999));
+            let second = root.path().join(early);
+            assert!(create(&second, std::slice::from_ref(&source), &job).is_err());
+            assert_eq!(job.repair_data(), None, "{early}");
+        }
+        Ok(())
+    }
 }
 
 fn set_metadata(header: &mut tar::Header, source: &Source) -> Result<()> {

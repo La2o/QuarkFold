@@ -148,6 +148,7 @@ impl Queue {
         );
         let mut job = Job::default();
         job.track_items();
+        job.wait_for_space();
         job.options = retry.options;
         if let Some(cache) = &retry.checkpoint {
             job.use_checkpoints(cache)?;
@@ -171,6 +172,10 @@ impl Queue {
             );
         }
     }
+
+    /// The password of a new archive was entered. Only a group of archives may
+    /// keep it, for its other members. Waiting jobs have none.
+    pub(super) fn password_entered(&mut self, _: &Task, _: &Zeroizing<String>) {}
 
     pub(super) fn cancel_prompt(&mut self, task: Task) {
         self.prompting = false;
@@ -241,7 +246,7 @@ impl Queue {
                     report
                 };
                 self.record(path.clone(), Outcome::Created, detail);
-                self.history[0].report = Some(completion.report(&path, s, elapsed));
+                self.history[0].report = Some(completion.report(&path, s, elapsed, &r.job));
                 return Some(path);
             }
             Err(e) => format!("{e:#}"),
@@ -398,6 +403,7 @@ fn dashboard(ui: &mut Ui, r: &mut Running, c: Palette) -> bool {
                     .desired_height(7.)
                     .fill(color),
             );
+            disk::space_wait(ui, &r.job, c);
             rtl::columns(ui, 4, |cols| {
                 let percent = if total == 0 {
                     "—".to_string()
@@ -513,6 +519,8 @@ impl App {
             self.queue.close = Close::Confirming;
         }
         self.poll(ctx);
+        self.recycle_poll(ctx);
+        self.drag_poll(ctx);
         false
     }
 
@@ -528,6 +536,13 @@ impl App {
         self.update.close();
         self.repack.close();
         self.member_preview.close();
+        self.here.close();
+        self.repair.close();
+        self.recycle.close();
+        self.vault.close();
+        self.checksums.close();
+        self.find.reset();
+        self.drag.close();
         for r in self.running.iter().chain(&self.queue.active) {
             r.job.cancel();
         }
@@ -857,6 +872,12 @@ mod tests {
             assert_eq!(r.job.reused_bytes(), reused);
             assert_eq!(cache.exists(), name.ends_with(".qfold"));
         }
+        // Also for a job that somebody else puts into the queue.
+        app.format = Some(Format::Qf);
+        let task = Task::Create(vec![input], tmp.path().join("next.qfold"));
+        let mut job = app.job_for(&task);
+        app.prepare_creation(&task, &mut job).unwrap();
+        assert!(job.checkpoint_path().is_some());
         app.protect = true;
         let _ = ctx.run(Default::default(), |ctx| {
             CentralPanel::default().show(ctx, |ui| app.checkpoint_option(ui, Palette::new(false)));

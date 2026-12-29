@@ -35,7 +35,7 @@ pub enum Task {
     Test(PathBuf),
     Split(PathBuf, PathBuf, u64),
     Join(PathBuf, PathBuf),
-    Recovery(PathBuf, PathBuf),
+    Recovery(PathBuf, PathBuf, engine::recovery::Amount),
     Repair(PathBuf, PathBuf, PathBuf),
     Bench(Vec<PathBuf>),
     Save(Arc<engine::VerifiedArchives>, PathBuf),
@@ -102,6 +102,8 @@ pub struct Work {
     pub note: Option<&'static str>,
     /// What to know before entering the password.
     pub warning: Option<&'static str>,
+    /// Whether a full disk makes it wait. The app can show that anywhere.
+    pub waits: bool,
 }
 
 impl Work {
@@ -123,6 +125,7 @@ impl Work {
             decline: None,
             note: None,
             warning: None,
+            waits: false,
         }
     }
 }
@@ -162,6 +165,11 @@ pub struct Running {
     pub archive: Option<PathBuf>,
     pub creation_inputs: Vec<PathBuf>,
     pub reads: Option<PathBuf>,
+    /// Extracts into a folder, and everything in the archive.
+    pub extracts: bool,
+    pub whole: bool,
+    /// Extracts or tests, so that success proves the contents.
+    pub restores: bool,
     /// The password of this run, and whether it was tried without asking.
     pub password: Option<Zeroizing<String>>,
     pub remembered: bool,
@@ -221,7 +229,7 @@ impl Running {
             Task::Open(path)
             | Task::Test(path)
             | Task::Split(path, ..)
-            | Task::Recovery(path, _)
+            | Task::Recovery(path, ..)
             | Task::Repair(path, ..)
             | Task::Join(_, path)
             | Task::Create(_, path)
@@ -235,6 +243,9 @@ impl Running {
             }
         };
         let reads = task.reads().map(Path::to_owned);
+        let whole = matches!(task, Task::Extract(..));
+        let extracts = whole || matches!(task, Task::ExtractSelected(..));
+        let restores = extracts || matches!(task, Task::Test(_));
         let (detail, stopped) = match &task {
             Task::Module(work) => (work.detail.clone(), work.stopped),
             Task::Edit(..) => (String::new(), crate::App::edit_stopped as _),
@@ -325,8 +336,8 @@ impl Running {
                         let count = engine::volumes::join(folder, path, &active)?;
                         Done::Parts(path.clone(), count, true)
                     }
-                    Task::Recovery(path, records) => {
-                        engine::recovery::create(path, records, &active)?;
+                    Task::Recovery(path, records, amount) => {
+                        engine::recovery::create_with(path, records, *amount, &active)?;
                         Done::Recovery(records.clone())
                     }
                     Task::Repair(path, records, out) => {
@@ -375,6 +386,9 @@ impl Running {
             archive,
             creation_inputs,
             reads,
+            extracts,
+            whole,
+            restores,
             password: None,
             remembered: false,
             stopped,

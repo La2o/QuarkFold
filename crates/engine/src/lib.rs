@@ -15,6 +15,10 @@ mod protection;
 pub use protection::{PasswordRejected, PasswordRequired};
 mod links;
 pub use links::LinkPolicy;
+pub mod checksum;
+pub mod names;
+pub mod naming;
+pub use names::NameEncoding;
 mod pack;
 mod progress;
 mod stage;
@@ -25,9 +29,12 @@ mod indexed;
 #[path = "../../../fuzz/parsers.rs"]
 mod parser_fuzz;
 mod qf;
+pub mod search;
+mod unlock;
 pub use indexed::{is_indexed, is_v6};
 #[cfg(feature = "v7-lab")]
 pub use qf::v7_lab;
+pub use unlock::{Unlocks, unlocks};
 #[cfg(feature = "v7-lab")]
 pub mod v7_bundle;
 pub use read::{extract_member, extract_selected, extract_v6_file_to, read_member};
@@ -36,10 +43,10 @@ pub mod recovery;
 mod repack;
 pub mod volumes;
 pub use pack::{
-    Changes, Edits, FileStamp, Preview, Recommendation, changes, create, edit, edit_in_place,
-    preview, preview_presets, recommend, undo_edit,
+    Changes, Edits, FileStamp, Preview, Recommendation, changes, create, discard_backup, edit,
+    edit_in_place, preview, preview_presets, recommend, undo_edit,
 };
-pub use read::{extract, list, list_with_index, test};
+pub use read::{Receiver, extract, extract_here, list, list_with_index, test, visit_files};
 pub use repack::{Repacked, repack};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,6 +292,10 @@ pub struct Options {
     /// Override a preset only for this output format. None keeps automatic tuning.
     pub custom_level: Option<(Format, u32)>,
     pub links: LinkPolicy,
+    /// How to read names that an archive stores without their alphabet.
+    pub names: NameEncoding,
+    /// Also save repair data beside a new archive. Only [`create`] uses this.
+    pub repair: Option<recovery::Amount>,
     /// Also read the content when looking for changed files. Otherwise the same
     /// size and date are enough.
     pub compare_contents: bool,
@@ -310,6 +321,8 @@ impl Default for Options {
         Self {
             custom_level: None,
             links: LinkPolicy::Reject,
+            names: NameEncoding::Auto,
+            repair: None,
             compare_contents: false,
             extended_benchmark: false,
             qfold_mode: QfoldMode::Auto,
@@ -385,6 +398,8 @@ type Staged = Box<dyn Fn() + Send + Sync + std::panic::UnwindSafe + std::panic::
 #[derive(Default)]
 pub struct Job {
     skipped: std::sync::Mutex<Vec<PathBuf>>,
+    names: std::sync::Mutex<Option<names::NamesRead>>,
+    repair: std::sync::Mutex<Option<recovery::RepairData>>,
     #[cfg(test)]
     cancel_after_staging: bool,
     /// Runs when the archive is complete but not yet checked.
@@ -410,6 +425,18 @@ impl Job {
     pub fn unpacked(&self) -> bool {
         self.unpacked.load(Relaxed)
     }
+
+    /// Wait when the disk is full, instead of failing. Not ready: the job still
+    /// fails at once.
+    pub fn wait_for_space(&mut self) {}
+
+    /// The full drive or folder that the job waits for.
+    pub fn disk_full(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// Try again now, without waiting for the next attempt.
+    pub fn retry_space(&self) {}
 
     /// Park workers at their next I/O or progress checkpoint. A codec already
     /// running can finish its current block before it reaches a checkpoint.
@@ -456,6 +483,11 @@ impl Job {
         Ok(())
     }
 }
+/// For functions that have their place but do nothing yet.
+fn not_ready() -> anyhow::Error {
+    anyhow::anyhow!("This function is not ready in this version.")
+}
+
 struct Tracked<'a, R>(R, &'a Job);
 impl<R: Read> Read for Tracked<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -565,21 +597,8 @@ impl Index {
             "Invalid path length or depth"
         );
         for part in name.split('/') {
-            let stem = part
-                .split('.')
-                .next()
-                .unwrap()
-                .trim_end()
-                .to_ascii_uppercase();
-            let device = matches!(
-                stem.as_str(),
-                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
-            ) || ["COM", "LPT"].iter().any(|s| {
-                stem.strip_prefix(s)
-                    .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
-            });
             ensure!(
-                !device
+                !is_device(part)
                     && !part.is_empty()
                     && !part.ends_with([' ', '.'])
                     && !part
@@ -612,6 +631,19 @@ impl Index {
             packed,
         }
     }
+}
+
+/// Whether Windows takes this file name for a device, such as `nul.txt`.
+fn is_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap();
+    let stem = stem.trim_end().to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) || ["COM", "LPT"].iter().any(|s| {
+        stem.strip_prefix(s)
+            .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n))
+    })
 }
 
 fn destination(path: &Path) -> Result<PathBuf> {

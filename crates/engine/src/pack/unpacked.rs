@@ -43,5 +43,14 @@ pub(crate) fn create_unpacked(
     } else {
         QfoldMode::Auto
     };
-    build(output, &[], job, format, mode, None, Some((sources, index)))
+    build(
+        output,
+        &[],
+        job,
+        format,
+        mode,
+        None,
+        None,
+        Some((sources, index)),
+    )
 }

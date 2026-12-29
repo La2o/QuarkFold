@@ -250,6 +250,7 @@ pub(super) fn progress(ui: &mut Ui, r: &mut Running, c: Palette, return_label: &
                 ui.label(r.source_path(name).display().to_string());
             }
         });
+    disk::space_wait(ui, &r.job, c);
     ui.add_space(10.);
     let fraction = if total > 0 {
         (done as f32 / total as f32).min(1.)

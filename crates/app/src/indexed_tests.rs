@@ -320,7 +320,11 @@ fn recovery_repairs_a_separate_copy_of_an_arbitrary_file() -> anyhow::Result<()>
     let output = tmp.path().join("repaired.bin");
     let original = vec![31; (1 << 20) + 54];
     fs::write(&source, &original)?;
-    run(&app, &ctx, Task::Recovery(source.clone(), records.clone()))?;
+    run(
+        &app,
+        &ctx,
+        Task::Recovery(source.clone(), records.clone(), Default::default()),
+    )?;
     let mut damaged = original.clone();
     damaged[17] = 42;
     fs::write(&source, &damaged)?;

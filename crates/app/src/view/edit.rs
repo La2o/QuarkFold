@@ -552,9 +552,7 @@ impl Editor {
             note(ui, tr(ctx, text), 13., c.muted);
         }
         if let Some(records) = &self.records {
-            let text =
-                "The recovery records in {0} will no longer fit. Create new ones after saving.";
-            note(ui, &locale::render(ctx, text, &[records]), 13., c.amber);
+            repair::edit_notice(ui, records, c);
         }
     }
 }
@@ -716,7 +714,10 @@ impl App {
                 .id_salt("edit-options")
                 .max_height((ctx.content_rect().height() - 178.).max(120.))
                 .auto_shrink([false, true])
-                .show(ui, |ui| editor.options(ui, c));
+                .show(ui, |ui| {
+                    editor.options(ui, c);
+                    self.names_notice(ui, c);
+                });
             if editor.changed {
                 editor.check(&self.rows);
             }

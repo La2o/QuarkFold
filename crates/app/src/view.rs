@@ -3,48 +3,71 @@ use icons::{Icon, draw};
 
 mod batch;
 mod browser;
+mod checksum;
 mod compact;
 mod compare;
 mod completion;
 mod dialogs;
+mod disk;
+mod drag;
 mod edit;
+mod here;
 mod in_place;
+mod keys;
 mod links;
 mod list;
+mod names;
 mod outcome;
 mod password;
 mod picker;
 pub(super) mod presets;
 mod preview;
 mod queue;
+mod recycle;
 mod repack;
+mod repair;
 mod restore;
 mod rtl;
 mod saved;
+mod search;
+mod separate;
 mod space;
 mod tools;
 mod tree;
 mod update;
+mod vault;
 
 pub(super) use batch::Batch;
 pub(super) use browser::Column;
+pub(super) use checksum::Checksums;
 pub(super) use compare::Compare;
 pub(super) use completion::Completion;
 use dialogs::{action_row, dialog, dialog_title, progress, result_table, selection};
+pub(super) use disk::wait_for_space;
+pub(super) use drag::Drag;
 pub(super) use edit::{Editor, dropped_files};
+pub(super) use here::Here;
 pub(super) use in_place::{OldCopy, Undo};
+pub(super) use keys::Keys;
+pub(super) use names::Names;
 pub(super) use password::PasswordPrompt;
 pub(super) use picker::Picker;
 pub(super) use presets::PresetPreview;
 pub(super) use preview::MemberPreview;
 pub(super) use queue::Queue;
+pub(super) use recycle::{Extraction, Recycle};
 pub(super) use repack::Repack;
+pub(super) use repair::Repair;
 pub(super) use restore::{ARCHIVE_CHANGED, Restore};
 use rtl::Flow;
 pub(super) use saved::Saved;
+pub(super) use search::Find;
+pub(super) use separate::Separate;
 pub(super) use space::Space;
+pub(super) use tools::ToolTab;
 pub(crate) use tree::Tree;
 pub(super) use update::Update;
+pub(super) use vault::Vault;
 
 #[cfg(test)]
 pub(super) fn compact_input(scale: f32) -> RawInput {
@@ -350,6 +373,7 @@ impl App {
                             self.open_batch(several);
                         }
                     }
+                    self.here_button(ctx, ui, c);
                     if toolbar(ui, Icon::Test, "Test", c.violet, path.is_some()) {
                         self.start(ctx, Task::Test(path.unwrap()));
                     }
@@ -376,7 +400,12 @@ impl App {
                         }
                     }
                     if toolbar(ui, Icon::Parts, "File tools", c.violet, true) {
-                        self.recovery_tab = self.tool_input().is_some_and(|p| tools::is_record(&p));
+                        let records = self.tool_input().is_some_and(|p| tools::is_record(&p));
+                        self.tool_tab = if records {
+                            ToolTab::Recovery
+                        } else {
+                            ToolTab::Parts
+                        };
                         self.parts_dialog = true;
                     }
                     ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
@@ -561,6 +590,7 @@ impl App {
                         ui,
                         self.archive.as_deref().unwrap_or(&self.folder),
                         self.archive.is_some(),
+                        230. + self.find.switch_width(),
                         c,
                     );
                     if let Some(parent) = to {
@@ -569,6 +599,7 @@ impl App {
                     if copied {
                         self.message = "Path copied".into();
                     }
+                    self.find_switch(ui, c);
                     let (r, _) = ui.allocate_exact_size(vec2(220., 36.), Sense::hover());
                     ui.painter().rect(
                         r,
@@ -609,16 +640,16 @@ impl App {
                             self.anchor = None;
                         }
                     }
-                    if ui
-                        .put(
-                            Rect::from_min_max(r.min + vec2(30., 6.), r.max - vec2(30., 5.)),
-                            TextEdit::singleline(&mut self.search)
-                                .hint_text(tr(ctx, "Filter by name"))
-                                .horizontal_align(flow.align().x())
-                                .frame(false),
-                        )
-                        .changed()
-                    {
+                    let field = ui.put(
+                        Rect::from_min_max(r.min + vec2(30., 6.), r.max - vec2(30., 5.)),
+                        TextEdit::singleline(&mut self.search)
+                            .id(keys::filter_id())
+                            .hint_text(tr(ctx, self.find.hint()))
+                            .horizontal_align(flow.align().x())
+                            .frame(false),
+                    );
+                    self.find_field(ctx, &field);
+                    if field.changed() {
                         self.selected.clear();
                         self.anchor = None;
                     }
@@ -645,7 +676,8 @@ impl App {
                         - 402.
                         - if self.selected.is_empty() { 0. } else { 160. }
                         - if self.destination.is_some() { 90. } else { 0. }
-                        - self.undo_width(ui))
+                        - self.undo_width(ui)
+                        - self.find.status_width(ui))
                     .max(80.);
                     ui.allocate_ui(vec2(width, 30.), |ui| {
                         let message = messages::status(ctx, &self.message);
@@ -658,6 +690,7 @@ impl App {
                         self.browse(p.clone());
                     }
                     self.undo_link(ui);
+                    self.find_status(ui, c);
                     ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
                         let idle = self.can_update();
                         self.updates.button(ui, idle);
@@ -754,7 +787,10 @@ impl App {
                     if link(ui, Icon::Parts, "Compare backups", false) {
                         let first = self.active();
                         self.compare.open(&self.folder, first);
+                        self.compare.names =
+                            self.archive.clone().map(|path| (path, self.names.chosen));
                     }
+                    self.vault_entry(ui);
                     ui.add_space(9.);
                     ui.separator();
                     section(ui, "Recent archives");
@@ -785,6 +821,7 @@ impl App {
             .frame(Frame::new().fill(c.surface))
             .show(ctx, |ui| {
                 let area = ui.max_rect();
+                self.names_strip(ui, c);
                 self.table(ctx, ui);
                 self.drop_zone(ctx, area);
             });
@@ -901,9 +938,12 @@ impl App {
                 let font = TextStyle::Body.resolve(ui.style());
                 ui.label(rtl::wrap(ui, &text, font));
                 ui.add_space(10.);
-                if primary(ui, "Close") {
-                    self.error = None;
-                }
+                ui.horizontal(|ui| {
+                    if primary(ui, "Close") {
+                        self.error = None;
+                    }
+                    self.repair_button(ctx, ui);
+                });
             });
             if response.should_close() {
                 self.error = None;
@@ -990,6 +1030,12 @@ impl App {
             if response.should_close() {
                 self.about = false;
             }
+        } else if self.repair.is_open() {
+            self.repair_dialog(ctx, c);
+        } else if self.names.is_open() {
+            self.names_dialog(ctx, c);
+        } else if self.vault.is_open() {
+            self.vault_dialog(ctx, c);
         } else if self.parts_dialog {
             self.show_parts(ctx, c);
         } else if !self.benchmark_inputs.is_empty() {
@@ -1010,6 +1056,10 @@ impl App {
                 action_row(ui, |ui| {
                     if primary(ui, "Choose destination…") {
                         self.extract_dialog(ctx, path.clone());
+                    }
+                    if self.here_choice(ui) {
+                        self.extract_prompt = None;
+                        self.extract_here(ctx, vec![path.clone()]);
                     }
                     if ui.button(tr(ui.ctx(),"View contents")).clicked() {
                         self.extract_prompt = None;
@@ -1056,7 +1106,10 @@ impl App {
                     if ui.button(tr(ctx, "Space breakdown")).clicked() {
                         self.open_space(ctx, self.pending.clone());
                     }
-                    if ui.button(tr(ctx, "Save job…")).clicked() {
+                    if ui
+                        .add_enabled(!self.separate.is_on(), Button::new(tr(ctx, "Save job…")))
+                        .clicked()
+                    {
                         self.open_saved(ctx);
                     }
                 });
@@ -1076,7 +1129,9 @@ impl App {
                             }
                             ui.add_space(5.);
                         }
+                        self.separate_option(ui, c);
                         self.creation_options(ui, c);
+                        self.repair_option(ui, c);
                         self.cpu_option(ui, self.format.or(self.recommendation.map(|r| r.format)), c);
                         self.link_options(ui, self.format, false, c);
                         self.checkpoint_option(ui, c);
@@ -1093,7 +1148,17 @@ impl App {
                 action_row(ui, |ui| {
                     let allowed = !self.protect || self.format.is_some_and(Format::supports_password);
                     if let Some(format) = self.format.or(self.recommendation.map(|r| r.format)) {
-                        if ui.add_enabled_ui(allowed, |ui| primary(ui, if self.queue.busy() { "Add to queue…" } else { "Choose destination…" })).inner {
+                        let label = if self.separate.is_on() {
+                            "Choose folder…"
+                        } else if self.queue.busy() {
+                            "Add to queue…"
+                        } else {
+                            "Choose destination…"
+                        };
+                        let pressed = ui.add_enabled_ui(allowed, |ui| primary(ui, label)).inner;
+                        if pressed && self.separate.is_on() {
+                            self.create_separately(ctx, format);
+                        } else if pressed {
                             let first = &self.pending[0];
                             let base = if self.pending.len() == 1 {
                                 filename(first)
@@ -1121,7 +1186,7 @@ impl App {
                     } else if ui.add_enabled_ui(allowed, |ui| primary(ui, "Analyze files")).inner {
                         self.start(ctx, Task::Analyze(self.pending.clone()));
                     }
-                    if ui.add_enabled(!self.protect && self.links != LinkPolicy::Preserve, Button::new(tr(ui.ctx(),"Compare formats")))
+                    if ui.add_enabled(!self.separate.is_on() && !self.protect && self.links != LinkPolicy::Preserve, Button::new(tr(ui.ctx(),"Compare formats")))
                         .on_disabled_hover_text(tr(ctx, "Turn off password protection and link preservation to compare across formats."))
                         .on_hover_text(tr(ctx, "Compare seven or ten formats and keep the smallest plus ZIP."))
                         .clicked() {
@@ -1143,6 +1208,8 @@ impl App {
                 self.preview = None;
                 self.protect = false;
                 self.checkpoint = None;
+                self.repair.created();
+                self.separate.reset();
             }
         } else if let Some(winner) = self.winner.clone() {
             let response = dialog(ctx, "bench", c).show(ctx, |ui| {

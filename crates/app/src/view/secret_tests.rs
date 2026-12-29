@@ -257,6 +257,29 @@ fn the_password_stays_until_the_archive_is_left() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[test]
+fn a_password_that_was_known_is_kept_like_a_typed_one() -> anyhow::Result<()> {
+    let (_dir, archive, _) = sample("zip")?;
+    let ctx = Context::default();
+    let mut app = open(&ctx, &archive);
+    assert!(app.secret.is_none());
+    for (password, fits) in [("wrong", false), (PASSWORD, true)] {
+        let task = Task::Test(archive.clone());
+        app.start_known(
+            &ctx,
+            task,
+            locked(password),
+            Zeroizing::new(password.to_owned()),
+        );
+        finish(&mut app, &ctx);
+        assert_eq!(app.passed.take().is_some(), fits);
+        assert_eq!(app.password_prompt.take().is_some(), !fits);
+        assert_eq!(app.secret.is_some() && app.archive_protected, fits);
+    }
+    assert!(app.reading_job()?.has_password());
+    Ok(())
+}
+
 /// ZipCrypto checks one byte of the password. "typo 7" passes that check here
 /// and then fails like a damaged file.
 const ZIPCRYPTO: &[u8] = b"PK\x03\x04\x14\0\x01\0\0\0\0\0!Z\xd6\xe2\xbdR\
@@ -341,4 +364,52 @@ fn the_edit_prompt_fits_the_minimum_window() {
             }
         }
     }
+}
+
+#[test]
+fn a_new_archive_passes_its_password_to_no_other() -> anyhow::Result<()> {
+    let (dir, _, file) = sample("zip")?;
+    let ctx = Context::default();
+    let mut app = App::with_args(&ctx, std::iter::empty());
+    let paths = ["first.zip", "second.zip"].map(|name| dir.path().join(name));
+    for path in &paths {
+        let queued = app
+            .queue
+            .enqueue(vec![file.clone()], path.clone(), Job::default(), true);
+        queued.unwrap();
+    }
+    let limit = Instant::now() + Duration::from_secs(120);
+    for (path, password) in paths.iter().zip([PASSWORD, "another"]) {
+        while app.password_prompt.is_none() {
+            assert!(Instant::now() < limit, "no question for {}", path.display());
+            app.poll(&ctx);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // Typed twice, because nobody could open it after a mistake.
+        settled(&mut app, &ctx);
+        frame(&mut app, &ctx, vec![Event::Text(password.into())]);
+        let tab = Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut app, &ctx, vec![tab]);
+        settled(&mut app, &ctx);
+        frame(&mut app, &ctx, vec![Event::Text(password.into())]);
+        enter(&mut app, &ctx, "");
+        assert!(app.password_prompt.is_none());
+        assert!(app.secret.is_none());
+    }
+    while app.queue.busy() {
+        assert!(Instant::now() < limit, "archives did not end");
+        app.poll(&ctx);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for (path, password) in paths.iter().zip([PASSWORD, "another"]) {
+        assert!(quarkfold_engine::test(path, &Job::default()).is_err());
+        quarkfold_engine::test(path, &locked(password))?;
+    }
+    Ok(())
 }

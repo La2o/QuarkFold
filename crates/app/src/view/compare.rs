@@ -1,5 +1,6 @@
 //! Compare the engine's validated archive listings without extracting any files.
 use super::*;
+use quarkfold_engine::NameEncoding;
 use std::{
     collections::BTreeMap,
     sync::{Arc, atomic::Ordering::Relaxed, mpsc},
@@ -11,16 +12,19 @@ pub(crate) struct Compare {
     paths: [Option<PathBuf>; 2],
     worker: Option<Worker>,
     result: Option<anyhow::Result<Report>>,
+    /// The open archive and how its names were read.
+    pub(super) names: Option<(PathBuf, NameEncoding)>,
 }
 
 struct Worker {
-    job: Arc<Job>,
+    /// One for each archive, because their names can differ in alphabet.
+    jobs: Arc<[Job; 2]>,
     rx: mpsc::Receiver<anyhow::Result<Report>>,
 }
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.job.cancel();
+        self.jobs.iter().for_each(Job::cancel);
     }
 }
 
@@ -104,10 +108,10 @@ struct Report {
 impl Report {
     // A size match alone cannot prove that two files have the same contents.
     // Paths are case-sensitive and compared exactly, including their parents.
-    fn read(earlier: &Path, later: &Path, job: &Job) -> anyhow::Result<Self> {
-        let left = quarkfold_engine::list(earlier, job)?;
-        let right = quarkfold_engine::list(later, job)?;
-        Self::compare(left, right, job)
+    fn read(earlier: &Path, later: &Path, jobs: &[Job; 2]) -> anyhow::Result<Self> {
+        let left = quarkfold_engine::list(earlier, &jobs[0])?;
+        let right = quarkfold_engine::list(later, &jobs[1])?;
+        Self::compare(left, right, &jobs[1])
     }
 
     fn compare(left: Vec<Entry>, mut right: Vec<Entry>, job: &Job) -> anyhow::Result<Self> {
@@ -213,15 +217,24 @@ impl Compare {
     fn start(&mut self, ctx: &Context, earlier: PathBuf, later: PathBuf) {
         self.result = None;
         let (tx, rx) = mpsc::channel();
-        let job = Arc::new(Job::default());
-        let active = Arc::clone(&job);
+        let jobs = [&earlier, &later].map(|path| {
+            let mut job = Job::default();
+            if let Some((archive, names)) = &self.names
+                && archive == path
+            {
+                job.options.names = *names;
+            }
+            job
+        });
+        let jobs = Arc::new(jobs);
+        let active = Arc::clone(&jobs);
         let wake = ctx.clone();
         let thread = std::thread::Builder::new().spawn(move || {
             let _ = tx.send(Report::read(&earlier, &later, &active));
             wake.request_repaint();
         });
         match thread {
-            Ok(_) => self.worker = Some(Worker { job, rx }),
+            Ok(_) => self.worker = Some(Worker { jobs, rx }),
             Err(error) => self.result = Some(Err(error.into())),
         }
     }
@@ -400,6 +413,61 @@ mod tests {
         let job = Job::default();
         job.cancel();
         assert!(Report::compare(files, vec![], &job).is_err());
+    }
+
+    #[test]
+    fn the_chosen_alphabet_is_for_the_open_archive_only() -> anyhow::Result<()> {
+        use super::super::secret_tests::{click, finish};
+        const DOS: NameEncoding = NameEncoding::Fixed("cp866");
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("letter.txt");
+        fs::write(&file, "words")?;
+        let [archive, other] = ["open.zip", "other.zip"].map(|name| dir.path().join(name));
+        quarkfold_engine::create(&archive, &[file], &Job::default())?;
+        fs::copy(&archive, &other)?;
+        let ctx = Context::default();
+        let mut app = App::with_args(&ctx, std::iter::once(archive.clone()));
+        finish(&mut app, &ctx);
+        app.names.chosen = DOS;
+        // The link in the side panel is out of sight in the smallest window.
+        let mut draw = |events| {
+            let mut input = compact_input(1.);
+            input.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 800.)));
+            input.events = events;
+            ctx.run(input, |ctx| app.panels(ctx))
+        };
+        draw(vec![]);
+        let output = draw(vec![]);
+        let link = output.shapes.iter().find_map(|shape| match &shape.shape {
+            Shape::Text(t) if t.galley.text() == "Compare backups" => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+            }
+            _ => None,
+        });
+        let pos = link.expect("no link for the comparison");
+        for pressed in [true, false] {
+            draw(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+        assert_eq!(app.compare.paths[0].as_ref(), Some(&archive));
+        app.compare.paths[1] = Some(other);
+        for expected in [[DOS, NameEncoding::Auto], [NameEncoding::Auto, DOS]] {
+            click(&mut app, &ctx, "Compare");
+            let worker = app.compare.worker.take().expect("comparison started");
+            assert_eq!(
+                worker.jobs.each_ref().map(|job| job.options.names),
+                expected
+            );
+            app.compare.paths.swap(0, 1);
+        }
+        Ok(())
     }
 
     #[test]

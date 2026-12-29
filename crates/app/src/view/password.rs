@@ -205,11 +205,6 @@ impl App {
                     self.queue.cancel_prompt(prompt.task);
                     ctx.request_repaint();
                 } else {
-                    let stopped = match &prompt.task {
-                        Task::Module(work) => work.stopped,
-                        Task::Edit(..) => Self::edit_stopped,
-                        _ => Self::report_stopped,
-                    };
                     // Beside a way to go on without the password, leaving means
                     // to stop everything.
                     let go_on =
@@ -218,7 +213,7 @@ impl App {
                         Decision::Cancel if go_on => Stopped::Cancelled,
                         _ => Stopped::NoPassword,
                     };
-                    stopped(self, ctx, reason);
+                    self.give_up(ctx, &prompt.task, reason);
                 }
             }
             Decision::Start => {
@@ -226,6 +221,9 @@ impl App {
                     && let Some(entered) = work.entered
                 {
                     entered(self, prompt.entered.clone());
+                }
+                if self.queue.prompting {
+                    self.queue.password_entered(&prompt.task, &prompt.entered);
                 }
                 let mut run = Running::start(ctx, prompt.task, prompt.job);
                 run.password = run.reads.is_some().then_some(prompt.entered);

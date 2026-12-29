@@ -60,7 +60,7 @@ fn is(path: &Path, stamp: FileStamp) -> bool {
 /// Whether the copy is gone. After Undo there is no such file, and another one
 /// is not ours.
 fn remove((copy, stamp): &OldCopy) -> bool {
-    !is(copy, *stamp) || fs::remove_file(copy).is_ok()
+    quarkfold_engine::discard_backup(copy, stamp).is_ok()
 }
 
 /// The same path for every way to write it.
@@ -355,6 +355,7 @@ impl App {
             }))
         });
         work.options = options;
+        work.waits = true;
         work.action = "Save changes";
         work.warning = self
             .editing()

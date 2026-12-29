@@ -1,4 +1,5 @@
-//! The list of what became of several archives.
+//! The common list of what became of several archives or jobs: a row with the name
+//! and the result, then the reason or an action.
 use super::*;
 
 pub(super) enum Outcome {
@@ -34,7 +35,12 @@ pub(super) fn archive_row(ui: &mut Ui, path: &Path, icon: Color32, (note, color)
 }
 
 /// The note at the end of the row keeps its room. A long name before it is cut.
-fn before<R>(ui: &mut Ui, name: RichText, path: &Path, note: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn before<R>(
+    ui: &mut Ui,
+    name: RichText,
+    path: &Path,
+    note: impl FnOnce(&mut Ui) -> R,
+) -> R {
     ui.with_layout(rtl::trailing(ui.ctx()), |ui| {
         let result = note(ui);
         ui.with_layout(Flow::new(ui.ctx()).layout(), |ui| {
@@ -46,11 +52,13 @@ fn before<R>(ui: &mut Ui, name: RichText, path: &Path, note: impl FnOnce(&mut Ui
     .inner
 }
 
-/// Returns the skipped links if the user asks for them.
+/// Returns the skipped links if the user asks for them. `note` is what else
+/// happened to the archive.
 pub(super) fn result_row<'a>(
     ui: &mut Ui,
     path: &Path,
     result: Option<&'a Outcome>,
+    note: Option<&str>,
     c: Palette,
 ) -> Option<&'a [PathBuf]> {
     let (status, color) = match result {
@@ -77,6 +85,9 @@ pub(super) fn result_row<'a>(
                         .clicked()
                 })
             });
+            if let Some(note) = note {
+                reason(ui, note, c);
+            }
             return clicked.inner.then_some(links);
         }
         Outcome::Skipped => reason(ui, tr(ctx, "This archive needs a password."), c),
@@ -86,7 +97,7 @@ pub(super) fn result_row<'a>(
     None
 }
 
-fn reason(ui: &mut Ui, text: &str, c: Palette) {
+pub(super) fn reason(ui: &mut Ui, text: &str, c: Palette) {
     let flow = Flow::new(ui.ctx());
     let mut margin = Margin::ZERO;
     *(if flow.rtl {

@@ -69,6 +69,7 @@ impl Scan<'_> {
         name: &str,
         expected_size: u64,
     ) -> Result<Summary> {
+        names::check(self.job, Zip)?;
         let packed = file.metadata()?.len();
         let mut archive = ZipArchive::new(BufReader::with_capacity(self.read_ahead(), file))?;
         ensure!(

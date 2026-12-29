@@ -3,6 +3,7 @@ use filetime::FileTime;
 use io::{BufReader, BufWriter};
 
 mod cabinet;
+mod here;
 mod kept;
 mod lz4;
 mod recipe;
@@ -10,10 +11,13 @@ mod recipe;
 mod tar_links;
 mod tar_records;
 mod v5;
+mod visit;
 mod zip_member;
 #[cfg(windows)]
 mod zone;
+pub use here::extract_here;
 pub(crate) use kept::{Kept, Lost, Mark};
+pub use visit::{Receiver, visit_files};
 #[cfg(windows)]
 pub(crate) use zone::copy_mark;
 
@@ -278,15 +282,27 @@ fn staged(
     run: impl FnOnce(&mut Scan) -> Result<Summary>,
 ) -> Result<Summary> {
     let output = destination(output)?;
+    let (stage, summary) = fill(output.parent().unwrap(), job, run)?;
+    destination(&output)?;
+    fs::rename(stage.path(), output)?;
+    let _ = stage.keep();
+    Ok(summary)
+}
+
+/// Extract into a new hidden folder in `parent`. It is complete and has its
+/// dates, but still has to get its name. Dropping it removes everything.
+fn fill(
+    parent: &Path,
+    job: &Job,
+    run: impl FnOnce(&mut Scan) -> Result<Summary>,
+) -> Result<(tempfile::TempDir, Summary)> {
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(fs::Permissions::from_mode(0o700));
     }
-    let stage = builder
-        .prefix(".archive-")
-        .tempdir_in(output.parent().unwrap())?;
+    let stage = builder.prefix(".archive-").tempdir_in(parent)?;
     job.reset_links();
     let mut scan = Scan::new(job, Some(stage.path()), false);
     let summary = run(&mut scan)?;
@@ -306,10 +322,7 @@ fn staged(
         }
     }
     job.check()?;
-    destination(&output)?;
-    fs::rename(stage.path(), output)?;
-    let _ = stage.keep();
-    Ok(summary)
+    Ok((stage, summary))
 }
 
 /// Name the entry that could not be created. If one name stands for a file and
@@ -344,10 +357,14 @@ fn is_special(mode: u32) -> bool {
 
 const TARGET_BUFFER: usize = 128 << 10;
 
+type Receive<'a> = dyn FnMut(&[u8]) -> io::Result<()> + 'a;
+
 struct Target<'a> {
     file: Option<BufWriter<File>>,
     /// The content of a file that is not written to disk.
     memory: Option<Vec<u8>>,
+    /// Takes the content piece by piece, without keeping it.
+    receiver: Option<&'a mut Receive<'a>>,
     remaining: u64,
     job: &'a Job,
 }
@@ -374,6 +391,13 @@ impl Write for Target<'_> {
         }
         if let Some(bytes) = &mut self.memory {
             bytes.extend_from_slice(data);
+        }
+        if let Some(receive) = &mut self.receiver {
+            // `write_all` would repeat this one, but the bytes are already out.
+            receive(data).map_err(|e| match e.kind() {
+                io::ErrorKind::Interrupted => io::Error::other(e),
+                _ => e,
+            })?;
         }
         self.remaining -= data.len() as u64;
         self.job.done.fetch_add(data.len() as u64, Relaxed);
@@ -693,6 +717,7 @@ impl<'a> Scan<'a> {
         let mut target = Target {
             file,
             memory,
+            receiver: None,
             remaining: size,
             job: self.job,
         };
@@ -755,6 +780,7 @@ impl<'a> Scan<'a> {
     }
 
     fn run_format(&mut self, path: &Path, format: Format) -> Result<Summary> {
+        names::check(self.job, format)?;
         let file = self.open_archive(path)?;
         let packed = file.metadata()?.len();
         let buffered = |file| BufReader::with_capacity(128 << 10, file);
@@ -861,6 +887,7 @@ impl<'a> Scan<'a> {
                         let mut unused = Target {
                             file: None,
                             memory: None,
+                            receiver: None,
                             remaining: e.size,
                             job: self.job,
                         };

@@ -221,6 +221,7 @@ fn alternating_ranges_use_the_correct_source_position() -> Result<()> {
     let mut target = Target {
         file: Some(BufWriter::new(File::create_new(&dest)?)),
         memory: None,
+        receiver: None,
         remaining: expected.len() as u64,
         job: &job,
     };

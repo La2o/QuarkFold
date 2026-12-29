@@ -292,6 +292,7 @@ impl App {
     }
 
     pub(crate) fn begin_restore(&mut self, ctx: &Context, archive: PathBuf, output: PathBuf) {
+        self.recycle.reset();
         self.extract_prompt = None;
         let opened = self.archive.as_ref() == Some(&archive);
         let Some(stamp) = Self::archive_stamp(&archive)
@@ -342,6 +343,7 @@ impl App {
         restore.target.poll();
         let mut extract = false;
         let mut open = false;
+        let mut here = false;
         let mut cancel = false;
         let response = dialog(ctx, "restore-preview", c).show(ctx, |ui| {
             ui.set_width(580.);
@@ -369,6 +371,8 @@ impl App {
             if let Some(key) = warning {
                 ui.colored_label(c.amber, tr(ctx, key));
             }
+            let whole = restore.names.is_none();
+            self.recycle_option(ui, std::slice::from_ref(&restore.archive), whole);
             let can_start = warning.is_none() && !matches!(restore.contents, Contents::Reading(_));
             action_row(ui, |ui| {
                 let label = if matches!(restore.contents, Contents::SkipLinks(_)) {
@@ -379,6 +383,7 @@ impl App {
                     "Extract all"
                 };
                 extract = ui.add_enabled_ui(can_start, |ui| primary(ui, label)).inner;
+                here = whole && self.here_choice(ui);
                 if matches!(restore.contents, Contents::Locked) {
                     open = ui.button(tr(ctx, "View contents")).clicked();
                 }
@@ -396,13 +401,19 @@ impl App {
             if matches!(restore.contents, Contents::SkipLinks(_)) {
                 self.links = LinkPolicy::Skip;
             }
+            self.recycle.begin(&restore.archive);
             let task = match restore.names {
                 Some(names) => Task::ExtractSelected(restore.archive, restore.output, names),
                 None => Task::Extract(restore.archive, restore.output),
             };
             self.start(ctx, task);
+            if self.running.is_none() {
+                self.recycle.reset(); // It was refused.
+            }
         } else if open {
             self.start(ctx, Task::Open(restore.archive));
+        } else if here {
+            self.extract_here(ctx, vec![restore.archive]);
         } else {
             self.restore = Some(restore);
             return;
@@ -634,6 +645,67 @@ mod tests {
             assert_eq!(fs::read(output.join("target"))?, b"original");
             assert!(output.join("alias").symlink_metadata().is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn every_extraction_that_starts_also_ends() -> anyhow::Result<()> {
+        use super::super::secret_tests::{click as press, enter, finish};
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("private.txt");
+        fs::write(&file, "confidential")?;
+        let archive = dir.path().join("locked.zip");
+        let mut job = Job::default();
+        job.set_password("correct horse".into())?;
+        quarkfold_engine::create(&archive, &[file], &job)?;
+        let ctx = Context::default();
+        let mut app = App::with_args(&ctx, std::iter::once(dir.path().to_owned()));
+        let start = |app: &mut App, out: &str| {
+            app.begin_restore(&ctx, archive.clone(), dir.path().join(out));
+            wait_preview(app).unwrap();
+            let _ = click(app, &ctx, "Extract all");
+            assert!(app.restore.is_none());
+        };
+        let end = |app: &mut App| {
+            let (started, end) = app.recycle.ended.pop().expect("no end");
+            assert!(app.recycle.ended.is_empty() && app.recycle.started.is_none());
+            assert_eq!(started.as_ref(), Some(&archive));
+            assert_eq!(end.archive.as_ref(), Some(&archive));
+            assert!(end.whole && !end.failed);
+            end.cancelled
+        };
+        start(&mut app, "one");
+        finish(&mut app, &ctx);
+        assert!(app.recycle.ended.is_empty(), "the question is still open");
+        press(&mut app, &ctx, "Cancel");
+        assert_eq!(app.message, "Cancelled");
+        assert!(end(&mut app));
+
+        // Cancel comes when the worker has already asked.
+        start(&mut app, "two");
+        let run = app.running.as_ref().unwrap();
+        while std::sync::Arc::strong_count(&run.job) > 1 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        run.job.cancel();
+        finish(&mut app, &ctx);
+        assert!(app.password_prompt.is_none());
+        assert!(end(&mut app));
+
+        start(&mut app, "three");
+        finish(&mut app, &ctx);
+        enter(&mut app, &ctx, "correct horse");
+        assert!(!end(&mut app));
+        assert!(dir.path().join("three/private.txt").exists());
+
+        // Nothing is left for the next extraction if this one is refused.
+        app.protect = true;
+        start(&mut app, "four");
+        assert!(app.error.is_some() && app.running.is_none());
+        assert!(app.recycle.ended.is_empty() && app.recycle.started.is_none());
+        app.recycle.begin(&archive);
+        app.extract_here(&ctx, vec![archive.clone()]);
+        assert!(app.recycle.started.is_none());
         Ok(())
     }
 

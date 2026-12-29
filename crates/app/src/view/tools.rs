@@ -1,5 +1,5 @@
 use super::*;
-use quarkfold_engine::volumes;
+use quarkfold_engine::{recovery::Amount, volumes};
 
 #[test]
 fn tools_fit_in_both_themes_at_minimum_size() {
@@ -20,7 +20,11 @@ fn tools_fit_in_both_themes_at_minimum_size() {
         ] {
             app.extended = mode == 2;
             app.parts_dialog = mode >= 3;
-            app.recovery_tab = mode >= 4;
+            app.tool_tab = if mode >= 4 {
+                ToolTab::Recovery
+            } else {
+                ToolTab::Parts
+            };
             app.benchmark_inputs.clear();
             if matches!(mode, 1 | 2) {
                 app.benchmark_inputs.push(root.clone());
@@ -51,6 +55,15 @@ fn tools_fit_in_both_themes_at_minimum_size() {
             )), "missing or clipped {label}");
         }
     }
+}
+
+/// The tabs of File tools.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ToolTab {
+    #[default]
+    Parts,
+    Recovery,
+    Checksums,
 }
 
 impl App {
@@ -105,15 +118,26 @@ impl App {
             ui.set_width(496.);
             dialog_title(ui, Icon::Parts, "File tools", c);
             rtl::row(ui, |ui| {
-                ui.selectable_value(&mut self.recovery_tab, false, tr(ui.ctx(),"Split / Join"));
-                ui.selectable_value(&mut self.recovery_tab, true, tr(ui.ctx(),"Recovery"));
+                for (tab, label) in [
+                    (ToolTab::Parts, Some("Split / Join")),
+                    (ToolTab::Recovery, Some("Recovery")),
+                    (ToolTab::Checksums, self.checksums.tab()),
+                ] {
+                    if let Some(label) = label {
+                        ui.selectable_value(&mut self.tool_tab, tab, tr(ui.ctx(), label));
+                    }
+                }
             });
             ui.add_space(6.);
+            if self.tool_tab == ToolTab::Checksums {
+                self.checksum_tools(ctx, ui, c);
+                return;
+            }
             let selected = self.tool_input();
             if let Some(path) = &selected {
                 selection(ui, std::slice::from_ref(path), c);
             }
-            if self.recovery_tab {
+            if self.tool_tab == ToolTab::Recovery {
                 self.recovery_tools(ctx, ui, selected.as_deref());
                 return;
             }
@@ -180,6 +204,9 @@ impl App {
         if response.should_close() {
             self.parts_dialog = false;
         }
+        if !self.parts_dialog {
+            self.checksums.close();
+        }
     }
 
     fn recovery_tools(&mut self, ctx: &Context, ui: &mut Ui, selected: Option<&Path>) {
@@ -205,7 +232,7 @@ impl App {
                     out.as_mut_os_string().push(".qfr");
                 }
                 self.parts_dialog = false;
-                self.start(ctx, Task::Recovery(source, out));
+                self.start(ctx, Task::Recovery(source, out, Amount::Normal));
             }
             ui.add_space(6.);
             ui.separator();

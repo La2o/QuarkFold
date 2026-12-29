@@ -14,6 +14,9 @@ memchr = "2"
 age = { version = "0.13", default-features = false }
 crc32fast = "1.5"
 sha2 = "0.11"
+# Only for comparing with a given checksum.
+md-5 = "0.11"
+sha1 = "0.11"
 fastcdc = "5.0"
 anyhow.workspace = true
 tempfile.workspace = true
@@ -24,6 +27,10 @@ time = "0.3"
 tar = {version="0.4", default-features=false}
 zstd = { version = "0.14", features = ["zstdmt","vendored"] }
 unicode-normalization = "0.1"
+# Names in old archives have no note about their alphabet.
+encoding_rs = "0.8"
+chardetng = "1"
+regex = "1.13"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 lzma-rust2 = "0.26"
 lzma-turbo = { version = "0.12.2", default-features = false, features = ["asm"] }

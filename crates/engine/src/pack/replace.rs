@@ -79,6 +79,15 @@ pub fn undo_edit(archive: &Path, backup: &Path, expected: &FileStamp) -> Result<
     Ok(())
 }
 
+/// Remove the old archive for good. `expected` is its stamp. Another file that
+/// has the name by now stays, and so does the one that Undo has moved away.
+pub fn discard_backup(backup: &Path, expected: &FileStamp) -> io::Result<()> {
+    if FileStamp::of(backup).is_ok_and(|now| now == *expected) {
+        fs::remove_file(backup)?;
+    }
+    Ok(())
+}
+
 /// Refuse an archive that is not the expected one or cannot be replaced.
 fn check(archive: &Path, expected: &FileStamp) -> Result<()> {
     let meta = archive

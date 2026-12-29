@@ -53,6 +53,13 @@ pub(super) fn options() -> eframe::NativeOptions {
     }
 }
 
+/// The app in the main window.
+pub(super) fn app(cc: &eframe::CreationContext<'_>) -> App {
+    #[cfg(windows)]
+    placement::restore(cc);
+    App::new(&cc.egui_ctx)
+}
+
 impl App {
     pub(super) fn launch(
         &mut self,

@@ -1,19 +1,11 @@
 //! Names that are suggested for new folders.
 use super::*;
+use quarkfold_engine::naming::archive_stem;
 
 pub(super) fn extraction_name(name: &str, format: Format) -> String {
-    let lower = name.to_ascii_lowercase();
-    let suffix = format!(".{}", format.ext());
-    let stem = if lower.ends_with(".tar.zstd") {
-        name.get(..name.len() - ".tar.zstd".len())
-    } else if lower.ends_with(&suffix) {
-        name.get(..name.len() - suffix.len())
-    } else {
-        name.rsplit_once('.').map(|(stem, _)| stem)
-    };
-    match stem {
-        Some(stem) if !stem.is_empty() => format!("{stem} - extracted"),
-        _ => "Extracted".into(),
+    match archive_stem(name, format) {
+        Some(stem) => format!("{stem} - extracted"),
+        None => "Extracted".into(),
     }
 }
 
