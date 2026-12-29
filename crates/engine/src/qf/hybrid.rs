@@ -2,6 +2,7 @@
 use super::{RAW, ROWS, invalid, rows, take};
 use fastcdc::v2020::FastCDC;
 use std::{
+    borrow::Cow,
     collections::{HashMap, VecDeque},
     io::{self, Read},
     sync::{Arc, OnceLock},
@@ -136,7 +137,11 @@ pub(super) struct History {
 pub(super) struct Task {
     present: Option<Arc<Piece>>,
     prior: Vec<(u8, Arc<Piece>)>,
+    // Stays set when search_early releases every earlier frame.
+    had_prior: bool,
     level: i32,
+    // What search_early found at level 12 and at level 3.
+    early: Option<[Vec<Match>; 2]>,
 }
 
 pub(crate) fn use_window(sizes: impl Iterator<Item = u64>) -> bool {
@@ -195,6 +200,12 @@ impl History {
     #[cfg(test)]
     fn prepare(&mut self, raw: &[u8], level: i32) -> Task {
         self.prepare_shared(&Arc::new(raw.to_vec()), level)
+    }
+
+    /// The bytes of the latest frame, if later ones may refer to it.
+    #[cfg(test)]
+    pub(super) fn newest(&self) -> Option<&Arc<Vec<u8>>> {
+        self.slots.back()?.as_ref().map(|piece| &piece.bytes)
     }
 
     /// Make room for a frame that later ones will not refer to.
@@ -269,11 +280,14 @@ impl History {
         }
         Task {
             present,
+            had_prior: !prior.is_empty(),
             prior,
             level,
+            early: None,
         }
     }
 }
+#[derive(Clone)]
 struct Match {
     start: usize,
     source: usize,
@@ -353,6 +367,23 @@ impl Task {
         self.present.is_some()
     }
 
+    /// Run both of Small's searches in earlier frames before its models, and
+    /// release the frames that no match refers to.
+    pub(super) fn search_early(&mut self) {
+        let Some(here) = &self.present else {
+            return;
+        };
+        let early = [self.matches_at(here, 12), self.matches_at(here, 3)];
+        self.prior
+            .retain(|(back, _)| early.iter().flatten().any(|m| m.back == *back));
+        self.early = Some(early);
+    }
+
+    #[cfg(test)]
+    pub(super) fn searched_early(&self) -> bool {
+        self.present.is_none() || self.early.is_some()
+    }
+
     // Small has already tried its independent models. Unlike a fast preset,
     // it can accept even a short match when the complete patch is smaller.
     // Include the command table and all residual metadata in the comparison.
@@ -372,12 +403,21 @@ impl Task {
         Ok((patch.len() < limit).then_some(patch))
     }
 
-    fn matches(&self, here: &Piece) -> Vec<Match> {
+    fn matches(&self, here: &Piece) -> Cow<'_, [Match]> {
+        match &self.early {
+            Some([small, balanced]) => {
+                Cow::Borrowed(if self.level == 12 { small } else { balanced })
+            }
+            None => Cow::Owned(self.matches_at(here, self.level)),
+        }
+    }
+
+    fn matches_at(&self, here: &Piece, level: i32) -> Vec<Match> {
         let mut found = Vec::new();
         let mut lower = 0;
         // Index our own frame before accessing earlier workers' indexes.
         // A failed match in one source need not mask a later exact match.
-        if self.level == 3 || here.source {
+        if level == 3 || here.source {
             let anchors = &here.markers().ordered;
             let sources: Vec<_> = self
                 .prior
@@ -403,7 +443,7 @@ impl Task {
         }
         // A recent edit can shadow an exact older frame at every anchor.
         // Small can represent the entire original with one copy command.
-        if self.level == 12
+        if level == 12
             && let Some((back, _)) = self.prior.iter().find(|(_, src)| src.bytes == here.bytes)
         {
             return vec![Match {
@@ -506,7 +546,7 @@ impl Task {
     ) -> io::Result<Option<u8>> {
         if let Some(here) = &self.present {
             if here.source {
-                if self.prior.is_empty() {
+                if !self.had_prior {
                     return self.independent(raw, encoder, out);
                 }
                 // Even a long exact copy can be cheaper as independent text.
@@ -1052,7 +1092,7 @@ impl Task {
             || self
                 .present
                 .as_ref()
-                .is_some_and(|p| !p.source || !self.prior.is_empty())
+                .is_some_and(|p| !p.source || self.had_prior)
         {
             return Ok(false);
         }
@@ -1764,6 +1804,138 @@ mod tests {
         let mut out = Vec::new();
         restore(&patch, shifted.len(), &VecDeque::from([source]), &mut out)?;
         assert_eq!(out, shifted);
+        Ok(())
+    }
+
+    #[test]
+    fn an_early_search_keeps_what_either_search_matched_and_changes_no_result() -> io::Result<()> {
+        let bytes = noise(5 << 18);
+        let edited = |frame: &[u8]| {
+            let mut frame = frame.to_vec();
+            for i in (8192..frame.len()).step_by(8192) {
+                frame[i] ^= 1;
+            }
+            frame
+        };
+        let parts: Vec<_> = bytes.chunks(1 << 18).collect();
+        let frames = [
+            parts[0].to_vec(),
+            parts[1].to_vec(),
+            parts[2].to_vec(),
+            edited(parts[1]),
+        ]
+        .map(Arc::new);
+        // A short copy that only the denser index of level 3 finds. The rest
+        // compresses, and needs the dictionary from the end of that frame.
+        let mut short = parts[0][100_000..108_192].to_vec();
+        let tail = &parts[0][parts[0].len() - 65536..];
+        for i in 0..300 {
+            short.extend_from_slice(&tail[i * 37 % 640 * 100..][..96]);
+            short.extend_from_slice(&[b'-'; 64]);
+        }
+        let cases: [(&[u8], &[usize]); 4] = [
+            (parts[3], &[]),
+            (&edited(parts[2]), &[2]),
+            // Level 12 finds the exact frame, level 3 the later edit.
+            (parts[1], &[1, 3]),
+            (&short, &[0]),
+        ];
+        for (case, (raw, matched)) in cases.into_iter().enumerate() {
+            let prepare = || {
+                let mut history = History::default();
+                for frame in &frames {
+                    history.prepare_shared(frame, 12);
+                }
+                history.prepare(raw, 12)
+            };
+            let results = |task: Task| -> io::Result<_> {
+                let patch = task.smaller_patch(raw.len())?;
+                let task = task.into_balanced();
+                let mut packed = Vec::new();
+                let mut backup = None;
+                let mut encoder = Compressor::new(3)?;
+                let kind = task.encode(raw, &mut encoder, &mut packed, &mut backup, true)?;
+                Ok((patch, kind, packed, backup))
+            };
+            let mut early = prepare();
+            // One reference here and one in the task.
+            assert!(frames.iter().all(|frame| Arc::strong_count(frame) == 2));
+            early.search_early();
+            for (i, frame) in frames.iter().enumerate() {
+                let held = 1 + usize::from(matched.contains(&i));
+                assert_eq!(Arc::strong_count(frame), held, "case {case}, frame {i}");
+            }
+            let ordinary = results(prepare())?;
+            if case == 3 {
+                assert!(ordinary.0.is_none());
+                assert_eq!(ordinary.1, Some(PATCH));
+                // One copy, then the dictionary of the fourth frame back.
+                assert_eq!(ordinary.2[..2], [1, 0]);
+                assert_eq!(ordinary.2[2 + COPY_BYTES], 1 + 4);
+            }
+            assert!(results(early)? == ordinary, "case {case}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn source_frames_keep_their_path_after_an_early_search() -> io::Result<()> {
+        // Unrelated code, long enough for the direct text search.
+        let code = |seed: u32| {
+            let mut x = seed;
+            let mut word = || {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (0..7)
+                    .map(|i| char::from(b'a' + (x >> (4 * i)) as u8 % 16))
+                    .collect::<String>()
+            };
+            let mut text = String::new();
+            while text.len() < 5 << 18 {
+                text += &format!("  {} = {}({});\n", word(), word(), word());
+            }
+            text.into_bytes()
+        };
+        let (first, second) = (code(11), code(12));
+        assert!(source_frame(&first) && source_frame(&second));
+        let direct = |task: &Task| {
+            let mut out = Vec::new();
+            task.direct_words(&second, &mut out, &mut None)
+        };
+        // Without earlier code, a frame may take the direct path.
+        assert!(direct(
+            &History::default().prepare(&second, 12).into_balanced()
+        )?);
+        let binary = Arc::new(noise(super::super::LARGE));
+        let prepare = || {
+            let mut history = History::default();
+            for _ in 0..4 {
+                history.prepare_shared(&binary, 12);
+            }
+            // Code takes the room of binary frames that left the window.
+            for _ in 0..WINDOW {
+                history.skip();
+            }
+            assert!(history.prepare(&first, 12).retain());
+            history.prepare(&second, 12)
+        };
+        let ordinary = prepare();
+        assert_eq!(ordinary.prior.len(), 1);
+        let mut early = prepare();
+        early.search_early();
+        assert!(early.prior.is_empty());
+        assert!(early.smaller_patch(second.len())?.is_none());
+        let results = |task: Task| -> io::Result<_> {
+            let task = task.into_balanced();
+            assert!(!direct(&task)?);
+            let mut packed = Vec::new();
+            let mut backup = None;
+            let mut encoder = Compressor::new(3)?;
+            let kind = task.encode(&second, &mut encoder, &mut packed, &mut backup, true)?;
+            Ok((kind, packed, backup))
+        };
+        assert!(results(early)? == results(ordinary)?);
         Ok(())
     }
 

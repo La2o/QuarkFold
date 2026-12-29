@@ -162,11 +162,16 @@ impl Slot {
         self.crc.reset();
         self.crc.update(raw);
         if self.level == 12
-            && let Some(task) = self.hybrid.take()
+            && let Some(mut task) = self.hybrid.take()
         {
+            // The models below take by far the longest and need the most
+            // memory. Earlier frames without a match need not wait for them.
+            task.search_early();
             // Dense replaces the output vector with its winning candidate.
             // Release the prior payload before allocating any model memory.
             self.packed = Vec::new();
+            #[cfg(test)]
+            assert!(task.searched_early());
             self.kind = super::dense::encode(raw, &mut self.packed, self.restore_overhead)?;
             let best = if self.kind == RAW {
                 raw.len()
@@ -849,7 +854,6 @@ impl Encoder<'_> {
         if part.is_empty() {
             return Ok(());
         }
-        let mut alone = None;
         if slot.raw.len() <= self.share {
             let mut stream = match self.quick.take() {
                 Some(stream) => stream,
@@ -866,12 +870,15 @@ impl Encoder<'_> {
                 self.quick = Some(stream);
                 return Ok(());
             }
-            alone = Some(own);
         }
-        let part = self.buffer()?.split_off(start);
+        // The search for the frame can start inside submit, and buffer can
+        // wait for another one. Hold no quick pass then, and no more input
+        // than one full frame.
+        let raw = self.buffer()?;
+        let part = raw.split_off(start);
+        raw.shrink_to_fit();
         self.submit()?;
         self.buffer()?.extend_from_slice(&part);
-        self.quick = alone;
         Ok(())
     }
 
@@ -2063,6 +2070,28 @@ mod tests {
             assert_eq!(divide(&[&other, a, b, &more, c, d])?, [70, 20, 66, 20]);
             assert_eq!(divide(&[a, b, c, d])?, [40]);
             assert_eq!(divide(&[&[], &first, &[], &other, &[]])?, [100, 70]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn small_moves_a_file_without_holding_spare_memory() -> anyhow::Result<()> {
+        let first = records(1, 11, 100 << 10);
+        let other = records(2, 14, 70 << 10);
+        for threads in [1, 3] {
+            encode(&mut Vec::new(), 12, threads, 170 << 10, 6, |stream| {
+                stream.write_all(&first)?;
+                stream.divide(other.len() as u64)?;
+                stream.write_all(&other)?;
+                stream.divide(0)?;
+                assert_eq!(stream.filled(), other.len());
+                assert!(stream.quick.is_none());
+                // The buffer had room for a full frame.
+                let sent = stream.history.as_ref().and_then(|h| h.newest()).unwrap();
+                assert!(**sent == first);
+                assert!(sent.capacity() < 2 * first.len());
+                Ok(())
+            })?;
         }
         Ok(())
     }

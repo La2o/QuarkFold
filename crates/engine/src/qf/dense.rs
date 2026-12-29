@@ -129,22 +129,71 @@ impl<'a> Race<'a> {
     }
 }
 
-fn lz_limit(data: &[u8], mut race: Race) -> io::Result<Option<Vec<u8>>> {
-    let mut opts = LzmaOptions::with_preset(6);
-    opts.dict_size = dictionary(data.len());
-    opts.nice_len = 96;
-    let mut stream = LzmaWriter::new_no_header(Vec::new(), &opts, false)?;
-    let mut done = 0;
-    for part in data.chunks(16 << 10) {
-        stream.write_all(part)?;
-        done += part.len();
-        let size = stream.inner().len();
-        if size > race.limit || (done % STEP == 0 && race.lost(size)) {
+const PIECE: usize = 16 << 10;
+
+/// An LZMA candidate that takes its input in pieces.
+struct Lz<'a> {
+    stream: LzmaWriter<Vec<u8>>,
+    race: Race<'a>,
+    done: usize,
+}
+
+impl<'a> Lz<'a> {
+    fn new(len: usize, race: Race<'a>) -> io::Result<Self> {
+        let mut opts = LzmaOptions::with_preset(6);
+        opts.dict_size = dictionary(len);
+        opts.nice_len = 96;
+        Ok(Self {
+            stream: LzmaWriter::new_no_header(Vec::new(), &opts, false)?,
+            race,
+            done: 0,
+        })
+    }
+
+    /// Returns false once the candidate has lost.
+    fn add(&mut self, piece: &[u8]) -> io::Result<bool> {
+        self.stream.write_all(piece)?;
+        self.done += piece.len();
+        let size = self.stream.inner().len();
+        let lost =
+            size > self.race.limit || (self.done.is_multiple_of(STEP) && self.race.lost(size));
+        Ok(!lost)
+    }
+
+    fn finish(self) -> io::Result<Option<Vec<u8>>> {
+        let bytes = self.stream.finish()?;
+        Ok((bytes.len() <= self.race.limit).then_some(bytes))
+    }
+}
+
+fn lz_limit(data: &[u8], race: Race) -> io::Result<Option<Vec<u8>>> {
+    let mut lz = Lz::new(data.len(), race)?;
+    for piece in data.chunks(PIECE) {
+        if !lz.add(piece)? {
             return Ok(None);
         }
     }
-    let bytes = stream.finish()?;
-    Ok((bytes.len() <= race.limit).then_some(bytes))
+    lz.finish()
+}
+
+/// Like `lz_limit` for transformed input that never exists as a whole. The
+/// encoder keeps a copy in its window anyway. `fill` writes the bytes that
+/// start at the given position.
+fn lz_filled(
+    len: usize,
+    race: Race,
+    fill: impl Fn(usize, &mut [u8]),
+) -> io::Result<Option<Vec<u8>>> {
+    let mut lz = Lz::new(len, race)?;
+    let mut buffer = vec![0; PIECE.min(len)];
+    for start in (0..len).step_by(PIECE) {
+        let piece = &mut buffer[..PIECE.min(len - start)];
+        fill(start, piece);
+        if !lz.add(piece)? {
+            return Ok(None);
+        }
+    }
+    lz.finish()
 }
 
 fn address_limit(raw: &[u8], race: Race) -> io::Result<Option<Vec<u8>>> {
@@ -156,12 +205,11 @@ fn address_limit(raw: &[u8], race: Race) -> io::Result<Option<Vec<u8>>> {
 fn lanes_limit(raw: &[u8], stride: usize, limit: usize) -> io::Result<Option<Vec<u8>>> {
     // The outline follows the original order. Grouped bytes have another.
     let race = Race::new(limit.saturating_sub(1), &[]);
-    Ok(
-        lz_limit(&shuffle::forward(raw, stride), race)?.map(|mut packed| {
-            packed.insert(0, stride as u8);
-            packed
-        }),
-    )
+    let fill = |start, piece: &mut [u8]| shuffle::forward_piece(raw, stride, start, piece);
+    Ok(lz_filled(raw.len(), race, fill)?.map(|mut packed| {
+        packed.insert(0, stride as u8);
+        packed
+    }))
 }
 
 fn ppm_limit(data: &[u8], mut race: Race) -> io::Result<Option<Vec<u8>>> {
@@ -378,7 +426,8 @@ pub(super) fn encode(raw: &[u8], out: &mut Vec<u8>, restore_overhead: u8) -> io:
     let extra = if code {
         None
     } else if delta::promising(raw) {
-        lz_limit(&delta::forward(raw), Race::new(limit, &[]))?.map(|p| (DELTA, p))
+        let fill = |start, piece: &mut [u8]| delta::forward_piece(raw, start, piece);
+        lz_filled(raw.len(), Race::new(limit, &[]), fill)?.map(|p| (DELTA, p))
     } else if let Some(stride) = shuffle::detect(raw) {
         tried = Some(stride);
         lanes_limit(raw, stride, limit)?.map(|p| (SHUFFLED, p))
@@ -712,6 +761,108 @@ mod tests {
             assert!(limited(original.len() - 1)?.is_none());
             assert!(limited(10)?.is_none());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn transformed_pieces_give_the_streams_of_a_full_copy() -> io::Result<()> {
+        // Slowly rising 16-bit samples, then records of 24 bytes.
+        let mut raw = Vec::new();
+        for i in 0..70_000u32 {
+            raw.extend_from_slice(&((i / 3 + i % 7) as u16).to_le_bytes());
+        }
+        for i in 0..8_000u32 {
+            raw.extend_from_slice(&[i.to_le_bytes(), (i * 977).to_le_bytes()].concat());
+            raw.extend_from_slice(&[7; 16]);
+        }
+        for n in [100, PIECE, PIECE + 1, 3 * STEP, raw.len() - 3, raw.len()] {
+            let raw = &raw[..n];
+            let full = lz(&delta::forward(raw))?;
+            let pieces = |limit| {
+                let fill = |start, piece: &mut [u8]| delta::forward_piece(raw, start, piece);
+                lz_filled(n, Race::new(limit, &[]), fill)
+            };
+            assert!(pieces(full.len())?.as_ref() == Some(&full));
+            assert!(pieces(full.len() - 1)?.is_none());
+            for stride in [2, 5, 24] {
+                let mut full = lz(&shuffle::forward(raw, stride))?;
+                full.insert(0, stride as u8);
+                assert!(lanes_limit(raw, stride, full.len())?.as_ref() == Some(&full));
+                assert!(lanes_limit(raw, stride, full.len() - 1)?.is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn losing_pieces_stop_early_and_costs_follow_the_outline() -> io::Result<()> {
+        let mut seed = 5u64;
+        let raw: Vec<u8> = (0..1 << 20)
+            .map(|_| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (seed >> 40) as u8
+            })
+            .collect();
+        let filled = std::cell::Cell::new(0);
+        let fill = |start: usize, piece: &mut [u8]| {
+            filled.set(filled.get() + piece.len());
+            piece.copy_from_slice(&raw[start..start + piece.len()]);
+        };
+        assert!(lz_filled(raw.len(), Race::new(1000, &[]), fill)?.is_none());
+        // The encoder holds some input back before it writes anything.
+        assert!(filled.get() <= raw.len() / 2);
+        let mut lz = Lz::new(raw.len(), Race::new(usize::MAX, &[]))?;
+        for piece in raw.chunks(PIECE) {
+            assert!(lz.add(piece)?);
+        }
+        assert_eq!(lz.race.spent.len(), raw.len() / STEP);
+        Ok(())
+    }
+
+    #[test]
+    fn delta_frames_restore() -> io::Result<()> {
+        // A noisy walk of 16-bit samples and an odd last byte.
+        let mut seed = 9u32;
+        let mut value = 9000u16;
+        let raw: Vec<u8> = (0..70_001)
+            .flat_map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                value = value
+                    .wrapping_add((seed >> 24) as u16 % 81)
+                    .wrapping_sub(40);
+                value.to_le_bytes()
+            })
+            .chain([5])
+            .collect();
+        let (mut out, mut restored) = (Vec::new(), Vec::new());
+        assert_eq!(encode(&raw, &mut out, 0)?, DELTA);
+        assert!(out == lz(&delta::forward(&raw))?);
+        decode(DELTA, &out, raw.len(), &mut restored)?;
+        assert!(restored == raw);
+        Ok(())
+    }
+
+    #[test]
+    fn delta_must_beat_the_other_models() -> io::Result<()> {
+        // Text in UTF-16 passes the delta probe, but PPMd needs less for it.
+        let words = [
+            "archive ", "small ", "frame ", "history ", "matches ", "nothing ", "between ",
+            "samples ",
+        ];
+        let mut seed = 9u32;
+        let mut raw = Vec::new();
+        while raw.len() < 100_000 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            for unit in words[seed as usize >> 29].encode_utf16() {
+                raw.extend_from_slice(&unit.to_le_bytes());
+            }
+        }
+        assert!(delta::promising(&raw) && !branch::promising(&raw));
+        let model = ppm(&raw)?;
+        assert!(model.len() < lz(&delta::forward(&raw))?.len());
+        let mut out = Vec::new();
+        assert_eq!(encode(&raw, &mut out, 0)?, PPMD);
+        assert!(out == model);
         Ok(())
     }
 

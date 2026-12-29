@@ -36,6 +36,26 @@ pub(super) fn forward(input: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The bytes of `forward` from `start` on, as many as fit in `out`.
+pub(super) fn forward_piece(input: &[u8], start: usize, out: &mut [u8]) {
+    let pairs = input.len() / 2;
+    let value = |i: usize| u16::from_le_bytes([input[2 * i], input[2 * i + 1]]);
+    let code = |i: usize| {
+        let prev = if i == 0 { 0 } else { value(i - 1) };
+        let delta = value(i).wrapping_sub(prev) as i16;
+        ((delta << 1) ^ (delta >> 15)) as u16
+    };
+    for (at, byte) in (start..).zip(out) {
+        *byte = if at < pairs {
+            code(at) as u8
+        } else if at < 2 * pairs {
+            (code(at - pairs) >> 8) as u8
+        } else {
+            input[at]
+        };
+    }
+}
+
 pub(super) fn inverse(data: &mut [u8]) {
     let low = data[..data.len() / 2].to_vec();
     restore(data, &low);
@@ -88,6 +108,24 @@ fn restore(data: &mut [u8], low_plane: &[u8]) {
         let delta = (code >> 1) ^ 0u16.wrapping_sub(code & 1);
         prev = prev.wrapping_add(delta);
         [data[2 * i], data[2 * i + 1]] = prev.to_le_bytes();
+    }
+}
+
+#[test]
+fn pieces_join_to_the_full_transform() {
+    let input: Vec<_> = (0..40_000u32)
+        .map(|i| (i.wrapping_mul(0x9e37_79b9) >> (i % 23)) as u8)
+        .collect();
+    let lengths = (0..300).chain(16_380..16_390).chain(32_765..32_772);
+    for len in lengths.chain([input.len()]) {
+        let full = forward(&input[..len]);
+        for size in [1, 7, 16 << 10] {
+            let mut joined = vec![0; len];
+            for (i, piece) in joined.chunks_mut(size).enumerate() {
+                forward_piece(&input[..len], i * size, piece);
+            }
+            assert!(joined == full, "{len} bytes in pieces of {size}");
+        }
     }
 }
 

@@ -180,6 +180,31 @@ pub(super) fn forward_into(raw: &[u8], stride: usize, out: &mut Vec<u8>) {
     }
 }
 
+/// The bytes of `forward` from `start` on, as many as fit in `out`.
+pub(super) fn forward_piece(raw: &[u8], stride: usize, mut start: usize, mut out: &mut [u8]) {
+    for field in 0..stride {
+        // The first lanes have one more byte if the last record is partial.
+        let len = raw.len() / stride + usize::from(field < raw.len() % stride);
+        if start >= len {
+            start -= len;
+            continue;
+        }
+        let n = out.len().min(len - start);
+        let (lane, rest) = out.split_at_mut(n);
+        for (byte, &value) in lane
+            .iter_mut()
+            .zip(raw[start * stride + field..].iter().step_by(stride))
+        {
+            *byte = value;
+        }
+        if rest.is_empty() {
+            return;
+        }
+        out = rest;
+        start = 0;
+    }
+}
+
 // Read each short fixed-width record once. The first few lanes may have one
 // extra byte from an incomplete final record, handled outside the hot loop.
 fn deinterleave<const N: usize>(raw: &[u8], buffer: &mut Vec<u8>) {
@@ -285,6 +310,35 @@ pub(super) fn inverse_into(raw: &[u8], stride: usize, out: &mut [u8]) {
     }
     for i in 0..tail {
         out[rows * stride + i] = raw[offset(i) + rows];
+    }
+}
+
+#[test]
+fn pieces_join_to_the_full_transform() {
+    let input: Vec<_> = (0..40_000u32)
+        .map(|i| (i.wrapping_mul(0x9e37_79b9) >> (i % 23)) as u8)
+        .collect();
+    let edges = (16_380..16_390).chain([32_767, 32_768, 32_769, input.len()]);
+    for stride in 2..=64 {
+        for len in (0..300).chain(edges.clone()) {
+            let raw = &input[..len];
+            let full: Vec<_> = (0..stride)
+                .flat_map(|field| raw.iter().skip(field).step_by(stride).copied())
+                .collect();
+            if len >= stride {
+                assert!(forward(raw, stride) == full);
+            }
+            for size in [13, 16 << 10] {
+                let mut joined = vec![0; len];
+                for (i, piece) in joined.chunks_mut(size).enumerate() {
+                    forward_piece(raw, stride, i * size, piece);
+                }
+                assert!(
+                    joined == full,
+                    "{len} bytes, {stride} lanes, pieces of {size}"
+                );
+            }
+        }
     }
 }
 
