@@ -55,12 +55,13 @@ Everything still open is listed here in execution order. Older sections keep the
 ### 6. App and platforms
 
 - [ ] Validate Windows signing and the MSIX migration with a trusted certificate and an actual declined prompt.
-- [ ] Finish translating engine errors, job history and remaining English details. Review the translations and the Arabic mixed-script layout with native speakers and add full bidirectional layout support.
+- [x] Translate engine errors, job history and status texts in the app. They stay English in the engine and are translated when shown.
+- [ ] Texts of the system and the format libraries stay in English below a translated sentence, and some have no such sentence. Review the translations and the Arabic mixed-script layout with native speakers and add full bidirectional layout support.
 - [ ] Run the [live in-app update check](packaging/windows/UPDATES.md) with the next release.
 - [ ] Repeat large-file and low-storage tests on a physical ARM64 phone. Test interruptions with cloud document providers before promoting the Android preview. A provider can leave empty or partial files. Interrupted jobs must be restarted.
 - [ ] Check the mounted AppImage and desktop graphics on a native second distribution, and physical monitor transitions on a multi-display system.
-- [ ] Say in the app that removing or renaming entries of a v6 archive needs no space to unpack it, in all five languages. The note in the editor still describes the full rebuild, which other edits need.
-- [ ] Extend the faster edits to added files and password-protected archives.
+- [x] Say in the app that removing or renaming entries of a v6 archive needs no space to unpack it, in all five languages. The editor now warns only when saving packs the whole archive again.
+- [x] [Extend the faster edits to added files and password-protected archives](GUIDE.md#add-remove-or-rename-entries). Unchanged blocks are copied, a file equal to one in the archive is stored as a reference, and protected v6 edits write no unpacked files to temporary storage. The format did not change and 0.15.1 restores the results.
 
 ### 7. v7 research
 
@@ -73,11 +74,29 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 - [ ] Close the gap to Fast. Profile serial decoding, Mozilla, and text reconstruction and reusable workspaces on Webster. Reduce peak memory on Webster under Linux. Measure isolated creation cost across all groups before selecting a writer.
 - [ ] Reduce the v7 recovery gap to standalone v6 on nine of ten real patch targets.
 
+## Development · Archive work in the app
+
+- [x] [Ask for the password of an open archive once](GUIDE.md#password-protection) and edit protected archives in the app. The password stays in memory until the archive is left.
+- [x] [Edit inside an open `.qfold`, ZIP or 7Z archive](GUIDE.md#change-files-inside-an-archive) with Undo. Taken names need a choice between Replace and Keep both. ZIP archives keep their comment.
+- [x] [Update a backup](GUIDE.md#update-a-backup-in-the-app) from the app. New, changed and deleted files are listed before anything is saved, and deleted files stay unless a box is ticked or a file now has the name of their folder.
+- [x] [Extract several archives at once](GUIDE.md#extract-several-archives), each into its own new folder, with a report. One failed archive does not stop the others.
+- [x] [Preview pictures and text](GUIDE.md#preview-pictures-and-text) without writing to disk, with limits for bytes, pixels and decoded size.
+- [x] [Repack an archive](GUIDE.md#repack-in-the-app) to `.qfold` or 7Z and show the real new size before saving. The command line has `repack` for other formats.
+- [x] Give each archive type its own icon, offer to skip links in 7Z and RAR, and read unusual ZIP, TAR, 7Z, RAR and LZ4 files correctly or refuse them.
+- [x] Show a plain sentence in all five languages above the technical text of common failures. The texts were collected from damaged and locked files with the development build. Chosen options are readable in the light theme, and a test checks their contrast in both themes. Pass 222 desktop tests (four live checks ignored), formatting and Clippy on Windows.
+- [ ] Try all of this by hand in the running app, plain and with a password. The windows were only tested and drawn off screen.
+- [ ] Offer Extract in the Explorer menu for several archives.
+- [ ] Refresh the folder tree screenshots, which show the old address row.
+- [ ] Show that a wrong password is possible when a protected ZIP with the older encryption cannot be unpacked. About one wrong password in 256 passes the first check, and the app then only says that the data is damaged.
+- [ ] Warn in **Edit archive…** when a change on another tab would be dropped. It saves only the kind of change that is chosen.
+- [ ] Other failures still show only the technical text. Disk full was not reproduced with a real full drive.
+
 ## Development · Edits in place and updated backups
 
 - [x] [Change an archive under its own name](GUIDE.md#add-remove-or-rename-entries) from the command line. The new archive is verified before it takes the name, and the previous one keeps a second name. Tests cancel at every step, change the archive meanwhile, keep it open in another program and make the swap fail with and without hard links.
 - [x] [Update a v6 backup from its folder](GUIDE.md#update-a-backup). Compare the result with a new archive of the same folder and check that blocks without changed files are copied.
-- [ ] Offer both in the app. Test the swap on a real FAT drive and after a power loss. Copy other access rights on Windows, where an edit in place refuses such archives now.
+- [x] [Offer both in the app](GUIDE.md#change-files-inside-an-archive).
+- [ ] Test the swap on a real FAT drive and after a power loss. Copy other access rights on Windows, where an edit in place refuses such archives now.
 
 ## Development · Stronger recovery records
 

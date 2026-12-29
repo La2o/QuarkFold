@@ -31,6 +31,18 @@ Use **Save As** in the viewer to keep edits. Changes to the temporary copy do no
 
 ZIP and indexed QFold can go directly to a file. TAR and its compressed variants, 7z, RAR and CAB may need to read the entire archive. Only the selected file is saved. For older unindexed QFold archives, other file types or files larger than 64 MiB, extract first. Only open documents from sources you trust.
 
+### Work inside an open archive
+
+The development build can do more with the archive that you have open. The [user guide](../../GUIDE.md#change-files-inside-an-archive) describes each step.
+
+- [Add, rename and delete files](../../GUIDE.md#change-files-inside-an-archive) in `.qfold`, ZIP and 7Z archives, with **Undo**.
+- [Update a backup](../../GUIDE.md#update-a-backup-in-the-app) from its folder.
+- [Preview pictures and text](../../GUIDE.md#preview-pictures-and-text) without extracting them.
+- [Repack](../../GUIDE.md#repack-in-the-app) and see how much space it saves before you keep the result.
+- Type the [password of a protected archive](../../GUIDE.md#password-protection) once.
+
+To unpack many at once, [select several archives in a folder](../../GUIDE.md#extract-several-archives).
+
 ## Make your first archive
 
 1. Select files or folders in the main QuarkFold window, then click **Add**. Hold **Ctrl** while clicking to select several folders. You can also drag a folder into QuarkFold.
@@ -93,7 +105,7 @@ Compare **Create MiB/s** and **Test MiB/s** to see how quickly QuarkFold process
 
 **Stop and show path** identifies a link or junction that would interrupt creation. Select **Skip and report** to omit linked items. Review **Skipped links** and use **Copy list** to keep a record. Check that the missing paths are backed up elsewhere.
 
-With TAR or compressed TAR you can choose **Preserve** for relative symbolic links to included files. Choose it again when extracting a trusted archive. ZIP and TAR also offer skipping during extraction. See [link restrictions and permission handling](../../GUIDE.md#links-and-permissions).
+With TAR or compressed TAR you can choose **Preserve** for relative symbolic links to included files. Choose it again when extracting a trusted archive. ZIP, 7Z, RAR and TAR also offer skipping during extraction. See [link restrictions and permission handling](../../GUIDE.md#links-and-permissions).
 
 ## Save a recurring backup
 

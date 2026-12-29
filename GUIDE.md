@@ -34,6 +34,38 @@ Keep the inputs unchanged during the run. Allow temporary space for up to two ar
 
 Check **Include 7Z, XZ and Bzip2** to compare ten formats. QFold uses the current stable writer automatically. The extra trials can take considerably longer. Set a part size in the results to see how many pieces the smallest archive and ZIP would need. Save your choice, then use **File tools → Split / Join** with the same limit.
 
+### Change files inside an archive
+
+In the desktop app, open a `.qfold`, ZIP or 7Z archive. Select files or folders and press **Delete** or **F2**, or right-click them. Drop files onto a folder to add them. **Edit archive…** opens one window for adding, renaming and deleting. It saves only the kind of change that is chosen at the top, so save before you choose another. **Save changes** alters the archive itself and keeps it open. **Save as new archive…** leaves the old one as it is. If a name is already taken, choose **Replace** or **Keep both**. RAR, CAB and TAR archives cannot be changed.
+
+**Undo** brings back the version from before the last change. That version stays next to the archive, for example as `photos - before edit.qfold`. QuarkFold removes it at your next change, when you leave the archive and when you close the app. It stays if the edited archive is gone or another program changed it. It can also stay if the PC or the app stops unexpectedly.
+
+ZIP, 7Z and older QFold archives are unpacked to temporary files while saving. For a protected archive these files are not encrypted, and the app says so before you save.
+
+### Update a backup in the app
+
+Open a current `.qfold` backup and click **Update…**. In a narrow window it is under **More**. Choose the folder that the backup was made from. QuarkFold lists new, changed and deleted files. Nothing is saved until you click **Update backup**.
+
+Files with the same size and date count as unchanged. Deleted files stay in the backup. Tick **Also remove deleted files from the backup** to take them out. One exception: if a file now has the name of a deleted folder, the files of that folder leave the backup even without the tick. The list says so before you save. **Undo** works as after any other change. See the [command line](#update-a-backup) for the same job with more options.
+
+### Extract several archives
+
+Select two or more archives in a folder, then click **Extract all**. Each archive gets its own new folder, next to the archive or in a folder that you choose. A number is added to a taken name, and nothing is overwritten. A password that worked is also tried on the other selected archives. You can skip an archive whose password you do not have. One failed archive does not stop the rest. A list at the end says what happened to each one.
+
+### Preview pictures and text
+
+Select a picture or a text file in an open archive. It appears beside the list, or below it in a narrow window. **Up** and **Down** move to the next file. Nothing is written to disk.
+
+- Pictures: PNG, JPEG, BMP, GIF and WebP. Only the first picture of an animation is shown.
+- Text: common text and code files in UTF-8, UTF-16 or Western European Windows text. Only the first 256 KiB are shown.
+- Files over 32 MiB and pictures over 64 megapixels have no preview.
+
+For 7Z, RAR, CAB and TAR archives, compressed or not, click **Load preview**. QuarkFold has to read through the archive first, which can take a while. Older QFold archives without an index have no preview.
+
+### Repack in the app
+
+Open an archive and click **Repack…**. In a narrow window it can be under **More**. Choose `.qfold` or 7Z and click **Check savings**. QuarkFold builds the new archive in temporary storage and tests it. It shows both sizes and what the new archive does not keep. The new one is saved only if you click **Save as new archive…**. The old archive stays as it is. The temporary files are not encrypted. Software packages and comic archives cannot be repacked.
+
 ### Solid 7Z
 
 Choose **Add → .7z → Small size**. Files can share an LZMA2 history, which helps when they have similar contents. A group contains up to 32 MiB or 256 entries, whichever comes first. Larger files stream alone. Reading a single file can require decoding earlier files in its group. **Balanced** and **Fast** compress files individually. All three presets support passwords.
@@ -109,7 +141,7 @@ Sampling skips archive headers and can miss unusual files. Choose an explicit ex
 
 ## Password protection
 
-Select a supported format, check **Protect with password**, choose a destination and enter the password twice. When an archive needs a password to open, test or extract, the app prompts for it.
+Select a supported format, check **Protect with password**, choose a destination and enter the password twice. When an archive needs a password, the app asks for it. It keeps the password of the open archive in memory until you leave that archive, so testing, extracting, previews and edits do not ask again. An edited archive keeps the same password. Some ZIP and 7Z archives show their names without a password. Then QuarkFold asks when it first needs it.
 
 | Format | Protection | Can someone see the filenames without the password? |
 |---|---|---|
@@ -117,7 +149,7 @@ Select a supported format, check **Protect with password**, choose a destination
 | `.7z` | AES-256 for contents and the archive header | No |
 | `.qfold` | [Binary age encryption](https://age-encryption.org/v1) with scrypt around the entire QFold stream | No |
 
-Encrypted v6 requires **0.5.0 or later**. Encrypted v5 requires **0.2.1 or later**. You can browse and extract selected files after entering the password. The app prompts again for each operation.
+Encrypted v6 requires **0.5.0 or later**. Encrypted v5 requires **0.2.1 or later**. You can browse and extract selected files after entering the password. Password-protected RAR files are not supported.
 
 ```sh
 quarkfold create private.qfold documents --password
@@ -128,11 +160,11 @@ quarkfold test private.7z --password
 quarkfold extract private.7z restored-private --password
 ```
 
-`--password` opens a hidden interactive prompt. Keep the password out of command arguments. QuarkFold cannot recover a lost password. Password protection is unavailable with Auto, **Compare formats** and `bench`.
+`--password` opens a hidden interactive prompt. It also works with `edit`, `update`, `repack` and `repair`. Keep the password out of command arguments. QuarkFold cannot recover a lost password. Password protection is unavailable with Auto, **Compare formats** and `bench`.
 
 ## Links and permissions
 
-The desktop and CLI stop at a link or junction by default and show the path. Choose **Skip and report** or pass `--links skip` to omit links during creation, or during extraction of ZIP, 7Z, RAR and TAR. The desktop lists an archive first. If the listing stops at a link, it offers **Extract and skip links**. Check the list of skipped paths before relying on the archive. A link to a directory can represent an entire missing tree. Device files, pipes, sockets and other special entries remain unsupported, and so do file copies in RAR. QuarkFold refuses ZIP archives with several files of the same name. Testing or extracting any archive stops if one name stands for a file and a folder at once. QuarkFold refuses TAR archives with sparse files and names the first one. It skips the global headers that `git archive` writes.
+The desktop and CLI stop at a link or junction by default and show the path. Choose **Skip and report** or pass `--links skip` to omit links during creation, or during extraction of ZIP, 7Z, RAR and TAR. The desktop lists an archive first. If the listing stops at a link, it offers **Extract and skip links**. The app offers the same choice when you extract several archives. Check the list of skipped paths before relying on the archive. A link to a directory can represent an entire missing tree. Device files, pipes, sockets and other special entries remain unsupported, and so do file copies in RAR. QuarkFold refuses ZIP archives with several files of the same name. Testing or extracting any archive stops if one name stands for a file and a folder at once. QuarkFold refuses TAR archives with sparse files and names the first one. It skips the global headers that `git archive` writes.
 
 ```sh
 quarkfold create project.qfold project --links skip
@@ -142,9 +174,9 @@ quarkfold extract project.tar.zst restored --links preserve
 
 **Preserve** works with TAR and compressed TAR only. Opt in separately at creation and extraction. A relative symbolic link must point to a regular file included in the same archive. Absolute paths, parent references, links to directories, links to links and junctions cannot be preserved. Windows may require permission to create symbolic links.
 
-On Unix, ZIP and TAR extraction retain ordinary file permissions where available, including execute bits. QuarkFold strips special bits and group and other write access. Restored directories retain owner access. Directory modification times are applied after children where supported. A date that an archive format or the target drive cannot hold becomes the nearest possible one. ZIP, for example, begins in 1980. QFold v6 keeps its existing metadata layout. An edit of a ZIP keeps the Unix permissions of its entries, also on Windows, except for the special bits. It loses the comments of the archive and its entries. An edit of a 7Z does not keep Unix permissions. Do not rely on a round trip for ownership, ACLs, arbitrary streams or all timestamps.
+On Unix, ZIP and TAR extraction retain ordinary file permissions where available, including execute bits. QuarkFold strips special bits and group and other write access. Restored directories retain owner access. Directory modification times are applied after children where supported. A date that an archive format or the target drive cannot hold becomes the nearest possible one. ZIP, for example, begins in 1980. QFold v6 keeps its existing metadata layout. An edit of a ZIP keeps the Unix permissions of its entries, also on Windows, except for the special bits. It keeps the comment of the archive but loses those of its entries. An edit of a 7Z does not keep Unix permissions. Do not rely on a round trip for ownership, ACLs, arbitrary streams or all timestamps.
 
-On Windows, file extraction from an archive marked Internet or Restricted writes that zone to the extracted files before publishing the destination. QuarkFold omits source URLs. Choose an NTFS destination if the required mark cannot be saved. This applies to ordinary archive extraction, including selected QFold files. `repack` gives the new archive the mark of the old one. Edited copies, joining split parts and streaming bytes are outside this guarantee.
+On Windows, file extraction from an archive marked Internet or Restricted writes that zone to the extracted files before publishing the destination. QuarkFold omits source URLs. Choose an NTFS destination if the required mark cannot be saved. This applies to ordinary archive extraction, including selected QFold files. `repack` and changes to an archive itself keep the mark of the old one. Edited copies, joining split parts and streaming bytes are outside this guarantee.
 
 Use a new destination. The default limits are one million entries and 256 GiB of uncompressed data. Some parser allocations and processing times remain unbounded. Use trusted inputs and independently verify important backups. Integrity checks vary by format.
 
@@ -240,7 +272,7 @@ quarkfold update backup.qfold projects --dry-run
 quarkfold update backup.qfold projects
 ```
 
-The development version compares a v6 archive with the folder it was made from and stores only what is new or changed. The previous archive stays beside the new one, as with `--in-place`. Files that are gone from the folder stay in the archive unless you add `--delete`.
+The development version compares a v6 archive with the folder it was made from and stores only what is new or changed. The previous archive stays beside the new one, as with `--in-place`. Files that are gone from the folder stay in the archive unless you add `--delete`. One exception: if a file now has the name of a deleted folder, the files of that folder leave the archive.
 
 Files of the same size and date count as unchanged. Dates are compared in whole seconds. Add `--exact` to compare the content of these files as well. A changed file is stored in full.
 
@@ -279,6 +311,8 @@ quarkfold repair --check damaged.qfold backup.qfold.qfr
 quarkfold repair damaged.qfold backup.qfold.qfr repaired.qfold
 quarkfold test repaired.qfold
 ```
+
+The app makes records with the normal amount. Use the command line for strong ones.
 
 The records divide the archive into pieces of 4 to 32 KiB. They restore lost pieces from one long stretch, a missing end or separate bad spots. Unreadable sectors count as lost pieces.
 
