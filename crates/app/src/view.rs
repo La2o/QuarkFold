@@ -547,7 +547,7 @@ impl App {
                     } else {
                         // Leave room for the path.
                         ui.menu_button(tr(ctx, "More"), |ui| {
-                            ui.set_min_width(150.);
+                            ui.set_width(170.);
                             ui.with_layout(Layout::top_down_justified(flow.align().x()), |ui| {
                                 self.update_button(ui);
                                 self.repack_button(ui);
