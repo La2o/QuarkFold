@@ -134,6 +134,7 @@ pub(super) struct History {
     slots: VecDeque<Option<Arc<Piece>>>,
     binary_peak: usize,
 }
+#[cfg_attr(test, derive(Clone))]
 pub(super) struct Task {
     present: Option<Arc<Piece>>,
     prior: Vec<(u8, Arc<Piece>)>,
@@ -142,6 +143,12 @@ pub(super) struct Task {
     level: i32,
     // What search_early found at level 12 and at level 3.
     early: Option<[Vec<Match>; 2]>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many earlier frames a task held when its last long search began.
+    static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
 }
 
 pub(crate) fn use_window(sizes: impl Iterator<Item = u64>) -> bool {
@@ -322,6 +329,11 @@ fn extend(a: &[u8], b: &[u8], mut x: usize, mut y: usize, lower: usize, back: u8
     })
 }
 
+// The match whose frame may supply the dictionary of a patch.
+fn largest(hits: &[Match]) -> Option<&Match> {
+    hits.iter().max_by_key(|m| m.len)
+}
+
 // Cap the trial ahead of the original patch. Allow for the stride
 // byte and require meaningful savings to cover the extra inverse pass.
 fn prefer_lanes(raw: &[u8], patch: &mut Vec<u8>) -> io::Result<bool> {
@@ -401,6 +413,16 @@ impl Task {
         let mut patch = Vec::new();
         self.patch(&here.bytes, &hits, &mut patch)?;
         Ok((patch.len() < limit).then_some(patch))
+    }
+
+    /// Search the earlier frames, and keep only the one whose end can serve as
+    /// the dictionary of a patch. The searches after this one take long, and
+    /// they read nothing but the frame itself.
+    fn matches_alone(&mut self, here: &Piece) -> Vec<Match> {
+        let hits = self.matches(here).into_owned();
+        let source = largest(&hits).map(|m| m.back);
+        self.prior.retain(|(back, _)| Some(*back) == source);
+        hits
     }
 
     fn matches(&self, here: &Piece) -> Cow<'_, [Match]> {
@@ -513,7 +535,7 @@ impl Task {
         let mut kind = 1;
         if literals.len() >= 8192
             && payload.len() * 10 < literals.len() * 9
-            && let Some(best) = hits.iter().max_by_key(|m| m.len)
+            && let Some(best) = largest(hits)
             && let Some((_, piece)) = self.prior.iter().find(|(b, _)| *b == best.back)
             && let Some(dict) = dictionary(&piece.bytes)
         {
@@ -537,25 +559,27 @@ impl Task {
     }
 
     pub(super) fn encode(
-        &self,
+        mut self,
         raw: &[u8],
         encoder: &mut Compressor<'_>,
         out: &mut Vec<u8>,
         backup: &mut Option<Vec<u8>>,
         serial: bool,
     ) -> io::Result<Option<u8>> {
-        if let Some(here) = &self.present {
+        if let Some(here) = self.present.clone() {
             if here.source {
                 if !self.had_prior {
                     return self.independent(raw, encoder, out);
                 }
                 // Even a long exact copy can be cheaper as independent text.
                 // Use the slot for the residual, then compare both full payloads.
-                let hits = self.matches(here);
+                let hits = self.matches_alone(&here);
                 if hits.iter().map(|m| m.len).sum::<usize>() < raw.len() / 4 {
+                    self.prior.clear();
                     return self.independent(raw, encoder, out);
                 }
                 self.patch(raw, &hits, out)?;
+                self.prior.clear();
                 let patch = out.clone();
                 out.clear();
                 let choice = self.independent(raw, encoder, out)?;
@@ -568,12 +592,15 @@ impl Task {
                 }
                 return Ok(choice);
             }
-            let hits = self.matches(here);
+            let hits = self.matches_alone(&here);
             if hits.iter().map(|m| m.len).sum::<usize>() >= raw.len() / 16 {
                 self.patch(raw, &hits, out)?;
+                self.prior.clear();
                 // A short region copied from history can mask regular 64-bit
                 // fields in the remaining literals. Compare the whole field
                 // stream against the complete patch, including all commands.
+                #[cfg(test)]
+                HELD.set(self.prior.len());
                 if self.level == 3
                     && raw.len() >= 1 << 20
                     && out.len() * 5 >= raw.len() * 4
@@ -587,6 +614,10 @@ impl Task {
             // Sparse matches can still save tens of KiB in binary data.
             // Keep the ordinary Balanced choice unless the complete patch
             // beats it, including any transforms tried later in the slot.
+            // Only a patch with compressed literals still needs its source.
+            if self.level != 3 || !serial {
+                self.prior.clear();
+            }
             if self.level == 3 && !hits.is_empty() {
                 let choice = self.independent(raw, encoder, out)?;
                 if choice == Some(RAW) {
@@ -627,6 +658,8 @@ impl Task {
         encoder: &mut Compressor<'_>,
         out: &mut Vec<u8>,
     ) -> io::Result<Option<u8>> {
+        #[cfg(test)]
+        HELD.set(self.prior.len());
         if self.present.as_ref().is_some_and(|piece| !piece.source) {
             if self.level == 3 && video_packets(raw) {
                 // Take the full-window search directly. These streams already
@@ -1113,8 +1146,13 @@ impl Task {
         };
         out.clear();
         // Zstd needs a few spare bytes to finish. Leave room for them, so the
-        // result never depends on the buffer left by an earlier frame.
-        out.reserve_exact(raw.len() / 2 + 64);
+        // result never depends on the buffer left by an earlier frame. Release
+        // a longer one, which would stay half empty during this search.
+        let room = raw.len() / 2 + 64;
+        if out.capacity() > room {
+            *out = Vec::new();
+        }
+        out.reserve_exact(room);
         if let Ok(n) = coder.compress_to_buffer(raw, out)
             && (raw.len() / 32..=raw.len() / 2).contains(&n)
         {
@@ -1706,6 +1744,7 @@ mod tests {
         for serial in [true, false] {
             let mut packed = Vec::new();
             let mut backup = None;
+            let task = task.clone();
             let kind = task.encode(&shifted, &mut coder, &mut packed, &mut backup, serial)?;
             let winner = if let Some(candidate) = backup {
                 assert!(kind.is_none());
@@ -1719,7 +1758,23 @@ mod tests {
             let mut restored = Vec::new();
             restore(&winner, shifted.len(), &prior, &mut restored)?;
             assert!(restored == shifted);
+            // The patch was ready before the independent search began.
+            assert_eq!(HELD.get(), 0);
         }
+        // Too short a quote for a patch. Its frame is of no more use.
+        let mut quote = (0..30_000)
+            .map(|i| format!("  other({}, {i});\n", i * 89))
+            .collect::<String>()
+            .into_bytes();
+        quote.extend_from_slice(&prior[0][100_000..200_000]);
+        let mut task = history.prepare(&quote, 3);
+        let (mut packed, mut backup) = (Vec::new(), None);
+        task.clone()
+            .encode(&quote, &mut coder, &mut packed, &mut backup, true)?;
+        assert!(backup.is_none());
+        assert_eq!(HELD.get(), 0);
+        let here = task.present.clone().unwrap();
+        assert!(!task.matches_alone(&here).is_empty() && task.prior.len() == 1);
         Ok(())
     }
 
@@ -1773,6 +1828,7 @@ mod tests {
         history.prepare(&prior[0], 3);
         let task = history.prepare(&next, 3);
         packed.clear();
+        let parallel = task.clone();
         let kind = task.encode(&next, &mut coder, &mut packed, &mut backup, true)?;
         assert_eq!(kind, None);
         assert!(packed.is_empty());
@@ -1780,7 +1836,7 @@ mod tests {
         assert!(candidate.len() < coder.compress(&next)?.len());
         // A pool must be able to continue the independent pass without a
         // speculative residual allocation or bytes from a prior attempt.
-        let kind = task.encode(&next, &mut coder, &mut packed, &mut backup, false)?;
+        let kind = parallel.encode(&next, &mut coder, &mut packed, &mut backup, false)?;
         assert_eq!(kind, None);
         assert!(packed.is_empty() && backup.is_none());
         restore(&candidate, FRAME, &prior, &mut out)?;
@@ -1874,6 +1930,152 @@ mod tests {
                 assert_eq!(ordinary.2[2 + COPY_BYTES], 1 + 4);
             }
             assert!(results(early)? == ordinary, "case {case}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn direct_text_needs_half_a_buffer_and_ignores_an_earlier_one() -> io::Result<()> {
+        let mut seed = 77u32;
+        let mut word = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (0..7)
+                .map(|i| char::from(b'a' + (seed >> (4 * i)) as u8 % 16))
+                .collect::<String>()
+        };
+        let mut code = String::new();
+        while code.len() < 5 << 18 {
+            code += &format!("  if ({} == {}) {{ {}; }}\n", word(), word(), word());
+        }
+        let mut prose = String::new();
+        let words: Vec<_> = (0..3000).map(|_| word()).collect();
+        let mut x = 9u32;
+        while prose.len() < 5 << 19 {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            prose += &words[(x >> 8) as usize % words.len()];
+            prose += " ";
+        }
+        for raw in [code.into_bytes(), prose.into_bytes()] {
+            let room = raw.len() / 2 + 64;
+            let direct = |mut out: Vec<u8>| -> io::Result<Vec<u8>> {
+                let task = History::default().prepare(&raw, 3);
+                assert!(task.direct_words(&raw, &mut out, &mut None)?);
+                assert!(out.capacity() < room + 64);
+                Ok(out)
+            };
+            let fresh = direct(Vec::new())?;
+            assert!(direct(vec![9; 2 * raw.len()])? == fresh);
+            assert!(direct(Vec::with_capacity(100))? == fresh);
+            // The spare bytes are enough even if the result just fits.
+            let mut coder = if word_text(&raw) {
+                text_coder(false, 19, 5, 6, 96)?
+            } else {
+                text_coder(false, 18, 4, 5, 64)?
+            };
+            let mut tight = vec![0; fresh.len() + 64];
+            let n = coder.compress_to_buffer(&raw, &mut tight[..])?;
+            assert!(tight[..n] == fresh);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_source_patch_still_reads_the_end_of_its_frame() -> io::Result<()> {
+        let mut seed = 21u32;
+        let mut word = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (0..7)
+                .map(|i| char::from(b'a' + (seed >> (4 * i)) as u8 % 16))
+                .collect::<String>()
+        };
+        let lines: Vec<_> = (0..40_000)
+            .map(|_| format!("  {} = {}({});\n", word(), word(), word()))
+            .collect();
+        // Half of the frame is a copy. The rest repeats a few late lines of
+        // the earlier frame, too short for a copy each.
+        let old = lines.concat().into_bytes();
+        let mut new = old[..old.len() / 2].to_vec();
+        for i in 0..900 {
+            new.extend_from_slice(lines[lines.len() - 1 - i * 7919 % 1800].as_bytes());
+        }
+        let mut history = History {
+            binary_peak: SOURCE_BUDGET + super::super::LARGE,
+            ..History::default()
+        };
+        history.prepare(&old, 5);
+        let task = history.prepare(&new, 5);
+        let hits = task.matches(task.present.as_ref().unwrap()).into_owned();
+        let (mut expected, mut alone) = (Vec::new(), Vec::new());
+        task.patch(&new, &hits, &mut expected)?;
+        let mut without = task.clone();
+        without.prior.clear();
+        without.patch(&new, &hits, &mut alone)?;
+        assert!(expected.len() < alone.len());
+        let (mut packed, mut backup) = (Vec::new(), None);
+        let mut encoder = Compressor::new(5)?;
+        let kind = task.encode(&new, &mut encoder, &mut packed, &mut backup, true)?;
+        let patch = backup.unwrap_or(packed);
+        assert!(kind.is_none() || kind == Some(PATCH));
+        assert!(patch == expected);
+        Ok(())
+    }
+
+    #[test]
+    fn long_searches_hold_no_earlier_frame_that_they_do_not_need() -> io::Result<()> {
+        const FRAME: usize = 1 << 20;
+        let bytes = noise(4 * FRAME);
+        let frames: Vec<_> = bytes.chunks(FRAME).map(|f| Arc::new(f.to_vec())).collect();
+        let (new, old) = frames.split_last().unwrap();
+        // The first match is in the oldest frame, the longest in the next one.
+        let mut sparse = new.to_vec();
+        sparse[..16 << 10].copy_from_slice(&old[0][..16 << 10]);
+        sparse[FRAME / 2..][..32 << 10].copy_from_slice(&old[1][..32 << 10]);
+        // Eight-byte numbers with a long copy, better grouped than patched.
+        let mut lanes = new.to_vec();
+        for (i, number) in lanes.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+            number[6] = number[5] % 4;
+            number[7] = 0x40 + (i >> 15) as u8;
+        }
+        lanes[..68 << 10].copy_from_slice(&old[2][..68 << 10]);
+        // The frame that the search keeps, and how many frames are left when
+        // the next search begins.
+        type Case<'a> = (&'a [u8], i32, bool, Option<usize>, usize);
+        let cases: [Case; 7] = [
+            (new, 3, true, None, 0),
+            (new, 5, false, None, 0),
+            (&sparse, 3, true, Some(1), 1),
+            (&sparse, 3, false, Some(1), 0),
+            (&sparse, 5, false, Some(1), 0),
+            (&sparse, 1, true, Some(1), 0),
+            (&lanes, 3, false, Some(2), 0),
+        ];
+        for (case, (raw, level, serial, kept, held)) in cases.into_iter().enumerate() {
+            let mut history = History::default();
+            for frame in old {
+                history.prepare_shared(frame, level);
+            }
+            let task = history.prepare(raw, level);
+            drop(history);
+            assert!(old.iter().all(|frame| Arc::strong_count(frame) == 2));
+            let mut searched = task.clone();
+            HELD.set(usize::MAX);
+            let mut packed = Vec::new();
+            let mut encoder = Compressor::new(level)?;
+            let kind = task.encode(raw, &mut encoder, &mut packed, &mut None, serial)?;
+            assert_eq!(HELD.get(), held, "case {case}");
+            assert_eq!(kind == Some(super::super::SHUFFLE), case == 6);
+            // The first task is gone. See what the search alone releases.
+            let here = searched.present.clone().unwrap();
+            let hits = searched.matches_alone(&here);
+            assert_eq!(hits.is_empty(), kept.is_none(), "case {case}");
+            for (i, frame) in old.iter().enumerate() {
+                let count = 1 + usize::from(kept == Some(i));
+                assert_eq!(Arc::strong_count(frame), count, "case {case}, frame {i}");
+            }
         }
         Ok(())
     }

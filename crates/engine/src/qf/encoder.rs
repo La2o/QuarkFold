@@ -4,7 +4,7 @@ use std::{
     collections::VecDeque,
     io::{self, Write},
     sync::{
-        Arc,
+        Arc, Mutex,
         mpsc::{self, Receiver, Sender},
     },
 };
@@ -68,13 +68,19 @@ struct Slot {
     crc: crc32fast::Hasher,
 }
 
+// Each archive owns its Rayon threads. Release their workspaces when the pool
+// exits, and never park them on queued or completed slots.
+thread_local! {
+    static WORKSPACE: std::cell::Cell<Option<(i32, Compressor)>> =
+        const { std::cell::Cell::new(None) };
+}
+
 impl Slot {
     fn new(plan: &Plan, position: usize, raw: Vec<u8>) -> io::Result<Self> {
         let level = plan.level_for(position);
-        // Keep per-slot settings on short mixed-level plans. A dedicated
-        // single-level pool can instead reuse a workspace on each worker.
-        let encoder = (plan.workers == 1 || plan.first_level != plan.later_level)
-            .then(|| compressor(level, plan.workers == 1))
+        // The threads of a pool keep one workspace each instead.
+        let encoder = (plan.workers == 1)
+            .then(|| compressor(level, true))
             .transpose()?;
         Ok(Self {
             serial: plan.workers == 1,
@@ -100,26 +106,47 @@ impl Slot {
         Arc::make_mut(&mut self.raw)
     }
 
-    fn on_worker(mut self, cache: Option<std::sync::Arc<super::Cache>>) -> io::Result<Self> {
-        if self.encoder.is_some() {
-            return self.with_checkpoint(cache);
-        }
-        // This archive owns its Rayon threads. Release their workspaces when
-        // the pool exits, and never park them on queued or completed slots.
-        thread_local! {
-            static WORKSPACE: std::cell::Cell<Option<Compressor>> = const { std::cell::Cell::new(None) };
+    /// Compress on a thread of the pool. A slot that waits for a thread holds
+    /// no full output buffer. A finished one keeps it only if its payload
+    /// fills more than half. The threads pass a buffer on through `idle`, and
+    /// free any beyond that one.
+    fn on_worker(
+        mut self,
+        cache: Option<std::sync::Arc<super::Cache>>,
+        idle: &Mutex<Vec<u8>>,
+    ) -> io::Result<Self> {
+        // The next frame can repeat the payload of a fill.
+        if self.constant.is_none() {
+            self.packed = std::mem::take(&mut idle.lock().unwrap());
         }
         WORKSPACE.with(|workspace| {
-            self.encoder = workspace.take();
+            // The previous frame on this thread can have had another level.
+            // With its workspace, the bytes would depend on the schedule.
+            let kept = workspace.take().filter(|(level, _)| *level == self.level);
+            self.encoder = kept.map(|(_, encoder)| encoder);
             let mut done = self.with_checkpoint(cache)?;
-            workspace.set(done.encoder.take());
-            // A retained raw frame already occupies the input buffer. Free
-            // its rejected trial before it waits behind slower ordered writes.
-            if done.retain && done.kind == RAW && matches!(done.level, 3..=5) {
-                done.packed = Vec::new();
+            workspace.set(done.encoder.take().map(|encoder| (done.level, encoder)));
+            let output = done.release_output();
+            // The dense models start without one, and need the room.
+            if output.capacity() != 0 && done.level != 12 {
+                *idle.lock().unwrap() = output;
             }
             Ok(done)
         })
+    }
+
+    /// Take the output buffer from a finished frame and leave it a payload of
+    /// its own size. A payload over half the buffer keeps it.
+    fn release_output(&mut self) -> Vec<u8> {
+        if self.kind == RAW {
+            return std::mem::take(&mut self.packed);
+        }
+        // A nearly full buffer is cheaper to replace than to copy.
+        if self.packed.len() * 2 > self.packed.capacity() {
+            return Vec::new();
+        }
+        let payload = self.packed.as_slice().to_vec();
+        std::mem::replace(&mut self.packed, payload)
     }
 
     fn with_checkpoint(mut self, cache: Option<std::sync::Arc<super::Cache>>) -> io::Result<Self> {
@@ -241,9 +268,9 @@ impl Slot {
         // hardly ever caught up.
         let behind = small.is_some_and(|best| done.packed.len() * 8 > best.saturating_mul(9));
         if tune && done.kind == ZSTD && !behind {
-            // Level 3's ordinary context is idle while refine allocates the
-            // larger binary-tree workspace. Keep it for cheap frames that
-            // skip that search. Mixed-level plans keep their level-5 slots.
+            // The ordinary context is idle while refine allocates the larger
+            // binary-tree workspace. Keep it for cheap frames that skip that
+            // search.
             let n = done.raw.len();
             let best = done.packed.len();
             let binary = done.level == 3
@@ -251,7 +278,7 @@ impl Slot {
                 && best * 10 >= n * 7
                 && best * 100 < n * 96
                 && !super::hybrid::video_packets(&done.raw);
-            if binary || (done.level == 3 && super::hybrid::deep_candidate(n, best)) {
+            if binary || super::hybrid::deep_candidate(n, best) {
                 done.encoder = None;
             }
             if binary {
@@ -275,15 +302,14 @@ impl Slot {
         }
         let encoder = match &mut self.encoder {
             Some(encoder) => encoder,
-            None => self.encoder.insert(compressor(self.level, false)?),
+            None => self.encoder.insert(compressor(self.level, self.serial)?),
         };
         let balanced = self.hybrid.is_some() && matches!(self.level, 3..=5);
         let mut patch = None;
         if let Some(task) = self.hybrid.take() {
+            // This releases the earlier frames, so the transforms below and
+            // the frame's ordered write never pin them.
             let result = task.encode(raw, encoder, &mut self.packed, &mut patch, self.serial)?;
-            // Matching has finished. Do not pin prior frames during the
-            // independent transforms or the new frame's ordered write.
-            drop(task);
             if let Some(kind) = result {
                 self.kind = kind;
                 if balanced && kind == ZSTD && super::hybrid::refine_numeric(raw, &mut self.packed)?
@@ -393,20 +419,18 @@ impl Slot {
     }
 
     /// Leave a finished frame with nothing but its payload while it waits
-    /// for earlier ones. The full-size buffers can take the next frame.
+    /// for earlier ones. The slot can take the next frame.
     fn park(&mut self) -> Self {
         let mut raw = Arc::default();
         let mut packed = Vec::new();
         if self.kind == RAW {
             std::mem::swap(&mut raw, &mut self.raw);
             self.constant = None;
-        } else if self.packed.len() * 2 > self.packed.capacity() {
-            // A nearly full buffer is cheaper to replace than to copy.
-            std::mem::swap(&mut packed, &mut self.packed);
-            self.constant = None;
+        } else if self.constant.is_some() {
+            // The next frame can repeat this short payload.
+            packed.clone_from(&self.packed);
         } else {
-            packed.reserve_exact(self.packed.len());
-            packed.extend_from_slice(&self.packed);
+            std::mem::swap(&mut packed, &mut self.packed);
         }
         Self {
             serial: self.serial,
@@ -663,7 +687,8 @@ pub(crate) fn encode_tracked<'a>(
         } else if version == 6 && level == 3 && plan.first_level == plan.later_level {
             // Each short Balanced slot can touch both full buffers during a
             // shuffle. Keep two spare slots for uneven work, not a full wave.
-            // Mixed-level plans need their original slot order on reuse.
+            // Mixed-level plans repeat their levels after this many frames, so
+            // for them another number would change the archive.
             workers + workers.min(2)
         } else {
             workers * 2
@@ -674,6 +699,7 @@ pub(crate) fn encode_tracked<'a>(
         running: 0,
         spare: VecDeque::new(),
         parked: 0,
+        output: Arc::default(),
         finished: mpsc::channel(),
         failed: None,
         retained_mask: 0,
@@ -710,6 +736,8 @@ pub(crate) struct Encoder<'a> {
     // a slower one before them.
     spare: VecDeque<Slot>,
     parked: usize,
+    // An output buffer that no thread is using, or an empty one.
+    output: Arc<Mutex<Vec<u8>>>,
     finished: (Sender<Finished>, Receiver<Finished>),
     // The first error is final. Writers above this one can still send their
     // buffered bytes while it travels up, and must not start more work.
@@ -917,9 +945,10 @@ impl Encoder<'_> {
             let position = self.written + self.pending.len();
             let tx = self.finished.0.clone();
             let cache = self.checkpoint.clone();
+            let output = Arc::clone(&self.output);
             // Every job reports back. Rayon ends the process if one panics.
             pool.spawn_fifo(move || {
-                let _ = tx.send((position, slot.on_worker(cache)));
+                let _ = tx.send((position, slot.on_worker(cache, &output)));
             });
             self.pending.push_back(None);
             self.running += 1;
@@ -953,12 +982,8 @@ impl Encoder<'_> {
     /// still has to wait, so a slow one cannot tie up everyone's buffers.
     fn file(&mut self, (position, result): Finished) -> io::Result<()> {
         self.running -= 1;
-        let rotate = self.rotates();
         if position > self.written {
             let result = result.map(|mut slot| {
-                if rotate {
-                    return slot;
-                }
                 let waiting = slot.park();
                 self.parked += waiting.held();
                 self.spare.push_back(slot);
@@ -972,33 +997,25 @@ impl Encoder<'_> {
         self.written += 1;
         let mut slot = result?;
         self.emit(&mut slot)?;
+        if slot.constant.is_none() {
+            slot.packed = Vec::new();
+        }
         self.spare.push_back(slot);
         while let Some(Some(_)) = self.pending.front() {
             let next = self.pending.pop_front().flatten().unwrap();
             self.written += 1;
             let mut slot = next?;
             self.emit(&mut slot)?;
-            if rotate {
-                self.spare.push_back(slot);
-            } else {
-                self.parked -= slot.held();
-            }
+            self.parked -= slot.held();
         }
         Ok(())
     }
 
-    // Mixed-level plans give each slot its own level and encoder.
-    fn rotates(&self) -> bool {
-        self.plan.first_level != self.plan.later_level
-    }
-
     /// Count the slots that may take another frame, and free any beyond that.
-    /// Waiting payloads share one allowance with the slots' own buffers. Round
+    /// Waiting payloads share one allowance with the slots, which count for an
+    /// input and an output buffer each, as they need both in the end. Round
     /// them to the nearest slot, so the first short one does not cost a slot.
     fn trim(&mut self) -> usize {
-        if self.rotates() {
-            return 0;
-        }
         let parked = (self.parked + self.plan.size) / (2 * self.plan.size);
         let slots = self.queue_limit().saturating_sub(parked).max(1);
         let free = slots.saturating_sub(self.running);
@@ -1059,7 +1076,8 @@ impl Encoder<'_> {
             return self.limit - 1;
         }
         // Pay for retained inputs by trimming spare slots when at least
-        // half the history is populated. Never change mixed-level rotation.
+        // half the history is populated. Never change mixed-level plans, whose
+        // levels repeat after limit frames.
         if (BLOCK..super::LARGE).contains(&self.plan.size)
             && matches!(self.plan.first_level, 3..=5)
             && self.plan.first_level == self.plan.later_level
@@ -1094,24 +1112,22 @@ impl Encoder<'_> {
         while let Ok(done) = self.finished.1.try_recv() {
             self.settle(done)?;
         }
-        if self.rotates() {
-            // Hand the slots out in the order of their first frames.
-            let position = self.written + self.pending.len();
-            if position < self.limit {
-                return Slot::new(&self.plan, position, Vec::new());
-            }
-            while self.spare.is_empty() {
-                self.wait()?;
-            }
-        } else {
-            while self.trim() == 0 {
-                self.wait()?;
-            }
+        while self.trim() == 0 {
+            self.wait()?;
         }
-        match self.spare.pop_front() {
-            Some(slot) => Ok(slot),
-            None => Slot::new(&self.plan, 0, Vec::new()),
+        // The level depends on the position alone, never on the slot that
+        // happens to be free. A mixed-level plan seldom has more frames than
+        // its limit. Archives always started another round of levels there.
+        let position = (self.written + self.pending.len()) % self.limit;
+        let Some(mut slot) = self.spare.pop_front() else {
+            return Slot::new(&self.plan, position, Vec::new());
+        };
+        let level = self.plan.level_for(position);
+        if slot.level != level {
+            slot.level = level;
+            slot.constant = None;
         }
+        Ok(slot)
     }
 
     fn buffer(&mut self) -> io::Result<&mut Vec<u8>> {
@@ -1189,9 +1205,7 @@ impl Write for Encoder<'_> {
         while !self.pending.is_empty() {
             self.wait()?;
             // Nothing else needs these buffers.
-            if !self.rotates() {
-                self.spare.clear();
-            }
+            self.spare.clear();
         }
         self.spare.clear();
         self.written = 0;
@@ -1367,11 +1381,11 @@ mod tests {
 
     #[test]
     fn balanced_releases_only_the_idle_search_context_and_keeps_frame_bytes() -> io::Result<()> {
-        let plan = Plan::new(3, 1, 256 << 20);
-        let mut history = super::super::hybrid::History::default();
         let mut seed = 0x25e5_5f41u32;
         // Non-prose bytes with long repeats exercise the normal encoder,
-        // then the deep search. The next frame needs only the ordinary pass.
+        // then the deep search. The next frames need only the ordinary pass.
+        // The last one is too short for another search and tells apart the
+        // minimum match lengths of level 4.
         let block: Vec<_> = (0..65536)
             .map(|_| {
                 seed ^= seed << 13;
@@ -1380,22 +1394,133 @@ mod tests {
                 (seed as u8 & 63) + 64
             })
             .collect();
-        let mut before = Slot::new(&plan, 0, Vec::new())?;
-        let mut after = Slot::new(&plan, 0, Vec::new())?;
-        for (raw, release) in [(block.repeat(8), true), (vec![42; 512 << 10], false)] {
-            for slot in [&mut before, &mut after] {
-                slot.raw = Arc::new(raw.clone());
-                slot.hybrid = Some(history.prepare_shared(&slot.raw, slot.level));
-                assert!(!slot.hybrid.as_ref().unwrap().retain());
+        let short: Vec<_> = (0..40_000)
+            .flat_map(|i| block[i * i % 65521 % 4096..][..5].to_vec())
+            .collect();
+        let plain = compressor(4, false)?.compress(&short)?;
+        assert_ne!(compressor(4, true)?.compress(&short)?.len(), plain.len());
+        for (level, workers) in [(3, 1), (3, 8), (4, 1), (4, 8), (5, 1), (5, 8)] {
+            let plan = Plan {
+                size: BLOCK,
+                workers,
+                first_level: level,
+                later_level: level,
+            };
+            let mut history = super::super::hybrid::History::default();
+            let mut before = Slot::new(&plan, 0, Vec::new())?;
+            let mut after = Slot::new(&plan, 0, Vec::new())?;
+            for (raw, release) in [
+                (block.repeat(8), true),
+                (vec![42; 512 << 10], false),
+                (block.repeat(8), true),
+                (short.clone(), false),
+            ] {
+                for slot in [&mut before, &mut after] {
+                    slot.raw = Arc::new(raw.clone());
+                    slot.hybrid = Some(history.prepare_shared(&slot.raw, slot.level));
+                    assert!(!slot.hybrid.as_ref().unwrap().retain());
+                }
+                // Keep the ordinary context alive in the reference slot.
+                before = before.standard_inner()?;
+                assert_eq!(before.kind, ZSTD);
+                super::super::hybrid::refine(&before.raw, &mut before.packed)?;
+                after = after.standard(None)?;
+                assert_eq!(after.encoder.is_none(), release);
+                assert_eq!(after.kind, before.kind);
+                assert!(after.packed == before.packed, "{level} {workers}");
             }
-            // Keep the ordinary context alive in the reference slot.
-            before = before.standard_inner()?;
-            assert_eq!(before.kind, ZSTD);
-            super::super::hybrid::refine(&before.raw, &mut before.packed)?;
-            after = after.standard(None)?;
-            assert_eq!(after.encoder.is_none(), release);
-            assert_eq!(after.kind, before.kind);
-            assert!(after.packed == before.packed);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_worker_never_uses_the_workspace_of_another_level() -> anyhow::Result<()> {
+        let plan = Plan::new(3, 8, 24 << 20);
+        assert_eq!((plan.level_for(0), plan.level_for(8)), (5, 3));
+        let text = mixed_frames().swap_remove(0);
+        let expected = [0, 8].map(|position| {
+            let slot = Slot::new(&plan, position, text.clone()).unwrap();
+            slot.compress().unwrap().packed
+        });
+        assert_ne!(expected[0], expected[1]);
+        // One thread takes frames of both levels in turn.
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
+        for i in [0, 1, 1, 0, 0, 1] {
+            let slot = Slot::new(&plan, 8 * i, text.clone())?;
+            assert!(slot.encoder.is_none());
+            let done = pool.install(|| slot.on_worker(None, &Mutex::default()))?;
+            assert!(done.encoder.is_none());
+            assert!(done.packed == expected[i]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_thread_keeps_its_workspace_for_the_next_frame() -> anyhow::Result<()> {
+        let plan = Plan::new(3, 8, 256 << 20);
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
+        let kept = || {
+            WORKSPACE.with(|workspace| {
+                let kept = workspace.take();
+                let level = kept.as_ref().map(|(level, _)| *level);
+                workspace.set(kept);
+                level
+            })
+        };
+        assert_eq!(pool.install(kept), None);
+        let slot = Slot::new(&plan, 0, vec![42; 512 << 10])?;
+        pool.install(|| slot.on_worker(None, &Mutex::default()))?;
+        assert_eq!(pool.install(kept), Some(3));
+        Ok(())
+    }
+
+    #[test]
+    fn a_free_slot_takes_the_level_of_its_next_frame() -> anyhow::Result<()> {
+        encode(&mut Vec::new(), 3, 8, 24 << 20, 6, |writer| {
+            for (position, level) in [(0, 5), (7, 5), (8, 3), (15, 3), (16, 5), (24, 3)] {
+                for owner in [0, 8] {
+                    let mut slot = Slot::new(&writer.plan, owner, Vec::new())?;
+                    let same = slot.level == level;
+                    // A fill that another level compressed is of no use.
+                    slot.constant = Some((BLOCK, 7));
+                    writer.spare.push_back(slot);
+                    writer.written = position;
+                    let slot = writer.next_slot()?;
+                    assert_eq!((slot.level, slot.constant.is_some()), (level, same));
+                }
+            }
+            writer.written = 0;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_levels_follow_the_position_even_past_the_limit() -> anyhow::Result<()> {
+        let parts = mixed_frames();
+        let plan = Plan::new(3, 8, 24 << 20);
+        let mut history = super::super::hybrid::History::default();
+        let mut expected = crate::indexed::V6.to_vec();
+        let mut checksum = crc32fast::Hasher::new();
+        for i in 0..20 {
+            // Sixteen slots used to take their levels along to later frames.
+            let mut slot = Slot::new(&plan, i % 16, parts[i * 3 % 4].clone())?;
+            let task = history.prepare_shared(&slot.raw, slot.level);
+            slot.retain = task.retain();
+            slot.hybrid = Some(task);
+            slot.compress()?.emit(&mut expected, &mut checksum)?;
+        }
+        finish(&mut expected, checksum)?;
+        for _ in 0..3 {
+            let mut output = Vec::new();
+            encode(&mut output, 3, 8, 24 << 20, 6, |writer| {
+                for i in 0..20 {
+                    writer.write_all(&parts[i * 3 % 4])?;
+                    writer.submit()?;
+                }
+                Ok(())
+            })?;
+            assert!(output == expected);
         }
         Ok(())
     }
@@ -1500,15 +1625,9 @@ mod tests {
         Ok(())
     }
 
-    // Every slot of a mixed-level plan keeps its frame until the write. Other
-    // plans only count slots that still own both buffers.
+    // Slots that have a frame to compress, or could take one.
     fn slots(writer: &Encoder<'_>) -> usize {
-        writer.spare.len()
-            + if writer.rotates() {
-                writer.pending.len()
-            } else {
-                writer.running
-            }
+        writer.spare.len() + writer.running
     }
 
     #[test]
@@ -1519,15 +1638,11 @@ mod tests {
                 assert_eq!(writer.plan.first_level, level);
                 for i in 0..18 {
                     writer.write_all(b"text")?;
-                    // The frame after a full round returns to the first slot.
+                    // The frame after a full round takes the first level again.
                     let slot = writer.current.as_ref().unwrap();
                     assert_eq!(slot.level, writer.plan.level_for(i % limit));
                     writer.submit()?;
-                    if writer.rotates() {
-                        assert_eq!(slots(writer), limit.min(i + 1));
-                    } else {
-                        assert!(slots(writer) <= limit);
-                    }
+                    assert!(slots(writer) <= limit);
                 }
                 assert_eq!(writer.queue_limit(), limit);
                 Ok(())
@@ -1748,13 +1863,19 @@ mod tests {
             assert_eq!(slot.kind, kind);
             let mut expected = Vec::new();
             slot.emit(&mut expected, &mut crc32fast::Hasher::new())?;
-            let (input, output) = (slot.raw.as_ptr(), slot.packed.as_ptr());
+            // A short payload is copied, so the thread keeps its buffer. A
+            // longer one keeps the buffer that it fills.
+            let (input, full) = (slot.raw.as_ptr(), slot.packed.as_ptr());
+            let output = slot.release_output();
+            assert_eq!(output.as_ptr() == full, copied || kind == RAW);
+            assert_eq!(output.capacity() == 0, !copied && kind != RAW);
             let mut waiting = slot.park();
-            // A short payload is copied, so both buffers stay with the slot.
-            // Anything else moves out and is replaced by the next frame.
             assert_eq!(slot.raw.as_ptr() == input, kind != RAW);
-            assert_eq!(slot.packed.as_ptr() == output, copied || kind == RAW);
-            assert_eq!(slot.constant.is_some(), raw[1..] == raw[..raw.len() - 1]);
+            // Only a fill leaves its payload behind for the next frame.
+            let fill = raw[1..] == raw[..raw.len() - 1];
+            assert_eq!(slot.constant.is_some(), fill);
+            assert_eq!(slot.packed.capacity() != 0, fill);
+            assert!(!fill || slot.packed == waiting.packed);
             if copied {
                 assert_eq!(waiting.held(), waiting.packed.len());
             }
@@ -1767,17 +1888,125 @@ mod tests {
     }
 
     #[test]
+    fn threads_pass_on_one_output_buffer_and_keep_every_payload() -> anyhow::Result<()> {
+        let parts = mixed_frames();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
+        for level in [1, 3, 12] {
+            let plan = Plan::new(level, 8, 256 << 20);
+            let idle = Mutex::new(Vec::new());
+            let mut slot = Slot::new(&plan, 0, Vec::new())?;
+            // Text, noise, two fills, mostly noise, and text twice.
+            for (step, part) in [0, 1, 2, 2, 3, 0, 0].into_iter().enumerate() {
+                let raw = Arc::new(parts[part].clone());
+                let frame = |mut slot: Slot| {
+                    let mut history = super::super::hybrid::History::default();
+                    slot.raw = Arc::clone(&raw);
+                    slot.hybrid = Some(history.prepare_shared(&raw, level));
+                    slot
+                };
+                let expected = frame(Slot::new(&plan, 0, Vec::new())?).compress()?;
+                let before = idle.lock().unwrap().as_ptr();
+                let fill = slot.packed.as_ptr();
+                slot = pool.install(|| frame(slot).on_worker(None, &idle))?;
+                assert_eq!(slot.kind, expected.kind);
+                assert!(slot.payload() == expected.payload(), "{level} {step}");
+                let kept = idle.lock().unwrap();
+                match (level, step) {
+                    (12, _) => assert_eq!(kept.capacity(), 0),
+                    // The second text takes the buffer of the first one.
+                    (_, 6) => {
+                        assert_eq!(kept.as_ptr(), before);
+                        assert!(kept.capacity() > raw.len());
+                    }
+                    // The same fill again needs no buffer and no search.
+                    (_, 3) => assert_eq!((slot.packed.as_ptr(), kept.as_ptr()), (fill, before)),
+                    _ => {}
+                }
+                if slot.kind == RAW {
+                    assert_eq!(slot.packed.capacity(), 0);
+                } else {
+                    assert!(slot.packed.capacity() < 2 * slot.packed.len().max(1));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn jobs_of_one_archive_share_an_output_buffer() -> anyhow::Result<()> {
+        let text = mixed_frames().swap_remove(0);
+        encode(&mut Vec::new(), 3, 8, 256 << 20, 6, |writer| {
+            let mut buffers = Vec::new();
+            for _ in 0..2 {
+                writer.write_all(&text)?;
+                writer.submit()?;
+                writer.wait()?;
+                let idle = writer.output.lock().unwrap();
+                assert!(idle.capacity() > text.len());
+                buffers.push(idle.as_ptr());
+            }
+            assert_eq!(buffers[0], buffers[1]);
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_flush_frees_each_written_slot_before_the_next_frame() -> anyhow::Result<()> {
+        use std::{cell::RefCell, rc::Rc, sync::Weak};
+        // Notes whether the first frame's input is alive at each payload.
+        struct Watch(Rc<RefCell<Weak<Vec<u8>>>>, Vec<bool>);
+        impl Write for Watch {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                if data.len() >= 1000 {
+                    self.1.push(self.0.borrow().strong_count() != 0);
+                }
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let noise = mixed_frames().swap_remove(1);
+        // Two levels at 24 MiB, one at 256 MiB.
+        for total in [24 << 20, 256 << 20] {
+            let first = Rc::new(RefCell::new(Weak::new()));
+            let mut out = Watch(Rc::clone(&first), Vec::new());
+            encode(&mut out, 3, 8, total, 6, |writer| {
+                for i in 0..2 {
+                    let slot = Slot::new(&writer.plan, i, noise[..1000].to_vec())?.compress()?;
+                    assert_eq!(slot.kind, RAW);
+                    if i == 0 {
+                        *first.borrow_mut() = Arc::downgrade(&slot.raw);
+                    }
+                    writer.pending.push_back(None);
+                    writer.running += 1;
+                    writer.finished.0.send((i, Ok(slot))).unwrap();
+                }
+                writer.flush()?;
+                Ok(())
+            })?;
+            assert_eq!(out.1, [true, false]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn frames_finishing_out_of_order_are_written_in_order() -> anyhow::Result<()> {
         use std::io::Read;
         let parts = mixed_frames();
         // Compress on this thread and report in a chosen order.
         let finish = |writer: &mut Encoder<'_>, i: usize| -> io::Result<()> {
-            let slot = Slot::new(&writer.plan, 0, parts[i].clone())?.compress()?;
+            let mut slot = Slot::new(&writer.plan, 0, parts[i].clone())?.compress()?;
+            slot.release_output();
             writer.settle((i, Ok(slot)))
         };
-        for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1], [1, 3, 0, 2]] {
+        // One level at 256 MiB, two at 24 MiB.
+        let totals = [256 << 20, 24 << 20];
+        let orders = [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1], [1, 3, 0, 2]];
+        for (total, order) in totals.iter().flat_map(|&t| orders.map(|o| (t, o))) {
             let mut output = Vec::new();
-            let frames = encode(&mut output, 3, 8, 256 << 20, 6, |writer| {
+            let frames = encode(&mut output, 3, 8, total, 6, |writer| {
                 for _ in &parts {
                     writer.pending.push_back(None);
                     writer.running += 1;
@@ -1791,6 +2020,9 @@ mod tests {
                     assert_eq!(writer.pending.len(), parts.len() - ready);
                     let waiting = writer.pending.iter().flatten().flatten();
                     assert_eq!(writer.parked, waiting.map(Slot::held).sum::<usize>());
+                    // A free slot keeps no payload except that of a fill.
+                    let free = |s: &Slot| s.packed.capacity() == 0 || s.constant.is_some();
+                    assert!(writer.spare.iter().all(free));
                 }
                 assert_eq!((writer.running, writer.parked), (0, 0));
                 Ok(())
@@ -1893,7 +2125,7 @@ mod tests {
                 assert!(run(total, Some(limit))? == expected);
             }
         }
-        // Mixed levels follow the slot, so repeat the plan as it stands.
+        // Mixed levels start again after limit frames, so keep that number.
         assert!(run(24 << 20, None)? == run(24 << 20, None)?);
         Ok(())
     }
