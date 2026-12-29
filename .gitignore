@@ -8,3 +8,4 @@ artifacts/
 .avalonia-build-tasks/
 target/
 __pycache__/
+vendor/ms-cabinet/Cargo.lock

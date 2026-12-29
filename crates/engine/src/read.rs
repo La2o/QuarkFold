@@ -2,6 +2,7 @@ use super::*;
 use filetime::FileTime;
 use io::{BufReader, BufWriter};
 
+mod bz2;
 mod cabinet;
 mod here;
 mod kept;
@@ -417,6 +418,8 @@ struct StreamInput<'a> {
     file: File,
     job: &'a Job,
     read: u64,
+    /// The furthest position so far.
+    seen: u64,
     packed: u64,
 }
 impl Read for StreamInput<'_> {
@@ -424,7 +427,8 @@ impl Read for StreamInput<'_> {
         self.job.check()?;
         let n = self.file.read(buf)?;
         self.read = self.read.saturating_add(n as u64);
-        self.job.stream_progress(self.read, self.packed);
+        self.seen = self.seen.max(self.read);
+        self.job.stream_progress(self.seen, self.packed);
         Ok(n)
     }
 }
@@ -1037,6 +1041,7 @@ impl<'a> Scan<'a> {
                         file,
                         job: self.job,
                         read: 0,
+                        seen: 0,
                         packed,
                     },
                 );
@@ -1046,7 +1051,7 @@ impl<'a> Scan<'a> {
                     Lz4 => Box::new(lz4::Frames::new(input)),
                     Gzip => Box::new(flate2::read::MultiGzDecoder::new(input)),
                     Brotli => Box::new(brotli::Decompressor::new(input, 128 << 10)),
-                    Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(input)),
+                    Bzip2 => bz2::reader(input, &self.job.options)?,
                     Lzma => Box::new(lzma_rust2::LzmaReader::new_mem_limit(
                         input,
                         512 * 1024,

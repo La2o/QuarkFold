@@ -92,6 +92,13 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 - [ ] Show that a wrong password is possible when a protected ZIP with the older encryption cannot be unpacked. About one wrong password in 256 passes the first check, and the app then only says that the data is damaged.
 - [ ] Other failures still show only the technical text. Disk full was not reproduced with a real full drive.
 
+## Development · Faster CAB and TAR.BZ2 reading
+
+- [x] Decode each CAB folder once. Before, every file started its folder again. A 212 MB cabinet of 12 files now needs 2.1 billion processor cycles to verify with MSZIP (13.1 before, 7-Zip 3.5) and 2.5 with LZX (15.6 before, 7-Zip 1.6).
+- [x] Read TAR.BZ2 on all allowed threads. Verifying the same files at eight threads took 2.0 seconds instead of 5.4 on a busy PC. A damaged file or an unexpected block mark goes to the one-thread reader, so bytes and errors are unchanged. Files of very short streams or very long blocks, such as zeros, gain little. Streams of 512 bytes need up to half more processor work. A memory target limits the threads.
+- [ ] Close the LZX gap to 7-Zip. Two small changes to the decoder in ms-compress gave no clear gain.
+- [ ] Reduce the processor work of TAR.BZ2. It stays above 7-Zip because the block decoder is unchanged.
+
 ## Development · Edits in place and updated backups
 
 - [x] [Change an archive under its own name](GUIDE.md#add-remove-or-rename-entries) from the command line. The new archive is verified before it takes the name, and the previous one keeps a second name. Tests cancel at every step, change the archive meanwhile, keep it open in another program and make the swap fail with and without hard links.

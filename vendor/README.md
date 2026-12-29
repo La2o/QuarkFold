@@ -19,3 +19,7 @@ cargo test --manifest-path vendor/ppmd-turbo/Cargo.toml --all-features --locked
 ```
 
 To go back to the published crate, set `ppmd-turbo = "0.2.3"` in `crates/engine/Cargo.toml`, delete this folder, remove its test step from [CI](../.github/workflows/ci.yml) and refresh the lock files.
+
+## ms-cabinet 0.1.5
+
+The CAB reader, by the windows-uup contributors, from [CaddyGlow/ms-cabinet](https://github.com/CaddyGlow/ms-cabinet), under its [MIT license](ms-cabinet/LICENSE). Only the library is kept, and it [decodes each folder once](ms-cabinet/README.md) in place of once for every file in it. [cabinet.rs](../crates/engine/tests/cabinet.rs) checks this, and the engine tests are the tests of the fork.

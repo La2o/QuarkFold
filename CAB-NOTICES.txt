@@ -1,4 +1,5 @@
 QuarkFold CAB support uses ms-cabinet 0.1.5 and ms-compress 0.2.1, including LGPL 2.1 components.
+ms-cabinet is a QuarkFold fork. vendor/ms-cabinet/README.md lists the change. ms-compress is unmodified.
 
 See RELINK.md for the matching source and instructions for replacing the library.
 

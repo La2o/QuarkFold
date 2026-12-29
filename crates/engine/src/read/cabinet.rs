@@ -37,7 +37,15 @@ impl Scan<'_> {
         self.read_totals(entries.len(), || {
             Some(entries.iter().map(|e| u64::from(e.size)).sum())
         });
-        for i in 0..entries.len() {
+        // The decoder goes on from one member to the next. Read in the order
+        // of the folders, also when the directory has another one. An error
+        // then names the first damaged file in the folders.
+        let order = if self.listing {
+            (0..entries.len()).collect()
+        } else {
+            cab.decoding_order()
+        };
+        for i in order {
             let entry = &cab.entries()[i];
             let name = entry.name.replace('\\', "/");
             let modified = zip::DateTime::try_from_msdos(entry.dos_date, entry.dos_time)

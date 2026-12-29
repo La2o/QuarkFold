@@ -1176,8 +1176,6 @@ dependencies = [
 [[package]]
 name = "ms-cabinet"
 version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0161501d1ba9955ad2f01c2cfc62fe06744b3a44eac29b0f48312941968f49d0"
 dependencies = [
  "ms-compress",
 ]
