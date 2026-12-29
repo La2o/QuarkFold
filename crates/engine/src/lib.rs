@@ -25,7 +25,7 @@ mod indexed;
 #[path = "../../../fuzz/parsers.rs"]
 mod parser_fuzz;
 mod qf;
-pub use indexed::is_indexed;
+pub use indexed::{is_indexed, is_v6};
 #[cfg(feature = "v7-lab")]
 pub use qf::v7_lab;
 #[cfg(feature = "v7-lab")]

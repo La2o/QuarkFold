@@ -413,6 +413,8 @@
   "Exclude {0} selected entries from the new archive": "{0} ﺪﻳﺪﺠﻟﺍ ﻒﻴﺷﺭﻷﺍ ﻦﻣ ﺓﺪﻌﺒﺘﺴﻤﻟﺍ ﺮﺻﺎﻨﻌﻟﺍ ﺩﺪﻋ",
   "The original stays unchanged. QuarkFold needs temporary space to unpack the entire archive and rebuild it.": ".ﻪﺋﺎﺸﻧﺇ ﺓﺩﺎﻋﺇﻭ ﻞﻣﺎﻜﻟﺎﺑ ﻒﻴﺷﺭﻷﺍ ﺝﺍﺮﺨﺘﺳﻻ ﺔﺘﻗﺆﻣ ﺔﺣﺎﺴﻣ ﻰﻟﺇ QuarkFold ﺝﺎﺘﺤﻳ .ﻞﺻﻷﺍ ﺮﻴﻐﺘﻳ ﻦﻟ",
   "The new copy uses QFold v6 Balanced and requires QuarkFold 0.5.0 or later.": ".ﺙﺪﺣﺃ ﻭﺃ QuarkFold 0.5.0 ﺐﻠﻄﺘﺗﻭ ﻥﺯﺍﻮﺘﻤﻟﺍ ﻊﺿﻮﻟﺎﺑ QFold v6 ﺓﺪﻳﺪﺠﻟﺍ ﺔﺨﺴﻨﻟﺍ ﻡﺪﺨﺘﺴﺗ",
+  "The original stays unchanged. QuarkFold copies the parts that stay the same without unpacking them.": ".ﺎﻬﺟﺍﺮﺨﺘﺳﺍ ﻥﻭﺩ ﺮﻴﻐﺘﺗ ﻻ ﻲﺘﻟﺍ ﺀﺍﺰﺟﻷﺍ QuarkFold ﺦﺴﻨﻳ .ﻞﺻﻷﺍ ﺮﻴﻐﺘﻳ ﻦﻟ",
+  "The new copy keeps the compression of this archive and requires QuarkFold 0.5.0 or later.": ".ﺙﺪﺣﺃ ﻭﺃ QuarkFold 0.5.0 ﺐﻠﻄﺘﺗﻭ ﻒﻴﺷﺭﻷﺍ ﺍﺬﻫ ﻂﻐﻀﺑ ﺓﺪﻳﺪﺠﻟﺍ ﺔﺨﺴﻨﻟﺍ ﻆﻔﺘﺤﺗ",
   "Edit archive": "ﻒﻴﺷﺭﻷﺍ ﻞﻳﺪﻌﺗ",
   "Save as new archive…": "…ﺪﻳﺪﺟ ﻒﻴﺷﺭﺄﻛ ﻆﻔﺣ",
   "Save edited archive as a new file": "ﺪﻳﺪﺟ ﻒﻠﻤﻛ ﻝﺪﻌﻤﻟﺍ ﻒﻴﺷﺭﻷﺍ ﻆﻔﺣ",

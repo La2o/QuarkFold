@@ -1,4 +1,4 @@
-//! Edits always rebuild to a new file. Preserve exact member names for the
+//! Edits always write a new file. Preserve exact member names for the
 //! engine, including when the browser is displaying a filtered subset.
 use super::*;
 use quarkfold_engine::Edits;
@@ -20,6 +20,8 @@ enum Change {
 pub(crate) struct Editor {
     archive: PathBuf,
     format: Format,
+    /// The archive is QFold v6, so the engine copies unchanged blocks.
+    copies: bool,
     selected: Vec<String>,
     mode: Change,
     additions: Vec<PathBuf>,
@@ -41,6 +43,7 @@ impl Editor {
         Self {
             archive: path.to_owned(),
             format,
+            copies: quarkfold_engine::is_v6(path),
             selected,
             mode: Change::Add,
             additions: vec![],
@@ -178,6 +181,17 @@ impl Editor {
         }
         ui.add_space(6.);
         ui.separator();
+        if self.copies {
+            ui.label(tr(
+                ui.ctx(),
+                "The original stays unchanged. QuarkFold copies the parts that stay the same without unpacking them.",
+            ));
+            ui.small(tr(
+                ui.ctx(),
+                "The new copy keeps the compression of this archive and requires QuarkFold 0.5.0 or later.",
+            ));
+            return;
+        }
         ui.label(tr(ui.ctx(), "The original stays unchanged. QuarkFold needs temporary space to unpack the entire archive and rebuild it."));
         if self.format == Format::Qf {
             ui.small(tr(
@@ -269,6 +283,7 @@ mod tests {
             let output = tmp.path().join("edited").with_extension(format.ext());
             let mut editor = Editor::new(&archive, format, &ids("docs/sub"), &rows);
             assert!(!editor.ready() && editor.selected.len() == 2);
+            assert_eq!(editor.copies, format == Format::Qf);
             assert!(editor.destination(archive.clone(), &app.queue).is_err());
             assert!(
                 editor
@@ -335,7 +350,12 @@ mod tests {
         for dark in [true, false] {
             app.dark = dark;
             theme::apply(&ctx, dark);
-            for mode in [Change::Add, Change::Rename, Change::Remove] {
+            for (mode, copies) in [
+                (Change::Add, true),
+                (Change::Rename, false),
+                (Change::Remove, true),
+                (Change::Remove, false),
+            ] {
                 let mut editor = Editor::new(
                     app.archive.as_ref().unwrap(),
                     Format::Qf,
@@ -343,6 +363,7 @@ mod tests {
                     &app.rows,
                 );
                 editor.mode = mode;
+                editor.copies = copies;
                 app.editor = Some(editor);
                 // Keep the same context as the native window moves between monitors.
                 for scale in [1., 1.25, 1.5, 2., 1.] {
@@ -365,6 +386,13 @@ mod tests {
                     ] {
                         visible_label(&output, label);
                     }
+                    let shown = |text: &str| {
+                        output.shapes.iter().any(|s| {
+                            matches!(&s.shape, Shape::Text(t) if t.galley.text().contains(text))
+                        })
+                    };
+                    assert_eq!(shown("without unpacking"), copies);
+                    assert_eq!(shown("temporary space"), !copies);
                 }
             }
         }

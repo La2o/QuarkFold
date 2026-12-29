@@ -413,6 +413,8 @@
   "Exclude {0} selected entries from the new archive": "Excluir del archivo nuevo los elementos seleccionados ({0})",
   "The original stays unchanged. QuarkFold needs temporary space to unpack the entire archive and rebuild it.": "El original no se modifica. QuarkFold necesita espacio temporal para extraer todo el archivo y volver a crearlo.",
   "The new copy uses QFold v6 Balanced and requires QuarkFold 0.5.0 or later.": "La copia usa QFold v6 en modo equilibrado y requiere QuarkFold 0.5.0 o posterior.",
+  "The original stays unchanged. QuarkFold copies the parts that stay the same without unpacking them.": "El original no se modifica. QuarkFold copia las partes que no cambian sin extraerlas.",
+  "The new copy keeps the compression of this archive and requires QuarkFold 0.5.0 or later.": "La copia conserva la compresión de este archivo y requiere QuarkFold 0.5.0 o posterior.",
   "Edit archive": "Editar archivo",
   "Save as new archive…": "Guardar como archivo nuevo…",
   "Save edited archive as a new file": "Guardar el archivo modificado como uno nuevo",

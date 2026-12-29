@@ -413,6 +413,8 @@
   "Exclude {0} selected entries from the new archive": "عدد العناصر المستبعدة من الأرشيف الجديد {0}",
   "The original stays unchanged. QuarkFold needs temporary space to unpack the entire archive and rebuild it.": "لن يتغير الأصل. يحتاج QuarkFold إلى مساحة مؤقتة لاستخراج الأرشيف بالكامل وإعادة إنشائه.",
   "The new copy uses QFold v6 Balanced and requires QuarkFold 0.5.0 or later.": "تستخدم النسخة الجديدة QFold v6 بالوضع المتوازن وتتطلب QuarkFold 0.5.0 أو أحدث.",
+  "The original stays unchanged. QuarkFold copies the parts that stay the same without unpacking them.": "لن يتغير الأصل. ينسخ QuarkFold الأجزاء التي لا تتغير دون استخراجها.",
+  "The new copy keeps the compression of this archive and requires QuarkFold 0.5.0 or later.": "تحتفظ النسخة الجديدة بضغط هذا الأرشيف وتتطلب QuarkFold 0.5.0 أو أحدث.",
   "Edit archive": "تعديل الأرشيف",
   "Save as new archive…": "حفظ كأرشيف جديد…",
   "Save edited archive as a new file": "حفظ الأرشيف المعدل كملف جديد",

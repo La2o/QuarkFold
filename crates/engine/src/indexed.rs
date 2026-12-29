@@ -24,6 +24,16 @@ const FIRST_DATE: i64 = -11_644_473_600;
 const LAST_DATE: i64 = 253_402_300_799;
 
 /// Check the visible signature only. For encrypted archives use list_with_index.
+/// Whether an edit can copy compressed blocks. False for protected archives.
+pub fn is_v6(path: &Path) -> bool {
+    let mut sig = [0; 8];
+    path.is_file()
+        && File::open(path)
+            .and_then(|mut f| f.read_exact(&mut sig))
+            .is_ok()
+        && sig == *V6
+}
+
 pub fn is_indexed(path: &Path) -> bool {
     let mut sig = [0; 8];
     path.is_file()
