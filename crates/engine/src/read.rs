@@ -112,6 +112,14 @@ pub fn test(path: &Path, job: &Job) -> Result<Summary> {
     Scan::new(job, None, false).run(path)
 }
 
+/// Test an archive that was made from another one. The reading that the job has
+/// for the names is for the old one.
+pub(crate) fn test_fresh(path: &Path, job: &Job) -> Result<Summary> {
+    let mut scan = Scan::new(job, None, false);
+    scan.fresh = true;
+    scan.run(path)
+}
+
 pub fn extract(path: &Path, output: &Path, job: &Job) -> Result<Summary> {
     staged(output, job, |scan| scan.run(path))
 }
@@ -435,6 +443,37 @@ impl Read for StreamInput<'_> {
     }
 }
 
+/// The TAR stream in a file of this format.
+fn stream<'a>(format: Format, file: File, job: &'a Job, packed: u64) -> Result<Box<dyn Read + 'a>> {
+    let input = BufReader::with_capacity(
+        128 << 10,
+        StreamInput {
+            file,
+            job,
+            read: 0,
+            seen: 0,
+            packed,
+        },
+    );
+    Ok(match format {
+        Tar => Box::new(input),
+        Zstd => Box::new(zstd::Decoder::with_buffer(input)?),
+        Lz4 => Box::new(lz4::Frames::new(input)),
+        Gzip => Box::new(flate2::read::MultiGzDecoder::new(input)),
+        Brotli => Box::new(brotli::Decompressor::new(input, 128 << 10)),
+        Bzip2 => bz2::reader(input, &job.options)?,
+        Lzma => Box::new(lzma_rust2::LzmaReader::new_mem_limit(
+            input,
+            512 * 1024,
+            None,
+        )?),
+        Lzip => Box::new(lzma_rust2::LzipReader::new(input)),
+        Xz => Box::new(lzma_rust2::XzReader::new_mem_limit(input, true, 512 * 1024)),
+        Snappy => Box::new(snap::read::FrameDecoder::new(input)),
+        _ => unreachable!(),
+    })
+}
+
 struct StreamMember {
     name: String,
     size: u64,
@@ -455,6 +494,10 @@ struct Scan<'a> {
     skipped: usize,
     indexed: bool,
     index: Index,
+    /// For names that do not say which alphabet they are in.
+    names: names::Reader,
+    /// QuarkFold has just written the archive, so all its names are Unicode.
+    fresh: bool,
     modes: Option<HashMap<String, u32>>,
     /// Names as the archive spells them.
     exact: Option<HashMap<String, String>>,
@@ -479,10 +522,55 @@ impl<'a> Scan<'a> {
             } else {
                 Index::default()
             },
+            names: names::Reader::default(),
+            fresh: false,
             modes: None,
             exact: None,
             kept: None,
         }
+    }
+    /// Forget what was read, to begin again with other names.
+    fn restart(&mut self) -> Result<()> {
+        for item in self
+            .stage
+            .map(fs::read_dir)
+            .transpose()?
+            .into_iter()
+            .flatten()
+        {
+            let item = item?;
+            if item.file_type()?.is_dir() {
+                fs::remove_dir_all(item.path())?;
+            } else {
+                fs::remove_file(item.path())?;
+            }
+        }
+        self.job.done.store(0, Relaxed);
+        self.job.reset_links();
+        let folders = self.index.folders.is_some();
+        self.index = if folders {
+            Index::checked()
+        } else {
+            Index::default()
+        };
+        self.entries.clear();
+        self.directories.clear();
+        self.skipped = 0;
+        if let Some(member) = &mut self.member {
+            member.found = false;
+        }
+        self.exact.iter_mut().for_each(HashMap::clear);
+        self.memory.iter_mut().for_each(Vec::clear);
+        self.modes.iter_mut().for_each(HashMap::clear);
+        self.kept = self.kept.take().map(|_| Kept::default());
+        Ok(())
+    }
+    fn register(&mut self, entry: &Entry) -> Result<()> {
+        self.index.register(entry, self.job).inspect_err(|error| {
+            if !entry.name.is_ascii() && !error.is::<io::Error>() {
+                self.job.names_problem(error);
+            }
+        })
     }
     /// Find and write a single file, as for extract_member.
     fn one_member(
@@ -612,7 +700,7 @@ impl<'a> Scan<'a> {
             size,
             dir,
         };
-        self.index.register(&entry, self.job)?;
+        self.register(&entry)?;
         if let Some(kept) = &mut self.kept {
             kept.add(clean, dir, metadata.0);
         }
@@ -756,14 +844,11 @@ impl<'a> Scan<'a> {
             return Ok(false);
         }
         let name = name.trim_start_matches("./");
-        self.index.register(
-            &Entry {
-                name: name.to_owned(),
-                dir: false,
-                size: 0,
-            },
-            self.job,
-        )?;
+        self.register(&Entry {
+            name: name.to_owned(),
+            dir: false,
+            size: 0,
+        })?;
         self.job.skip_link(Path::new(name))?;
         self.lose(Lost::Links);
         self.skipped += 1;
@@ -786,7 +871,6 @@ impl<'a> Scan<'a> {
     }
 
     fn run_format(&mut self, path: &Path, format: Format) -> Result<Summary> {
-        names::check(self.job, format)?;
         let file = self.open_archive(path)?;
         let mut packed = file.metadata()?.len();
         let buffered = |file| BufReader::with_capacity(128 << 10, file);
@@ -795,6 +879,7 @@ impl<'a> Scan<'a> {
                 let mut z = zip_member::open(file)?;
                 ensure!(z.len() <= self.job.options.max_entries, "Too many entries");
                 self.read_totals(z.len(), || z.decompressed_size()?.try_into().ok());
+                self.names = zip_member::names(&z, self.job)?;
                 let password = self.job.password();
                 if !z.comment().is_empty() {
                     self.lose(Lost::Comments);
@@ -816,7 +901,8 @@ impl<'a> Scan<'a> {
                         }
                         z.by_index(i)?
                     };
-                    let name = item.name()?.into_owned();
+                    let marked = zip_member::marked(item.flags().as_u16());
+                    let name = self.names.name(item.name_raw(), marked)?.into_owned();
                     if item.is_symlink() {
                         if self.omit_link(&name)? {
                             continue;
@@ -829,7 +915,7 @@ impl<'a> Scan<'a> {
                         "Unsupported ZIP special entry {name:?}"
                     );
                     let attributes = item.external_attributes();
-                    let dir = zip_member::is_dir(item.is_dir(), item.size(), mode, attributes);
+                    let dir = zip_member::is_dir(&name, item.size(), mode, attributes);
                     // Other systems have no mode in the upper half. Windows has
                     // attributes of its own there.
                     if let Some(modes) = &mut self.modes
@@ -979,37 +1065,24 @@ impl<'a> Scan<'a> {
                 }
                 let decoder = qf::Decoder::with_threads(input, threads)?;
                 let version = decoder.version();
-                self.tar(decoder, version)?;
+                // QuarkFold wrote all of these names as Unicode.
+                self.tar(decoder, version, None)?;
             }
+            f if self.fresh => self.tar(stream(f, file, self.job, packed)?, 0, None)?,
             f => {
-                let input = BufReader::with_capacity(
-                    128 << 10,
-                    StreamInput {
-                        file,
-                        job: self.job,
-                        read: 0,
-                        seen: 0,
-                        packed,
-                    },
-                );
-                let reader: Box<dyn Read + '_> = match f {
-                    Tar => Box::new(input),
-                    Zstd => Box::new(zstd::Decoder::with_buffer(input)?),
-                    Lz4 => Box::new(lz4::Frames::new(input)),
-                    Gzip => Box::new(flate2::read::MultiGzDecoder::new(input)),
-                    Brotli => Box::new(brotli::Decompressor::new(input, 128 << 10)),
-                    Bzip2 => bz2::reader(input, &self.job.options)?,
-                    Lzma => Box::new(lzma_rust2::LzmaReader::new_mem_limit(
-                        input,
-                        512 * 1024,
-                        None,
-                    )?),
-                    Lzip => Box::new(lzma_rust2::LzipReader::new(input)),
-                    Xz => Box::new(lzma_rust2::XzReader::new_mem_limit(input, true, 512 * 1024)),
-                    Snappy => Box::new(snap::read::FrameDecoder::new(input)),
-                    _ => unreachable!(),
-                };
-                self.tar(reader, 0)?;
+                let mut again = file.try_clone()?;
+                self.names = names::Reader::new(self.job.options.names, false)?;
+                let mut old = tar_records::OldNames::default();
+                self.tar(stream(f, file, self.job, packed)?, 0, Some(&mut old))?;
+                if old.found {
+                    // Only now all names are known, but one reading counts for all.
+                    self.names = names::settle(&old.names(), false, self.job)?;
+                    self.restart()?;
+                    io::Seek::rewind(&mut again)?;
+                    self.tar(stream(f, again, self.job, packed)?, 0, None)?;
+                } else if old.any() {
+                    names::found(&self.names, self.job);
+                }
             }
         }
         self.index.check_folders(self.job)?;
@@ -1018,7 +1091,14 @@ impl<'a> Scan<'a> {
         Ok(summary)
     }
 
-    fn tar(&mut self, reader: impl Read, version: u8) -> Result<()> {
+    /// With `old`, names that do not fit end the restore. The rest of the
+    /// archive is then only read for its names, and `old.found` is set.
+    fn tar(
+        &mut self,
+        reader: impl Read,
+        version: u8,
+        mut old: Option<&mut tar_records::OldNames>,
+    ) -> Result<()> {
         let reader = reader.take(self.job.options.max_bytes.saturating_add(1 << 30));
         let records = tar_records::Records::default();
         let mut tar = tar::Archive::new(tar_records::Input::new(reader, &records));
@@ -1057,8 +1137,25 @@ impl<'a> Scan<'a> {
             );
             let reference = allow_refs && kind.as_byte() == b'Q';
             let recipe = version == 4 && kind.as_byte() == b'R';
-            let path = String::from_utf8(item.path_bytes().into_owned())?;
-            let exact = tar_records::check(&pax, &item, &path)?;
+            let raw = item.path_bytes().into_owned();
+            let target = item.link_name_bytes().filter(|_| kind.is_symlink());
+            let (named, linked) = tar_records::marked(&pax);
+            if let Some(old) = &mut old {
+                old.note(&raw, named, kind.is_dir(), &self.names)?;
+                if let Some(target) = &target {
+                    old.note_target(target, linked, &self.names)?;
+                }
+                if old.found {
+                    self.job.check()?;
+                    ensure!(
+                        position < self.job.options.max_entries,
+                        "Too many TAR entries"
+                    );
+                    continue;
+                }
+            }
+            let path = self.names.name(&raw, named)?.into_owned();
+            let exact = tar_records::check(&pax, &item, &raw, &path)?;
             if version == 0 && (kind.is_symlink() || kind.is_hard_link()) {
                 // TAR link creation bypasses the ordinary file writer.
                 ensure!(self.member.is_none(), "Unsupported TAR link {path:?}");
@@ -1067,8 +1164,9 @@ impl<'a> Scan<'a> {
                     continue;
                 }
                 ensure!(kind.is_symlink(), "Unsupported TAR hard link {path:?}");
-                let target = item.link_name_bytes().context("Missing link target")?;
-                symlinks.add(self, &path, std::str::from_utf8(&target)?)?;
+                let target = target.context("Missing link target")?;
+                let target = self.names.name(&target, linked)?.into_owned();
+                symlinks.add(self, &path, &target)?;
                 continue;
             }
             ensure!(
@@ -1140,6 +1238,9 @@ impl<'a> Scan<'a> {
                 let clean = self.stage.map(|_| Box::from(path.trim_start_matches("./")));
                 originals.insert(position as u64, recipe::Original { size, clean });
             }
+        }
+        if old.is_some_and(|old| old.found) {
+            return Ok(());
         }
         // The TAR reader stops at the first zero block. Require the second and drain codec checksums.
         let mut tail = tar.into_inner().inner;

@@ -391,7 +391,7 @@ impl App {
         }
         // Every job has to find the same names as the list.
         if let Some(archive) = task.reads() {
-            job.options.names = self.names_encoding(archive);
+            job.options.names = self.names_for(task, archive);
         }
         if matches!(task, Task::Module(_)) {
             return job;

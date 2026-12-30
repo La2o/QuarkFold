@@ -1,7 +1,7 @@
 //! RAR archives, also sets of several parts and RAR 5 archives with a password.
 use super::*;
 use io::{Seek, SeekFrom};
-use rar_reader::{Archive, DateTime, EntryKind, Error, HostOs};
+use rar_reader::{Archive, DateTime, EntryKind, Error, HostOs, NameEncoding};
 use std::sync::{Mutex, atomic::AtomicUsize};
 
 // Skipped files and keys can take long before any output. Keep cancellation
@@ -35,6 +35,18 @@ fn modified(d: DateTime) -> Option<FileTime> {
     let empty = !d.utc && d.year < 1980;
     let seconds = d.moment().filter(|_| !empty)?;
     Some(date(seconds, d.nanosecond))
+}
+
+fn has_folder_mark(item: &rar_reader::Entry) -> bool {
+    match item.host_os {
+        HostOs::Unix | HostOs::MacOs | HostOs::BeOs => item.attributes & TYPE == FOLDER,
+        _ => item.attributes & 0x10 != 0,
+    }
+}
+
+/// A folder can lack the flag that RAR has for it.
+fn is_folder(item: &rar_reader::Entry) -> bool {
+    item.is_dir() || (item.is_file() && item.size == 0 && has_folder_mark(item))
 }
 
 /// A file to read.
@@ -198,19 +210,38 @@ impl Scan<'_> {
         if extracts {
             self.index = Index::checked();
         }
+        // RAR 5 and most names in RAR 4 are Unicode.
+        let stored = |item: &rar_reader::Entry| {
+            let unmarked = matches!(
+                item.name_encoding,
+                NameEncoding::CodePage | NameEncoding::Lossy
+            );
+            let name = item.raw_name.split(|&b| b == 0).next()?;
+            (old && unmarked && names::is_old(name, false)).then(|| name.to_owned())
+        };
+        let mut unread = Vec::new();
+        for item in entries {
+            if let Some(mut name) = stored(item) {
+                if is_folder(item) {
+                    name.push(b'/');
+                }
+                unread.push(name);
+            }
+        }
+        let unread: Vec<&[u8]> = unread.iter().map(Vec::as_slice).collect();
+        self.names = names::settle(&unread, true, job)?;
         let mut items = HashMap::new();
         let mut folder = PathBuf::new();
         for (i, item) in entries.iter().enumerate() {
+            let name = match stored(item) {
+                Some(name) => self.names.name(&name, false)?.into_owned(),
+                None => item.name.clone(),
+            };
             let attributes = item.attributes;
             let unix = matches!(item.host_os, HostOs::Unix | HostOs::MacOs | HostOs::BeOs);
             let mode = if unix { attributes } else { 0 };
-            // A folder can lack the flag that RAR has for it.
-            let marked = if unix {
-                mode & TYPE == FOLDER
-            } else {
-                attributes & 0x10 != 0
-            };
-            let dir = item.is_dir() || (item.is_file() && item.size == 0 && marked);
+            let marked = has_folder_mark(item);
+            let dir = is_folder(item);
             if self.member.is_some() {
                 let regular = if unix {
                     let kind = mode & TYPE;
@@ -218,42 +249,37 @@ impl Scan<'_> {
                 } else {
                     attributes & 0x400 == 0 && (dir || !marked)
                 };
-                ensure!(regular, "Unsupported RAR entry {:?}", item.name);
+                ensure!(regular, "Unsupported RAR entry {name:?}");
             }
             let locked = item.encrypted && old;
             let link = item.is_link() || mode & TYPE == LINK;
             // A copy stands for a real file. Skipping it would lose data.
             let copy = matches!(item.kind, EntryKind::FileCopy { .. });
             if link && !copy && !locked {
-                if self.omit_link(&item.name)? {
+                if self.omit_link(&name)? {
                     continue;
                 }
-                anyhow::bail!("Unsupported RAR link {:?}", item.name);
+                anyhow::bail!("Unsupported RAR link {name:?}");
             }
             ensure!(
                 !link && !locked,
-                "Unsupported RAR link or encryption {:?}",
-                item.name
+                "Unsupported RAR link or encryption {name:?}"
             );
-            ensure!(
-                !is_special(mode),
-                "Unsupported RAR special entry {:?}",
-                item.name
-            );
+            ensure!(!is_special(mode), "Unsupported RAR special entry {name:?}");
             if item.created.is_some() || item.accessed.is_some() {
                 self.lose(Lost::OtherDates);
             }
             if mode != 0 {
-                self.keep_mode(&item.name, mode);
+                self.keep_mode(&name, mode);
             } else {
                 self.note_attributes(attributes);
             }
             let time = item.modified.and_then(modified);
             if dir || self.listing {
-                self.visit(&item.name, item.size, dir, time, |_| Ok(()))?;
+                self.visit(&name, item.size, dir, time, |_| Ok(()))?;
                 continue;
             }
-            let name = self.announce(&item.name, item.size, time)?;
+            let name = self.announce(&name, item.size, time)?;
             if let Some(member) = &mut self.member {
                 if member.name != name {
                     continue;
@@ -356,7 +382,10 @@ impl Scan<'_> {
                 return Err(refused);
             }
             // It can be one that nobody asked for, but that a solid stream needs.
-            let name = &rar.entries()[i].name;
+            let name = match files.items.get(&i) {
+                Some(item) => &item.name,
+                None => &rar.entries()[i].name,
+            };
             return Err(typed(error)).with_context(|| format!("Reading {name}"));
         }
         self.memory = files.memory.into_inner().unwrap();

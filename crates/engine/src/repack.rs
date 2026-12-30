@@ -89,7 +89,7 @@ fn repack_in(
     let summary = pack::create_unpacked(&path, &tree, &kept, job, format)?;
     // Free the space early. What cannot be removed now goes with the room.
     let _ = fs::remove_dir_all(&tree);
-    let checked = test(&path, job)?;
+    let checked = read::test_fresh(&path, job)?;
     ensure!(
         checked == summary && (summary.count, summary.bytes) == (old.count, old.bytes),
         "Repacked archive differs from the original"

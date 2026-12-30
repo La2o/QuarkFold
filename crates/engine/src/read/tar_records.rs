@@ -145,6 +145,78 @@ pub(super) fn values(mut data: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     })
 }
 
+/// Whether the name and the link target of an entry are Unicode. PAX records
+/// say so, except those of a writer that could not convert them.
+pub(super) fn marked(pax: &[u8]) -> (bool, bool) {
+    let (mut name, mut link, mut binary) = (false, false, false);
+    for (key, value) in values(pax) {
+        name |= key == b"path";
+        link |= key == b"linkpath";
+        binary |= key == b"hdrcharset" && value == b"BINARY";
+    }
+    (name && !binary, link && !binary)
+}
+
+/// The names of a stream that depend on the reading, in the order of the
+/// stream. Without separate allocations, because UTF-8 names are here too.
+#[derive(Default)]
+pub(super) struct OldNames {
+    bytes: Vec<u8>,
+    ends: Vec<usize>,
+    /// A name does not fit the present reading.
+    pub(super) found: bool,
+}
+
+impl OldNames {
+    pub(super) fn note(
+        &mut self,
+        name: &[u8],
+        marked: bool,
+        dir: bool,
+        reader: &names::Reader,
+    ) -> Result<()> {
+        if names::is_old(name, marked) {
+            // A small packed archive can hold very many names of 1 MiB.
+            let name = names::path(name)?;
+            self.found |= !reader.fits(name);
+            self.bytes.extend_from_slice(name);
+            if dir {
+                self.bytes.push(b'/');
+            }
+            self.ends.push(self.bytes.len());
+        }
+        Ok(())
+    }
+
+    /// A target is not a name of its own, but it has to fit as well. One that
+    /// is too long is refused later, unless the link is left out.
+    pub(super) fn note_target(
+        &mut self,
+        target: &[u8],
+        marked: bool,
+        reader: &names::Reader,
+    ) -> Result<()> {
+        if target.len() <= names::LONGEST && names::is_old(target, marked) && !reader.fits(target) {
+            for part in target.split(|&b| b == b'/') {
+                self.note(part, false, false, reader)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn any(&self) -> bool {
+        !self.ends.is_empty()
+    }
+
+    pub(super) fn names(&self) -> Vec<&[u8]> {
+        let starts = std::iter::once(0).chain(self.ends.iter().copied());
+        let ranges = starts.zip(&self.ends);
+        ranges
+            .map(|(start, &end)| &self.bytes[start..end])
+            .collect()
+    }
+}
+
 fn sparse(key: &[u8]) -> bool {
     key.starts_with(b"GNU.sparse.")
 }
@@ -154,6 +226,7 @@ fn sparse(key: &[u8]) -> bool {
 pub(super) fn check<R: Read>(
     pax: &[u8],
     item: &tar::Entry<'_, R>,
+    raw: &[u8],
     path: &str,
 ) -> Result<Option<FileTime>> {
     let mut time = None;
@@ -176,7 +249,7 @@ pub(super) fn check<R: Read>(
     // the first of several values, not the last.
     let number = |value| std::str::from_utf8(value).ok()?.parse().ok();
     ensure!(
-        name.is_none_or(|value| value == path.as_bytes())
+        name.is_none_or(|value| value == raw)
             && link.is_none_or(|value| item.link_name_bytes().as_deref() == Some(value))
             && size.is_none_or(|value| number(value) == Some(item.size())),
         "Contradictory PAX values for {path:?}"

@@ -1,5 +1,6 @@
 use super::*;
 use io::{Seek, SeekFrom};
+use std::borrow::Cow;
 use zip::ZipArchive;
 
 /// Open a ZIP file. The reader keeps only the last of several entries with the
@@ -18,7 +19,9 @@ pub(super) fn open(file: File) -> Result<ZipArchive<BufReader<File>>> {
     for i in 0..archive.len() {
         let item = archive.by_index_data(i)?;
         kept.insert(item.central_header_start());
-        if item.is_dir() && item.size() == 0 && ordinary(item.external_attributes()) {
+        // A backslash can be a part of a letter.
+        let slash = item.name_raw().ends_with(b"/");
+        if slash && item.size() == 0 && ordinary(item.external_attributes()) {
             folders.insert(item.name_raw().to_vec());
         }
     }
@@ -51,10 +54,39 @@ pub(super) fn open(file: File) -> Result<ZipArchive<BufReader<File>>> {
     Ok(ZipArchive::new(input)?)
 }
 
+/// Whether the archive says that this name is Unicode.
+pub(super) fn marked(flags: u16) -> bool {
+    flags & 1 << 11 != 0
+}
+
+/// The reader for the names that are not marked.
+pub(super) fn names<R: Read + Seek>(archive: &ZipArchive<R>, job: &Job) -> Result<names::Reader> {
+    let mut old = Vec::new();
+    for (i, name) in archive.file_names_raw().enumerate() {
+        if name.is_ascii() {
+            continue;
+        }
+        let item = archive.by_index_data(i)?;
+        if names::is_old(name, marked(item.flags().as_u16())) {
+            // Without the name, only the type tells.
+            let attributes = item.external_attributes();
+            let dir = is_dir("", item.size(), item.unix_mode(), attributes);
+            old.push(if dir && !name.ends_with(b"/") {
+                Cow::Owned([name, b"/"].concat())
+            } else {
+                Cow::Borrowed(name)
+            });
+        }
+    }
+    let old: Vec<&[u8]> = old.iter().map(|name| &**name).collect();
+    names::settle(&old, false, job)
+}
+
 /// Some writers mark a folder only by its Unix type or its DOS attribute. If
-/// there is a Unix type, it counts. Never take content for a folder.
-pub(super) fn is_dir(slash: bool, size: u64, mode: Option<u32>, attributes: u32) -> bool {
-    slash
+/// there is a Unix type, it counts. Never take content for a folder. Look for
+/// the slash only in the decoded name.
+pub(super) fn is_dir(name: &str, size: u64, mode: Option<u32>, attributes: u32) -> bool {
+    name.ends_with(['/', '\\'])
         || size == 0
             && match mode.unwrap_or_default() & TYPE {
                 0 => attributes & 0x10 != 0,
@@ -69,7 +101,6 @@ impl Scan<'_> {
         name: &str,
         expected_size: u64,
     ) -> Result<Summary> {
-        names::check(self.job, Zip)?;
         let packed = file.metadata()?.len();
         let mut archive = ZipArchive::new(BufReader::with_capacity(self.read_ahead(), file))?;
         ensure!(
@@ -81,15 +112,18 @@ impl Scan<'_> {
         // Repeated folders are refused too, because the header check below is
         // not available with them.
         ensure!(!archive.has_duplicate_names(), "Duplicate ZIP member names");
+        self.names = names(&archive, self.job)?;
         let mut directory = Index::default();
         let mut selected = None;
         for i in 0..archive.len() {
             self.job.check()?;
             let item = archive.by_index_data(i)?;
-            let path = item.name()?;
+            let path = self
+                .names
+                .name(item.name_raw(), marked(item.flags().as_u16()))?;
             ensure!(!path.starts_with('/'), "Absolute path in archive");
             let attributes = item.external_attributes();
-            let dir = is_dir(item.is_dir(), item.size(), item.unix_mode(), attributes);
+            let dir = is_dir(&path, item.size(), item.unix_mode(), attributes);
             // Match the name exposed by list(), including its handling of ./.
             let mut clean = path.trim_start_matches("./");
             if dir {
