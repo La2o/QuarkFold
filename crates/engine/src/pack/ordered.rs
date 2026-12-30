@@ -123,6 +123,7 @@ mod tests {
     fn results_keep_the_order_and_do_not_pile_up() -> Result<()> {
         for threads in [1, 2, 7] {
             let open = AtomicUsize::new(0);
+            let states = AtomicUsize::new(0);
             let work = |count: &mut usize, i: usize| {
                 // Early tasks take longest.
                 std::thread::sleep(std::time::Duration::from_micros(300 / (1 + i as u64)));
@@ -132,7 +133,10 @@ mod tests {
             let results = ordered(
                 threads,
                 10,
-                || 0,
+                || {
+                    states.fetch_add(1, Relaxed);
+                    0
+                },
                 work,
                 |queue| {
                     let mut results = Vec::new();
@@ -155,11 +159,10 @@ mod tests {
                 },
             )?;
             assert!(results.iter().map(|r| r.0).eq(0..100));
-            // One state per worker.
-            assert_eq!(
-                results.iter().filter(|r| r.1 == 1).count().min(2),
-                threads.min(2)
-            );
+            // One state per worker. On a busy PC one can do all the work.
+            assert_eq!(states.load(Relaxed), threads);
+            let first = results.iter().filter(|r| r.1 == 1).count();
+            assert!((1..=threads).contains(&first));
         }
         Ok(())
     }
