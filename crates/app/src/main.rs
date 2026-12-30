@@ -659,7 +659,9 @@ impl App {
             if let Some(password) = &password
                 && result.is_ok()
             {
-                self.password_worked(archive, password, restores);
+                // A chosen file can be empty, and then any password fits.
+                let proven = restores && (finished.whole || !finished.extracts);
+                self.password_worked(archive, password, proven);
             }
         }
         if let Ok(Done::PasswordNeeded(_, retry)) = result {

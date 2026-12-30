@@ -113,9 +113,11 @@ fn entries(list: &[(&str, bool)]) -> Vec<Entry> {
 }
 
 /// An app with a list that was not read from a file.
+/// A .qf file is an old one without an index.
 fn listed(ctx: &Context, dir: &Path, archive: &str, rows: Vec<Entry>) -> App {
     let mut app = App::with_args(ctx, std::iter::once(dir.to_owned()));
-    app.show_archive(dir.join(archive), rows, true, false);
+    let indexed = !archive.ends_with(".qf");
+    app.show_archive(dir.join(archive), rows, indexed, false);
     settled(&mut app, ctx);
     app
 }
@@ -260,6 +262,17 @@ fn only_places_that_opened_are_kept_and_missing_ones_skipped() -> anyhow::Result
     finish(&mut app, &ctx);
     super::super::secret_tests::enter(&mut app, &ctx, "secret");
     assert_eq!(at(&app), locked);
+    app.browse(dir.path().join("other"));
+    app.browse(last.clone());
+    fs::remove_dir(dir.path().join("other"))?;
+    // The password that worked before opens it without a question.
+    back(&mut app, &ctx);
+    assert!(app.password_prompt.is_none());
+    assert_eq!(at(&app), locked);
+    forward(&mut app, &ctx);
+    assert_eq!(at(&app), last);
+    app.forget_passwords();
+    fs::create_dir(dir.path().join("other"))?;
     app.browse(dir.path().join("other"));
     app.browse(last.clone());
     fs::remove_dir(dir.path().join("other"))?;
@@ -412,7 +425,7 @@ fn shift_extends_the_selection() -> anyhow::Result<()> {
 
     // The range also goes past a folder that cannot be selected.
     let rows = [("a/one", false), ("b/two", false), ("top", false)];
-    let mut app = listed(&ctx, dir.path(), "list.cab", entries(&rows));
+    let mut app = listed(&ctx, dir.path(), "list.qf", entries(&rows));
     assert!(!app.folders_selectable());
     press(&mut app, &ctx, Key::Home);
     press(&mut app, &ctx, Key::ArrowRight);
@@ -634,7 +647,7 @@ fn right_opens_and_left_closes_a_folder_and_arabic_swaps_them() -> anyhow::Resul
     let dir = tempfile::tempdir()?;
     let rows = [("docs/a.txt", false), ("top.txt", false)];
     // In the second archive a folder without an entry cannot be selected.
-    for (name, arabic) in [("a.zip", false), ("a.zip", true), ("a.cab", false)] {
+    for (name, arabic) in [("a.zip", false), ("a.zip", true), ("a.qf", false)] {
         let ctx = Context::default();
         let mut app = listed(&ctx, dir.path(), name, entries(&rows));
         locale::set_arabic(&ctx, arabic);

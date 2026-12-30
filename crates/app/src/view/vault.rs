@@ -563,6 +563,11 @@ impl App {
     }
 
     #[cfg(test)]
+    pub(super) fn forget_passwords(&mut self) {
+        self.vault.passwords = Passwords::default();
+    }
+
+    #[cfg(test)]
     fn remove_one(&mut self, at: usize) {
         let mut list = self.vault.list.take().unwrap();
         self.remove_saved(&mut list, Remove::One(at));
@@ -1192,6 +1197,27 @@ mod tests {
         app.password_worked(&archive, &typed, true);
         app.password_worked(&old, &Zeroizing::new("else".into()), true);
         app.password_worked(&old, &typed, true);
+        assert!(store.entries.borrow().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_chosen_file_proves_no_password() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let archive = unclear(dir.path())?;
+        let wrong = wrong(&archive, 1);
+        let store = Memory::default();
+        let ctx = Context::default();
+        let mut app = start(&ctx, &store);
+        let out = dir.path().join("out");
+        let chosen = Task::ExtractSelected(archive, out.clone(), vec!["another.txt".into()]);
+        run(&mut app, &ctx, chosen);
+        tick(&mut app, &ctx);
+        enter(&mut app, &ctx, &wrong[0]);
+        checked(&mut app, &ctx);
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert_eq!(fs::read(out.join("another.txt"))?, b"");
+        assert!(app.message.starts_with(UNPROVEN), "{}", app.message);
         assert!(store.entries.borrow().is_empty());
         Ok(())
     }
