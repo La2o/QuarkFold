@@ -953,7 +953,7 @@ impl<'a> Scan<'a> {
                         }
                         anyhow::bail!("Unsupported ZIP link {name:?}");
                     }
-                    let mode = item.unix_mode();
+                    let mode = zip_member::mode(item.unix_mode(), item.system());
                     ensure!(
                         !is_special(mode.unwrap_or_default()),
                         "Unsupported ZIP special entry {name:?}"

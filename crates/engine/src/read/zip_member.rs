@@ -82,6 +82,13 @@ pub(super) fn names<R: Read + Seek>(archive: &ZipArchive<R>, job: &Job) -> Resul
     names::settle(&old, false, job)
 }
 
+/// The Unix type and permissions of an entry. Windows can have attributes of its
+/// own in their place, for example for files that OneDrive keeps on the disk.
+pub(super) fn mode(mode: Option<u32>, system: zip::System) -> Option<u32> {
+    use zip::System::{Dos, Unix};
+    mode.filter(|mode| matches!(system, Dos | Unix) || mode & TYPE != 0)
+}
+
 /// Some writers mark a folder only by its Unix type or its DOS attribute. If
 /// there is a Unix type, it counts. Never take content for a folder. Look for
 /// the slash only in the decoded name.
@@ -111,7 +118,10 @@ impl Scan<'_> {
                 .names
                 .name(item.name_raw(), marked(item.flags().as_u16()))?
                 .into_owned();
-            let (mode, attributes) = (item.unix_mode(), item.external_attributes());
+            let (mode, attributes) = (
+                mode(item.unix_mode(), item.system()),
+                item.external_attributes(),
+            );
             let dir = is_dir(&name, item.size(), mode, attributes);
             if !self.wants(&name) {
                 self.pass(&name, item.size(), dir)?;
@@ -248,7 +258,7 @@ impl Scan<'_> {
             name,
             expected_size,
             false,
-            (mtime, item.unix_mode()),
+            (mtime, mode(item.unix_mode(), item.system())),
             false,
             |to| {
                 io::copy(&mut item, to)?;

@@ -335,8 +335,6 @@ fn an_archive_in_use_is_left_alone() -> Result {
 fn archives_with_other_access_rights_than_new_files_are_refused() -> Result {
     let dir = tempfile::tempdir()?;
     let job = Job::default();
-    let archive = sample(dir.path(), "a.qfold", &job)?;
-    let backup = archive.with_file_name("backup.qfold");
     let icacls = |path: &Path, args: &[&str]| -> Result {
         let done = std::process::Command::new("icacls")
             .arg(path)
@@ -345,6 +343,11 @@ fn archives_with_other_access_rights_than_new_files_are_refused() -> Result {
         assert!(done.status.success(), "{done:?}");
         Ok(())
     };
+    // Files must take rights from their folder, which some temporary folders do
+    // not give. Without any, new files have the same rights as the archive.
+    icacls(dir.path(), &["/grant", "*S-1-3-4:(OI)(CI)(F)"])?;
+    let archive = sample(dir.path(), "a.qfold", &job)?;
+    let backup = archive.with_file_name("backup.qfold");
     let before = fs::read(&archive)?;
     let stamp = FileStamp::of(&archive)?;
     // What Windows says about a file, to explain a failure.

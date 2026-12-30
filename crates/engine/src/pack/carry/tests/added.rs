@@ -632,11 +632,16 @@ fn too_many_blocks_use_the_full_rebuild() -> Result<()> {
         );
     }
     write(1000)?;
-    let expected = dir.path().join("expected");
-    crate::extract(&archive, &expected, &job)?;
-    fs::copy(&new, expected.join("new.txt"))?;
     let output = dir.path().join("edited.qfold");
-    apply(&archive, &output, &add(&[new]), &tree(&expected)?, &job)
+    let summary = edit(&archive, &output, &add(&[new]), &job)?;
+    assert!(!job.unpacked());
+    // The first entry has no date, so only the content is compared.
+    let restored = dir.path().join("restored");
+    assert_eq!(crate::extract(&output, &restored, &job)?, summary);
+    assert_eq!(fs::read(restored.join("many"))?, vec![b'a'; 1000]);
+    assert_eq!(fs::read(restored.join("new.txt"))?, b"new");
+    assert_eq!(fs::read_dir(restored)?.count(), 2);
+    Ok(())
 }
 
 #[test]

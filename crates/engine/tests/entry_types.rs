@@ -961,6 +961,11 @@ fn a_zip_edit_takes_windows_attributes_for_no_permissions() -> Result<()> {
     let start = bytes.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
     bytes[start + 5] = 11;
     let sample = Sample::from_bytes("zip", &bytes)?;
+    extract(&sample.path, &sample.out(), &Job::default())?;
+    assert_eq!(
+        fs::read(sample.out().join("a"))?,
+        fs::read(sample.out().join("b"))?
+    );
     let edited = sample.edit(&remove("b"))?;
     let mut zip = zip::ZipArchive::new(fs::File::open(edited)?)?;
     let mode = zip.by_index_raw(0)?.external_attributes() >> 16;
