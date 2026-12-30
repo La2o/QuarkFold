@@ -903,7 +903,8 @@ fn names_are_checked_while_typing() -> Result {
 fn every_change_fits_the_minimum_window() -> Result {
     let mut s = sample("zip", None)?;
     let long = "A very long name of a file that goes on and on until nobody can read it any more";
-    fs::write(s.archive.with_file_name("Photos.zip.qfr"), "records")?;
+    let records = quarkfold_engine::recovery::beside(&s.archive);
+    quarkfold_engine::recovery::create(&s.archive, &records, &Job::default())?;
     for dark in [true, false] {
         s.app.dark = dark;
         theme::apply(&s.ctx, dark);
@@ -1002,6 +1003,24 @@ fn an_archive_never_goes_into_itself() -> Result {
         assert!(s.names().contains(&"other.txt".into()));
         assert!(!s.names().iter().any(|name| name.contains("Photos")));
     }
+    Ok(())
+}
+
+#[test]
+fn repair_files_of_the_archive_never_go_into_it() -> Result {
+    let mut s = sample("zip", None)?;
+    let folder = s.archive.parent().unwrap().to_owned();
+    let records = quarkfold_engine::recovery::beside(&s.archive);
+    quarkfold_engine::recovery::create(&s.archive, &records, &Job::default())?;
+    write(folder.join("other.qfr"), "other")?;
+    delete(&mut s, "docs/a.txt");
+    assert_eq!(beside(&s).len(), 5);
+    drag(&mut s.app, &s.ctx, pos2(500., 400.), &[folder], true);
+    let note = "The open archive, its previous version and their repair files are left out.";
+    visible_label(&settled(&mut s.app, &s.ctx), note);
+    s.save();
+    let added = s.names().into_iter().filter(|n| n.starts_with("archives"));
+    assert!(added.eq(["archives", "archives/other.qfr"]));
     Ok(())
 }
 

@@ -1,13 +1,18 @@
 //! Creation receipts contain measurements only. Passwords and input lists
 //! stay with the worker. Background receipts live in the queue's history.
 use super::*;
-use quarkfold_engine::{Preview, Summary};
+use quarkfold_engine::{
+    Preview, Summary,
+    recovery::{self, RepairData},
+};
 use std::collections::VecDeque;
 
 #[derive(Default)]
 pub(crate) struct Completion {
     plans: VecDeque<(PathBuf, Preview)>,
     visible: Option<(PathBuf, Report)>,
+    /// Why archives have no repair data, though it was asked for.
+    unprotected: VecDeque<(PathBuf, String)>,
 }
 
 #[derive(Clone, Copy)]
@@ -16,6 +21,13 @@ pub(super) struct Report {
     elapsed: Duration,
     estimate: Option<Preview>,
     passed: bool,
+    repair: Option<Repaired>,
+}
+
+#[derive(Clone, Copy)]
+enum Repaired {
+    Saved(u64),
+    Failed,
 }
 
 impl Completion {
@@ -29,13 +41,12 @@ impl Completion {
         }
     }
 
-    /// What became of its repair data is in `job.repair_data()`.
     pub(super) fn report(
         &mut self,
         path: &Path,
         actual: Summary,
         elapsed: Duration,
-        _job: &Job,
+        job: &Job,
     ) -> Report {
         let estimate = self
             .plans
@@ -44,11 +55,21 @@ impl Completion {
             .and_then(|index| self.plans.remove(index))
             .map(|(_, p)| p)
             .filter(|p| p.bytes == actual.bytes);
+        self.unprotected.retain(|(p, _)| p != path);
+        let repair = job.repair_data().map(|data| match data {
+            RepairData::Saved(bytes) => Repaired::Saved(bytes),
+            RepairData::Failed(reason) => {
+                self.unprotected.push_front((path.to_owned(), reason));
+                self.unprotected.truncate(50);
+                Repaired::Failed
+            }
+        });
         Report {
             actual,
             elapsed,
             estimate,
             passed: false,
+            repair,
         }
     }
 
@@ -71,7 +92,7 @@ impl Report {
         self.passed = checked == Some(self.actual);
     }
 
-    fn details(&self, ui: &mut Ui, c: Palette) {
+    fn details(&self, ui: &mut Ui, path: &Path, reason: Option<&str>, c: Palette) {
         let Summary { bytes, packed, .. } = self.actual;
         let (change, color) = if packed > bytes {
             ("Larger by", c.amber)
@@ -133,7 +154,22 @@ impl Report {
                     ui.colored_label(c.muted, range(p.seconds, crate::estimate::remaining));
                 }
                 ui.end_row();
+                if let Some(repair) = self.repair {
+                    ui.label(tr(ui.ctx(), "Repair data"));
+                    match repair {
+                        Repaired::Saved(bytes) => ui
+                            .strong(size(bytes))
+                            .on_hover_text(filename(&recovery::beside(path))),
+                        Repaired::Failed => ui.colored_label(c.amber, tr(ui.ctx(), "Not saved")),
+                    };
+                    ui.end_row();
+                }
             });
+        if let Some(reason) = reason {
+            ui.add_space(4.);
+            let text = messages::translate(ui.ctx(), reason);
+            edit::note(ui, &text, 13., c.muted);
+        }
         ui.add_space(8.);
         rtl::row(ui, |ui| {
             ui.colored_label(c.muted, tr(ui.ctx(), "Verification"));
@@ -171,7 +207,9 @@ impl App {
             ui.add(Label::new(RichText::new(filename(path)).strong()).truncate())
                 .on_hover_text(path.display().to_string());
             ui.add_space(8.);
-            report.details(ui, c);
+            let reasons = &self.completion.unprotected;
+            let reason = reasons.iter().find(|(p, _)| p == path);
+            report.details(ui, path, reason.map(|(_, reason)| &**reason), c);
             let mut action = None;
             action_row(ui, |ui| {
                 if primary(ui, "Close") {
@@ -302,6 +340,41 @@ mod tests {
     }
 
     #[test]
+    fn the_receipt_says_what_became_of_the_repair_data() -> anyhow::Result<()> {
+        use super::secret_tests::{settled, shown};
+        let temp = tempfile::tempdir()?;
+        let file = temp.path().join("notes.txt");
+        fs::write(&file, [42; 8192])?;
+        let ctx = Context::default();
+        let mut app = App::with_args(&ctx, std::iter::once(temp.path().to_owned()));
+        for amount in [None, Some(recovery::Amount::Normal)] {
+            let archive = temp.path().join(format!("{}.zip", amount.is_some()));
+            let mut job = Job::default();
+            job.options.repair = amount;
+            let made = quarkfold_engine::create(&archive, std::slice::from_ref(&file), &job)?;
+            app.completion
+                .finished(&archive, made, Duration::ZERO, &job);
+            let output = settled(&mut app, &ctx);
+            assert_eq!(shown(&output, "Repair data"), amount.is_some());
+            if amount.is_some() {
+                let bytes = fs::metadata(recovery::beside(&archive))?.len();
+                visible_label(&output, &size(bytes));
+            }
+        }
+        // The report of a job in the background is opened later.
+        let path = temp.path().join("true.zip");
+        let mut report = app.completion.visible.take().unwrap().1;
+        report.repair = Some(Repaired::Failed);
+        let reason = (path.clone(), "The disk is full".to_owned());
+        app.completion.unprotected.push_front(reason);
+        app.completion.open(path, report);
+        let output = settled(&mut app, &ctx);
+        visible_label(&output, "Not saved");
+        assert!(shown(&output, "The disk is full"));
+        Ok(())
+    }
+
+    #[test]
     fn summary_fits_the_minimum_window_in_both_themes() {
         let ctx = Context::default();
         let mut app = App::with_args(&ctx, std::iter::empty());
@@ -309,6 +382,7 @@ mod tests {
         app.completion.plan(&path, Some(PLAN));
         app.completion
             .finished(&path, SUMMARY, Duration::from_millis(50), &Job::default());
+        app.completion.visible.as_mut().unwrap().1.repair = Some(Repaired::Saved(3072));
         for dark in [false, true] {
             app.dark = dark;
             theme::apply(&ctx, dark);
@@ -318,6 +392,8 @@ mod tests {
             let output = draw();
             for label in [
                 "Archive created",
+                "Repair data",
+                "3.0 KiB",
                 "Actual",
                 "Estimate",
                 "2.0 KiB",

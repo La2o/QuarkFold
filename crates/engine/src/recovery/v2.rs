@@ -33,8 +33,8 @@ const MAX_PIECE: usize = 32 << 10;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Layout {
-    length: u64,
-    amount: Amount,
+    pub(super) length: u64,
+    pub(super) amount: Amount,
     checksum: Hash,
     piece: usize,
     pieces: u64,

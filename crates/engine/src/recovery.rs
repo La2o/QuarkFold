@@ -100,6 +100,39 @@ pub fn beside(archive: &Path) -> PathBuf {
     records
 }
 
+/// The amount in the records beside an archive, if they were made for a file of
+/// its length. Another file with that name is not ours to move or replace.
+/// Reads only the headers.
+pub fn belonging(archive: &Path) -> Result<Option<Amount>> {
+    let Some((length, amount)) = header(&beside(archive))? else {
+        return Ok(None);
+    };
+    Ok((length == archive.metadata()?.len()).then_some(amount))
+}
+
+/// Whether a file has the header of records, for whatever archive.
+pub fn is_records(file: &Path) -> bool {
+    matches!(header(file), Ok(Some(_)))
+}
+
+/// The length of the archive and the amount, or None for another kind of file.
+fn header(records: &Path) -> Result<Option<(u64, Amount)>> {
+    if !records.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        return Ok(None);
+    }
+    let mut side = open_file(records).with_context(|| records.display().to_string())?;
+    if v1::matches(&mut side)? {
+        let mut length = [0; 8];
+        if read_at(&mut side, 8, &mut length).is_err() {
+            return Ok(None);
+        }
+        Ok(Some((u64::from_le_bytes(length), Amount::Normal)))
+    } else {
+        let layout = v2::Layout::read(&mut side, &Job::default());
+        Ok(layout.ok().map(|layout| (layout.length, layout.amount)))
+    }
+}
+
 /// Finished records that have no name yet, so that a caller can publish an
 /// archive and its records together. Dropping them leaves nothing behind.
 #[must_use]
@@ -118,7 +151,11 @@ impl Records {
     pub fn publish(self) -> Result<()> {
         self.stage
             .publish(&self.path)
-            .with_context(|| format!("Cannot save {}", self.path.display()))
+            .with_context(|| format!("Cannot save {}", self.path.display()))?;
+        // Until someone looks at the file itself, Windows lists it with the size
+        // it had when it got its name, which is mostly 0.
+        let _ = self.path.metadata();
+        Ok(())
     }
 }
 

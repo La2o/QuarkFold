@@ -84,6 +84,8 @@ fn copy_name(archive: &Path) -> Result<PathBuf> {
         Ok::<_, anyhow::Error>(part.to_string_lossy().into_owned())
     };
     let (stem, extension) = (part(archive.file_stem())?, part(archive.extension())?);
+    // The recovery records of the copy have the same name with `.qfr`.
+    let beside = quarkfold_engine::recovery::beside;
     // Windows and macOS count characters, other systems count bytes.
     let length = |name: &str| {
         if cfg!(any(windows, target_os = "macos")) {
@@ -101,10 +103,10 @@ fn copy_name(archive: &Path) -> Result<PathBuf> {
             };
             let end = format!(" - before edit{number}.{extension}");
             let mut name = stem.clone();
-            while length(&name) + length(&end) > 255 && name.pop().is_some() {}
+            while length(&name) + length(&end) > 251 && name.pop().is_some() {}
             archive.with_file_name(name + &end)
         })
-        .find(|path| path.symlink_metadata().is_err())
+        .find(|path| path.symlink_metadata().is_err() && beside(path).symlink_metadata().is_err())
         .expect("an unused number"))
 }
 
@@ -313,6 +315,7 @@ impl App {
             );
             let copy = copy_name(&path)?;
             let summary = quarkfold_engine::edit_in_place(&path, &copy, &changes, &before, job)?;
+            let repair_data = job.repair_data();
             // Dropped with the result if the app closes before it gets here.
             let last = last.clone().filter(|(edited, _)| *edited == before);
             let mut undo = Undo {
@@ -335,6 +338,7 @@ impl App {
                         app.undo = Some(undo);
                         app.message = after.message;
                         (after.done)(app, ctx, summary);
+                        app.repair_renewed(repair_data);
                         if let Some(undo) = &mut app.undo {
                             undo.message.clone_from(&app.message);
                         }
@@ -509,13 +513,20 @@ impl App {
         let work = Work::new("Undoing the last change", path.clone(), move |job| {
             // First, because it can ask for a password and start again.
             let (rows, indexed) = list_with_index(&copy, job)?;
-            quarkfold_engine::undo_edit(&path, &copy, &edited)?;
+            let kept = quarkfold_engine::undo_edit(&path, &copy, &edited)?;
             let listing = (rows, indexed, App::archive_stamp(&path));
             Ok(Box::new(move |app, _, _| {
                 if let Some(undo) = app.undo.take() {
                     let back = undo.renames.iter().cloned().map(|(old, new)| (new, old));
                     app.show_again(listing, &back.collect(), &[]);
-                    app.message = "The last change was undone".into();
+                    app.message = match kept {
+                        None => "The last change was undone".into(),
+                        // Another file has its name by now.
+                        Some(records) => format!(
+                            "Undone, but the repair file was kept as {}",
+                            filename(&records)
+                        ),
+                    };
                 }
             }))
         });

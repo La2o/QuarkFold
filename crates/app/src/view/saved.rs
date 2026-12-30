@@ -1,4 +1,5 @@
 use super::*;
+use quarkfold_engine::recovery::Amount;
 use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 
@@ -108,6 +109,9 @@ fn save(path: &Path, app: &App, include: &[bool]) -> io::Result<()> {
         "links": match app.links {
             LinkPolicy::Reject => "reject", LinkPolicy::Skip => "skip", LinkPolicy::Preserve => "preserve",
         },
+        "repair": app.repair.amount().map(|amount| match amount {
+            Amount::Normal => "normal", Amount::Strong => "strong",
+        }),
     }))?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -199,6 +203,15 @@ fn review(app: &mut App, job: &Value) -> Option<()> {
     if !matches!(memory, 0 | 64 | 128 | 256 | 512) {
         return None;
     }
+    // Earlier versions did not save this.
+    let repair = match job.get("repair") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(match value.as_str()? {
+            "normal" => Amount::Normal,
+            "strong" => Amount::Strong,
+            _ => return None,
+        }),
+    };
     let thorough = job["thorough"].as_bool()?;
     let max_cpu = job["max_cpu"].as_bool()?;
 
@@ -211,6 +224,7 @@ fn review(app: &mut App, job: &Value) -> Option<()> {
     app.memory_mib = memory as usize;
     app.thorough = thorough;
     app.max_cpu = max_cpu;
+    app.repair.chosen = repair;
     app.checkpoint = None;
     app.destination = None;
     app.preview = None;
@@ -409,6 +423,7 @@ mod tests {
         app.thorough = true;
         app.max_cpu = true;
         app.links = LinkPolicy::Skip;
+        app.repair.chosen = Some(Amount::Strong);
         let path = definition(dir.path(), "../دفتر");
         assert_eq!(path.parent(), Some(dir.path()));
         save(&path, &app, &[true, false]).unwrap();
@@ -419,11 +434,12 @@ mod tests {
         app.preset = Preset::Fast;
         app.max_cpu = false;
         app.links = LinkPolicy::Reject;
+        app.repair.chosen = None;
         assert_eq!(
             save(&path, &app, &[true, true]).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
-        let job = load(&path).unwrap();
+        let mut job = load(&path).unwrap();
         assert!(!job.to_string().contains("private-"));
         assert!(job.get("password").is_none());
         app.pending.clear();
@@ -434,6 +450,14 @@ mod tests {
         assert_eq!(app.memory_mib, 64);
         assert!(app.protect && app.max_cpu && app.thorough);
         assert!(app.destination.is_none() && app.checkpoint.is_none() && app.running.is_none());
+        assert_eq!(app.repair.amount(), Some(Amount::Strong));
+
+        job["repair"] = json!("huge");
+        assert!(review(&mut app, &job).is_none());
+        // Jobs of earlier versions do not mention it.
+        job.as_object_mut().unwrap().remove("repair");
+        review(&mut app, &job).unwrap();
+        assert_eq!(app.repair.amount(), None);
     }
 
     #[test]

@@ -39,6 +39,11 @@ fn a_damaged_archive_is_restored_from_its_repair_data() -> Result<()> {
         create(&archive, std::slice::from_ref(input), &job).context(name)?;
         let records = recovery::beside(&archive);
         assert_eq!(records.file_name().unwrap(), &*format!("{name}.qfr"));
+        // What a list of the folder shows, before anything opens the file.
+        let listed = fs::read_dir(root.path())?
+            .filter_map(|item| item.ok())
+            .find(|item| item.path() == records);
+        assert!(listed.context("not listed")?.metadata()?.len() > 20_000);
         let size = fs::metadata(&records)?.len();
         assert_eq!(job.repair_data(), Some(RepairData::Saved(size)), "{name}");
 

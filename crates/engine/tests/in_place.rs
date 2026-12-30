@@ -1,5 +1,7 @@
 use quarkfold_engine::{
-    Edits, FileStamp, Job, create, edit, edit_in_place, extract, list, undo_edit,
+    Edits, FileStamp, Job, create, discard_backup, edit, edit_in_place, extract, list,
+    recovery::{self, Amount, RepairData, Verdict},
+    undo_edit,
 };
 use std::{
     fs,
@@ -84,6 +86,153 @@ fn edits_in_place_keep_the_previous_archive_and_can_be_undone() -> Result {
     Ok(())
 }
 
+const FITS: Verdict = Verdict::Undamaged {
+    records_damaged: false,
+};
+
+#[test]
+fn recovery_records_are_renewed_and_stay_with_their_version() -> Result {
+    for (extension, password) in [
+        ("qfold", Some("test password")),
+        ("7z", None),
+        ("zip", None),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let mut job = Job::default();
+        if let Some(password) = password {
+            job.set_password(password.into())?;
+        }
+        let archive = sample(dir.path(), &format!("Photos.{extension}"), &job)?;
+        let backup = archive.with_file_name(format!("Photos - before edit.{extension}"));
+        let [records, kept] = [&archive, &backup].map(|path| recovery::beside(path));
+        recovery::create_with(&archive, &records, Amount::Strong, &job)?;
+        let before = [&archive, &records].map(|path| fs::read(path).unwrap());
+        let stamp = FileStamp::of(&archive)?;
+        edit_in_place(&archive, &backup, &remove("docs/a"), &stamp, &job)?;
+        let size = fs::metadata(&records)?.len();
+        assert_eq!(job.repair_data(), Some(RepairData::Saved(size)));
+        assert_eq!(recovery::belonging(&archive)?, Some(Amount::Strong));
+        assert_eq!(recovery::check(&archive, &records, &job)?, FITS);
+        assert_eq!(recovery::check(&backup, &kept, &job)?, FITS);
+        assert_eq!(files(archive.parent().unwrap())?.len(), 4);
+
+        // The new ones repair the new archive.
+        let good = fs::read(&archive)?;
+        let mut bad = good.clone();
+        let middle = bad.len() / 2;
+        bad[middle] ^= 0xff;
+        let [damaged, repaired] = ["bad", "good"].map(|name| dir.path().join(name));
+        fs::write(&damaged, bad)?;
+        recovery::repair(&damaged, &records, &repaired, &job)?;
+        assert!(fs::read(&repaired)? == good);
+
+        undo_edit(&archive, &backup, &FileStamp::of(&archive)?)?;
+        assert!(before == [&archive, &records].map(|path| fs::read(path).unwrap()));
+        assert_eq!(files(archive.parent().unwrap())?, [&*archive, &*records]);
+
+        let stamp = FileStamp::of(&archive)?;
+        edit_in_place(&archive, &backup, &remove("docs/a"), &stamp, &job)?;
+        discard_backup(&backup, &stamp)?;
+        assert_eq!(files(archive.parent().unwrap())?, [&*archive, &*records]);
+        assert_eq!(recovery::check(&archive, &records, &job)?, FITS);
+    }
+    Ok(())
+}
+
+#[test]
+fn other_files_with_the_name_of_records_stay_untouched() -> Result {
+    let dir = tempfile::tempdir()?;
+    let job = Job::default();
+    let archive = sample(dir.path(), "a.zip", &job)?;
+    let backup = archive.with_file_name("backup.zip");
+    let [records, kept] = [&archive, &backup].map(|path| recovery::beside(path));
+    let other = dir.path().join("other");
+    fs::write(&other, [7; 5000])?;
+    let foreign = dir.path().join("other.qfr");
+    recovery::create(&other, &foreign, &job)?;
+    for bytes in [fs::read(&foreign)?, b"a note".to_vec(), Vec::new()] {
+        fs::write(&records, &bytes)?;
+        fs::write(&kept, &bytes)?;
+        assert_eq!(recovery::belonging(&archive)?, None);
+        let old = FileStamp::of(&archive)?;
+        edit_in_place(&archive, &backup, &remove("docs/a"), &old, &job)?;
+        assert_eq!(job.repair_data(), None);
+        undo_edit(&archive, &backup, &FileStamp::of(&archive)?)?;
+        edit_in_place(&archive, &backup, &remove("docs/a"), &old, &job)?;
+        discard_backup(&backup, &old)?;
+        assert_eq!(files(archive.parent().unwrap())?.len(), 3);
+        assert!(fs::read(&records)? == bytes && fs::read(&kept)? == bytes);
+        fs::remove_file(&archive)?;
+        sample(dir.path(), "a.zip", &job)?;
+    }
+
+    // The place for the present records is taken.
+    fs::remove_file(&records)?;
+    recovery::create(&archive, &records, &job)?;
+    let before = fs::read(&archive)?;
+    let stamp = FileStamp::of(&archive)?;
+    let error = edit_in_place(&archive, &backup, &remove("docs/a"), &stamp, &job).unwrap_err();
+    assert!(format!("{error:#}").contains("backup.zip.qfr"), "{error:#}");
+    assert!(fs::read(&archive)? == before && fs::read(&kept)?.is_empty());
+    assert_eq!(files(archive.parent().unwrap())?.len(), 3);
+    Ok(())
+}
+
+#[test]
+fn old_records_are_replaced_by_new_ones() -> Result {
+    let dir = tempfile::tempdir()?;
+    let job = Job::default();
+    let archive = sample(dir.path(), "a.zip", &job)?;
+    let backup = archive.with_file_name("backup.zip");
+    let [records, kept] = [&archive, &backup].map(|path| recovery::beside(path));
+    // The start is all that tells whose records of version 1 these are.
+    let mut old = b"QFR1\r\n\x1a\n".to_vec();
+    old.extend(fs::metadata(&archive)?.len().to_le_bytes());
+    fs::write(&records, &old)?;
+    let stamp = FileStamp::of(&archive)?;
+    edit_in_place(&archive, &backup, &remove("docs/a"), &stamp, &job)?;
+    assert_eq!(recovery::check(&archive, &records, &job)?, FITS);
+    assert!(fs::read(&kept)? == old);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn records_in_use_stop_the_edit_before_anything_changes() -> Result {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir()?;
+    let job = Job::default();
+    let archive = sample(dir.path(), "a.zip", &job)?;
+    let backup = archive.with_file_name("backup.zip");
+    let [records, kept] = [&archive, &backup].map(|path| recovery::beside(path));
+    recovery::create(&archive, &records, &job)?;
+    let stamp = FileStamp::of(&archive)?;
+    // Others may read and write, but not delete.
+    let hold = |path: &Path| fs::File::options().read(true).share_mode(3).open(path);
+    let open = hold(&records)?;
+    let error = edit_in_place(&archive, &backup, &remove("docs/a"), &stamp, &job).unwrap_err();
+    assert!(format!("{error:#}").contains("a.zip.qfr"), "{error:#}");
+    assert_eq!(files(archive.parent().unwrap())?, [&*archive, &*records]);
+    assert_eq!(FileStamp::of(&archive)?, stamp);
+    drop(open);
+
+    edit_in_place(&archive, &backup, &remove("docs/a"), &stamp, &job)?;
+    let edited = FileStamp::of(&archive)?;
+    for held in [&records, &kept] {
+        let open = hold(held)?;
+        assert!(undo_edit(&archive, &backup, &edited).is_err());
+        drop(open);
+        assert_eq!(files(archive.parent().unwrap())?.len(), 4);
+        assert_eq!(recovery::check(&archive, &records, &job)?, FITS);
+    }
+    let open = hold(&kept)?;
+    assert!(discard_backup(&backup, &stamp).is_err());
+    drop(open);
+    discard_backup(&backup, &stamp)?;
+    assert_eq!(files(archive.parent().unwrap())?, [&*archive, &*records]);
+    Ok(())
+}
+
 #[test]
 fn refused_edits_leave_the_archive_and_no_other_file() -> Result {
     let dir = tempfile::tempdir()?;
@@ -119,6 +268,18 @@ fn refused_edits_leave_the_archive_and_no_other_file() -> Result {
         "{error}"
     );
     assert_eq!(files(folder)?, [&*archive]);
+    // So is one that leaves no room for the ending of the records.
+    let records = recovery::beside(&archive);
+    recovery::create(&archive, &records, &job)?;
+    let long = folder.join("x".repeat(253));
+    let error = edit_in_place(&archive, &long, &remove("docs/x"), &stamp, &job).unwrap_err();
+    let error = format!("{error:#}");
+    assert!(
+        error.contains("Cannot keep the previous recovery records as"),
+        "{error}"
+    );
+    assert_eq!(files(folder)?, [&*archive, &*records]);
+    fs::remove_file(&records)?;
 
     let normal = fs::metadata(&archive)?.permissions();
     let mut protected = normal.clone();

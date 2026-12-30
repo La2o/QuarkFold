@@ -1,5 +1,5 @@
 use super::*;
-use quarkfold_engine::{recovery::Amount, volumes};
+use quarkfold_engine::volumes;
 
 #[test]
 fn tools_fit_in_both_themes_at_minimum_size() {
@@ -50,6 +50,9 @@ fn tools_fit_in_both_themes_at_minimum_size() {
             let _ = render();
             let _ = render();
             let out = render();
+            if mode >= 4 {
+                visible_label(&out, "Strong, about 10% extra. Repairs larger damage.");
+            }
             assert!(out.shapes.iter().any(|s| matches!(&s.shape,
                 Shape::Text(t) if t.galley.text()==label && viewport.contains(t.pos) && viewport.contains(t.pos + t.galley.size())
             )), "missing or clipped {label}");
@@ -206,6 +209,7 @@ impl App {
         }
         if !self.parts_dialog {
             self.checksums.close();
+            self.repair.tool = Default::default();
         }
     }
 
@@ -215,6 +219,7 @@ impl App {
         if records.is_none() {
             ui.strong(tr(ui.ctx(), "Prepare for damage"));
             ui.label(tr(ui.ctx(), "Create a .qfr file while the original is healthy. Keep it private and separate. Recovery records can reveal file contents."));
+            repair::amounts(ui, &mut self.repair.tool);
             if primary(ui, "Create recovery records…")
                 && let Some(source) = file.map(Path::to_owned).or_else(|| {
                     FileDialog::new()
@@ -232,14 +237,14 @@ impl App {
                     out.as_mut_os_string().push(".qfr");
                 }
                 self.parts_dialog = false;
-                self.start(ctx, Task::Recovery(source, out, Amount::Normal));
+                self.start(ctx, Task::Recovery(source, out, self.repair.tool));
             }
             ui.add_space(6.);
             ui.separator();
             ui.add_space(6.);
         }
         ui.strong(tr(ui.ctx(), "Repair a damaged file"));
-        ui.label(tr(ui.ctx(), "New records repair one damaged stretch of up to about 2.5% of the file, or a limited number of separate spots. Older .qfr files repair one 1 MiB chunk in each 64 MiB."));
+        ui.label(tr(ui.ctx(), "Older .qfr files work too, but repair less."));
         ui.label(if records.is_some() {
             tr(ui.ctx(), "Choose the damaged file that matches these recovery records. QuarkFold saves a new copy.")
         } else {

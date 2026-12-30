@@ -4,6 +4,7 @@
 //! The foreground browser remains independent.
 use super::completion::Report;
 use super::*;
+use quarkfold_engine::recovery::RepairData;
 use std::{collections::VecDeque, sync::atomic::Ordering::Relaxed};
 
 /// What a waiting job will do.
@@ -463,6 +464,12 @@ impl Queue {
                         report.push_str("Showing the first 20 skipped links.");
                     }
                     report
+                };
+                let detail = match r.job.repair_data() {
+                    Some(RepairData::Failed(reason)) => {
+                        format!("{}\n{detail}", repair::missing(&reason))
+                    }
+                    _ => detail,
                 };
                 self.record(path.clone(), Outcome::Created, detail);
                 self.history[0].report = Some(completion.report(&path, s, elapsed, &r.job));

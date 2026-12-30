@@ -36,7 +36,7 @@ pub(crate) struct Editor {
     /// The archive is QFold v6, so the engine copies unchanged blocks.
     copies: bool,
     bytes: u64,
-    /// Recovery records beside the archive. They only fit the present one.
+    /// Recovery records beside the archive that fit it.
     records: Option<String>,
     /// What to know about an edit of a protected archive.
     protected: Option<&'static str>,
@@ -138,15 +138,13 @@ impl Editor {
             let mut above = name.match_indices('/').map(|(n, _)| &name[..n]);
             names.contains(name) || above.any(|folder| names.contains(folder))
         };
-        let mut records = path.to_owned();
-        records.as_mut_os_string().push(".qfr");
         let (folder, name) = chosen.first().map_or(("", ""), |e| parts(&e.name));
         Self {
             archive: path.to_owned(),
             format,
             copies: quarkfold_engine::is_v6(path),
             bytes: fs::metadata(path).map_or(0, |meta| meta.len()),
-            records: records.is_file().then(|| filename(&records)),
+            records: repair::records(path).map(|records| filename(&records)),
             protected: None,
             selected: chosen.iter().map(|e| e.name.clone()).collect(),
             folders: chosen.iter().any(|e| e.dir),
@@ -422,7 +420,11 @@ impl Editor {
             }
         }
         if self.left_out {
-            let text = "The open archive and its previous version are left out.";
+            let text = if self.records.is_some() {
+                "The open archive, its previous version and their repair files are left out."
+            } else {
+                "The open archive and its previous version are left out."
+            };
             note(ui, tr(ctx, text), 13., c.muted);
             ui.add_space(4.);
         }
@@ -576,6 +578,9 @@ impl App {
             .then(|| protected_notice(format, self.archive_indexed));
         let copy = self.undo.as_ref().map(|undo| in_place::real(undo.copy()));
         editor.own.extend(copy);
+        let own = editor.own.iter();
+        let records: Vec<_> = own.filter_map(|file| repair::records(file)).collect();
+        editor.own.extend(records);
         editor.mode = mode;
         editor.direct = direct;
         editor.target.clone_from(&folder);

@@ -960,6 +960,7 @@ impl App {
             });
             if response.should_close() {
                 self.error = None;
+                self.repair.error_closed();
             } else if extract && let Some(archive) = self.take_blocked() {
                 self.choose_extraction(ctx, archive);
             }
@@ -1201,8 +1202,9 @@ impl App {
                     } else if ui.add_enabled_ui(allowed, |ui| primary(ui, "Analyze files")).inner {
                         self.start(ctx, Task::Analyze(self.pending.clone()));
                     }
-                    if ui.add_enabled(!self.separate.is_on() && !self.protect && self.links != LinkPolicy::Preserve, Button::new(tr(ui.ctx(),"Compare formats")))
-                        .on_disabled_hover_text(tr(ctx, "Turn off password protection and link preservation to compare across formats."))
+                    let repair = self.repair.amount().is_some();
+                    if ui.add_enabled(!repair && !self.separate.is_on() && !self.protect && self.links != LinkPolicy::Preserve, Button::new(tr(ui.ctx(),"Compare formats")))
+                        .on_disabled_hover_text(tr(ctx, if repair {"Turn off repair data to compare across formats."} else {"Turn off password protection and link preservation to compare across formats."}))
                         .on_hover_text(tr(ctx, "Compare seven or ten formats and keep the smallest plus ZIP."))
                         .clicked() {
                         let files = std::mem::take(&mut self.pending);
