@@ -44,7 +44,7 @@ impl Picker {
 
     // Match the main browser's root filtering. Do not canonicalize a path
     // here, since the engine still needs to apply the chosen link policy.
-    fn roots(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    pub(super) fn roots(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
         let mut seen = BTreeSet::new();
         paths.retain(|p| seen.insert(p.clone()));
         paths.retain(|p| !p.ancestors().skip(1).any(|a| seen.contains(a)));

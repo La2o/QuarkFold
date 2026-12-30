@@ -1,14 +1,78 @@
 //! Session-only queue for archive creation. Waiting jobs keep paths and
-//! settings, never passwords. The foreground browser remains independent.
+//! settings, never passwords. Only a group of archives that were added together
+//! keeps the one that was entered for all of them, until the last one has ended.
+//! The foreground browser remains independent.
 use super::completion::Report;
 use super::*;
 use std::{collections::VecDeque, sync::atomic::Ordering::Relaxed};
 
+/// What a waiting job will do.
+enum Order {
+    Create(Vec<PathBuf>, PathBuf),
+}
+
+impl Order {
+    /// The file that it writes.
+    fn path(&self) -> &Path {
+        let Self::Create(_, path) = self;
+        path
+    }
+
+    fn task(self) -> Task {
+        let Self::Create(inputs, path) = self;
+        Task::Create(inputs, path)
+    }
+}
+
 struct Waiting {
-    inputs: Vec<PathBuf>,
-    path: PathBuf,
+    order: Order,
     job: Job,
     protected: bool,
+    group: Option<u32>,
+}
+
+/// Archives that were added together. One that fails does not stop the others.
+struct Group {
+    number: u32,
+    folder: PathBuf,
+    total: usize,
+    created: usize,
+    failed: usize,
+    cancelled: usize,
+    /// Entered once for all of them. Wiped when the last one has ended.
+    password: Option<Zeroizing<String>>,
+    /// The newest archive. Only the last one gets into the recent list, because
+    /// a large group would push everything else out.
+    last: Option<PathBuf>,
+}
+
+impl Group {
+    fn ended(&self) -> usize {
+        self.created + self.failed + self.cancelled
+    }
+
+    fn runs(&self) -> bool {
+        self.ended() < self.total
+    }
+
+    /// Which of its archives is next or being made.
+    fn position(&self, ctx: &Context) -> String {
+        let (n, total) = (self.ended() + 1, self.total);
+        locale::render(ctx, "{0} of {1}", &[&n.to_string(), &total.to_string()])
+    }
+
+    fn results(&self, ui: &mut Ui, c: Palette) {
+        for (count, text, color) in [
+            (self.created, "{0} created", c.green),
+            (self.failed, "{0} failed", c.amber),
+            (self.cancelled, "{0} cancelled", c.muted),
+        ] {
+            if count > 0 {
+                let text = locale::render(ui.ctx(), text, &[&count.to_string()]);
+                ui.colored_label(color, text);
+            }
+        }
+    }
 }
 
 enum Outcome {
@@ -24,11 +88,27 @@ struct Retry {
     protected: bool,
 }
 struct Record {
+    group: Option<u32>,
     retry: Option<Retry>,
     report: Option<Report>,
     path: PathBuf,
     outcome: Outcome,
     detail: String,
+}
+
+impl Record {
+    /// A failure in a group that was not tried again. Among many good archives
+    /// nobody would miss this one, so it stays visible.
+    fn unsolved(&self) -> bool {
+        self.group.is_some() && self.retry.is_some() && matches!(self.outcome, Outcome::Failed)
+    }
+}
+
+/// What was pressed in a row of the history.
+enum Action {
+    Reveal,
+    Summary,
+    Retry,
 }
 
 #[derive(Default, PartialEq)]
@@ -52,6 +132,13 @@ pub(crate) struct Queue {
     pub(super) active: Option<Running>,
     waiting: VecDeque<Waiting>,
     history: VecDeque<Record>,
+    /// The newest one first.
+    groups: VecDeque<Group>,
+    last_group: u32,
+    /// The group of the job that runs or asks for its password.
+    current: Option<u32>,
+    /// The next archive of a group stays in the small window too.
+    compact: bool,
     page: Page,
     pub(super) prompting: bool,
     close: Close,
@@ -68,9 +155,10 @@ impl Queue {
     }
 
     pub(super) fn reserved(&self, path: &Path) -> bool {
+        let folded = separate::folded(path);
         let same = |other: &Path| {
             if cfg!(windows) {
-                path.as_os_str().eq_ignore_ascii_case(other.as_os_str())
+                folded == separate::folded(other)
             } else {
                 path == other
             }
@@ -79,7 +167,16 @@ impl Queue {
             .as_ref()
             .and_then(|r| r.archive.as_deref())
             .is_some_and(same)
-            || self.waiting.iter().any(|w| same(&w.path))
+            || self.waiting.iter().any(|w| same(w.order.path()))
+    }
+
+    /// Whether a new archive needs another name. With `repair`, the file beside
+    /// it has to be free as well.
+    pub(super) fn taken(&self, path: &Path, repair: bool) -> bool {
+        let exists = |path: &Path| fs::symlink_metadata(path).is_ok();
+        exists(path)
+            || (repair && exists(&quarkfold_engine::recovery::beside(path)))
+            || self.reserved(path)
     }
 
     pub(crate) fn enqueue(
@@ -97,12 +194,77 @@ impl Queue {
             ));
         }
         self.waiting.push_back(Waiting {
-            inputs,
-            path,
+            order: Order::Create(inputs, path),
             job,
             protected,
+            group: None,
         });
         Ok(())
+    }
+
+    /// Archives in `folder` that belong together. None of the names is taken.
+    pub(super) fn enqueue_group(
+        &mut self,
+        folder: PathBuf,
+        jobs: Vec<(Vec<PathBuf>, PathBuf, Job)>,
+        protected: bool,
+    ) {
+        self.last_group += 1;
+        let number = self.last_group;
+        self.groups.push_front(Group {
+            number,
+            folder,
+            total: jobs.len(),
+            created: 0,
+            failed: 0,
+            cancelled: 0,
+            password: None,
+            last: None,
+        });
+        // One that still works needs its password and its counts.
+        let mut ended = 0;
+        self.groups.retain(|group| {
+            ended += usize::from(!group.runs());
+            group.runs() || ended <= 50
+        });
+        for (inputs, path, job) in jobs {
+            debug_assert!(!job.has_password());
+            self.waiting.push_back(Waiting {
+                order: Order::Create(inputs, path),
+                job,
+                protected,
+                group: Some(number),
+            });
+        }
+    }
+
+    fn group(&mut self, number: Option<u32>) -> Option<&mut Group> {
+        self.groups.iter_mut().find(|g| Some(g.number) == number)
+    }
+
+    /// Cancel what a group still has to do. Finished archives stay.
+    fn cancel_group(&mut self, number: u32) {
+        let before = self.waiting.len();
+        self.waiting.retain(|w| w.group != Some(number));
+        let removed = before - self.waiting.len();
+        if let Some(group) = self.group(Some(number)) {
+            group.cancelled += removed;
+        }
+        if self.current == Some(number)
+            && let Some(r) = &self.active
+        {
+            r.job.cancel();
+        }
+    }
+
+    /// Forget the password of a group that has ended. Returns its last archive.
+    fn settle(&mut self) -> Option<PathBuf> {
+        let mut last = None;
+        for group in self.groups.iter_mut().filter(|g| !g.runs()) {
+            group.password = None;
+            last = last.or(group.last.take());
+        }
+        last
     }
 
     fn record(&mut self, path: PathBuf, outcome: Outcome, detail: String) {
@@ -110,13 +272,22 @@ impl Queue {
             path,
             outcome,
             detail,
+            group: None,
             retry: None,
             report: None,
         });
-        self.history.truncate(50);
+        let mut others = 0;
+        self.history.retain(|record| {
+            others += usize::from(!record.unsolved());
+            record.unsolved() || others <= 50
+        });
     }
 
     pub(crate) fn record_attempt(&mut self, r: Running, reason: String) {
+        self.attempt(r, reason, None);
+    }
+
+    fn attempt(&mut self, r: Running, reason: String, group: Option<u32>) {
         let path = r.archive.expect("creation has a destination");
         let cancelled = r.job.cancelled.load(Relaxed);
         let (outcome, detail) = if cancelled {
@@ -125,6 +296,14 @@ impl Queue {
             (Outcome::Failed, reason)
         };
         self.record(path, outcome, detail);
+        if let Some(group) = self.group(group) {
+            if cancelled {
+                group.cancelled += 1;
+            } else {
+                group.failed += 1;
+            }
+        }
+        self.history[0].group = group;
         self.history[0].retry = Some(Retry {
             inputs: r.creation_inputs,
             options: r.job.options,
@@ -139,7 +318,17 @@ impl Queue {
             .retry
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Already retried"))?;
-        let path = record.path.clone();
+        let mut path = record.path.clone();
+        // Nobody chose the name of an archive in a group, so it can change.
+        let repair = retry.options.repair.is_some();
+        if record.group.is_some()
+            && self.taken(&path, repair)
+            && let Some(folder) = path.parent()
+        {
+            let ending = Format::for_creation(&path)?.ext();
+            let taken = |path: &Path| self.taken(path, repair);
+            path = separate::plan_names(&retry.inputs, folder, ending, taken).remove(0);
+        }
         anyhow::ensure!(!self.reserved(&path), "Already creating {}", path.display());
         anyhow::ensure!(
             !path.try_exists()?,
@@ -153,20 +342,33 @@ impl Queue {
         if let Some(cache) = &retry.checkpoint {
             job.use_checkpoints(cache)?;
         }
-        let retry = self.history[index].retry.take().unwrap();
+        let record = &mut self.history[index];
+        let retry = record.retry.take().unwrap();
+        let (number, failed) = (record.group, matches!(record.outcome, Outcome::Failed));
+        if let Some(group) = self.group(number) {
+            if failed {
+                group.failed -= 1;
+            } else {
+                group.cancelled -= 1;
+            }
+        }
         self.waiting.push_back(Waiting {
-            inputs: retry.inputs,
-            path,
+            order: Order::Create(retry.inputs, path),
             job,
             protected: retry.protected,
+            group: number,
         });
         Ok(())
     }
 
     fn cancel_waiting(&mut self, index: usize) {
         if let Some(item) = self.waiting.remove(index) {
+            if let Some(group) = self.group(item.group) {
+                group.total -= 1;
+            }
+            self.groups.retain(|g| g.total > 0);
             self.record(
-                item.path,
+                item.order.path().to_owned(),
                 Outcome::Cancelled,
                 "Removed before starting".into(),
             );
@@ -175,12 +377,24 @@ impl Queue {
 
     /// The password of a new archive was entered. Only a group of archives may
     /// keep it, for its other members. Waiting jobs have none.
-    pub(super) fn password_entered(&mut self, _: &Task, _: &Zeroizing<String>) {}
+    pub(super) fn password_entered(&mut self, _: &Task, password: &Zeroizing<String>) {
+        if let Some(group) = self.group(self.current) {
+            group.password = Some(password.clone());
+        }
+    }
 
     pub(super) fn cancel_prompt(&mut self, task: Task) {
         self.prompting = false;
         if let Task::Create(_, path) = task {
             self.record(path, Outcome::Cancelled, "Password prompt cancelled".into());
+            self.history[0].group = self.current;
+        }
+        // The question was for the whole group.
+        if let Some(number) = self.current.take() {
+            self.cancel_group(number);
+            if let Some(group) = self.group(Some(number)) {
+                group.cancelled += 1;
+            }
         }
     }
 
@@ -216,8 +430,13 @@ impl Queue {
             Ok(result) => result,
         };
         let r = self.active.take()?;
+        let number = self.current.take();
         let elapsed = r.elapsed();
-        if self.page == Page::Details {
+        // The views of a job go on with the next archive of its group.
+        let more = !self.hold && self.waiting.front().is_some_and(|w| w.group == number);
+        let more = more && number.is_some();
+        self.compact = more && r.compact;
+        if self.page == Page::Details && !more {
             self.page = Page::Jobs;
         }
         let reason = match result {
@@ -247,18 +466,28 @@ impl Queue {
                 };
                 self.record(path.clone(), Outcome::Created, detail);
                 self.history[0].report = Some(completion.report(&path, s, elapsed, &r.job));
-                return Some(path);
+                self.history[0].group = number;
+                let Some(group) = self.group(number) else {
+                    return Some(path);
+                };
+                group.created += 1;
+                group.last = Some(path);
+                return None;
             }
             Err(e) => format!("{e:#}"),
             _ => "Unexpected archive result".into(),
         };
-        self.record_attempt(r, reason);
+        self.attempt(r, reason, number);
         None
     }
 
     pub(super) fn panel(&mut self, ctx: &Context, c: Palette) {
-        if !self.busy() && self.history.is_empty() {
+        if !self.busy() && self.history.is_empty() && self.groups.is_empty() {
             return;
+        }
+        let position = self.group(self.current).map(|g| g.position(ctx));
+        if let (Some(r), Some(position)) = (&mut self.active, position) {
+            r.detail = position;
         }
         TopBottomPanel::bottom("creation-status")
             .show_separator_line(false)
@@ -299,7 +528,10 @@ impl Queue {
                             "Creating"
                         };
                         ui.colored_label(color, tr(ctx, phase));
-                        let name = r.archive.as_deref().map(filename).unwrap_or_default();
+                        let mut name = r.archive.as_deref().map(filename).unwrap_or_default();
+                        if !r.detail.is_empty() {
+                            name = format!("{}   ·   {name}", r.detail);
+                        }
                         let width = (ui.available_width() - 475.).max(64.);
                         ui.allocate_ui(vec2(width, 24.), |ui| {
                             ui.add(Label::new(&name).truncate()).on_hover_text(&name);
@@ -337,6 +569,11 @@ impl Queue {
                         }
                     } else if self.prompting || waiting != 0 {
                         ui.colored_label(c.amber, tr(ui.ctx(), "Waiting to start"));
+                    } else if let Some(group) = self.latest_group() {
+                        group.results(ui, c);
+                        let folder = group.folder.display().to_string();
+                        ui.add(Label::new(filename(&group.folder)).truncate())
+                            .on_hover_text(folder);
                     } else if let Some(last) = self.history.front() {
                         let (label, color) = last.outcome.label(c);
                         ui.colored_label(color, tr(ui.ctx(), label));
@@ -352,6 +589,15 @@ impl Queue {
         if let Some(r) = &mut self.active {
             compact::show(ctx, r, c);
         }
+    }
+
+    /// The group that ended last, if no other job came after it.
+    fn latest_group(&self) -> Option<&Group> {
+        let number = match self.history.front() {
+            Some(record) => record.group?,
+            None => self.groups.front()?.number,
+        };
+        self.groups.iter().find(|g| g.number == number)
     }
 }
 
@@ -393,6 +639,9 @@ fn dashboard(ui: &mut Ui, r: &mut Running, c: Palette) -> bool {
                     p.phase
                 };
                 ui.colored_label(color, tr(ui.ctx(), state));
+                if !r.detail.is_empty() {
+                    ui.colored_label(c.muted, &r.detail);
+                }
                 if let Some(path) = &r.archive {
                     ui.add(Label::new(RichText::new(filename(path)).strong()).truncate())
                         .on_hover_text(path.display().to_string());
@@ -527,6 +776,8 @@ impl App {
     fn cancel_all(&mut self) {
         self.queue.close = Close::Cancelling;
         self.queue.waiting.clear();
+        self.queue.groups.clear();
+        self.queue.current = None;
         self.queue.prompting = false;
         self.password_prompt = None;
         self.secret = None;
@@ -587,7 +838,8 @@ impl App {
     }
 
     pub(crate) fn poll_queue(&mut self, ctx: &Context) {
-        if let Some(path) = self.queue.finish(ctx, &mut self.completion) {
+        let single = self.queue.finish(ctx, &mut self.completion);
+        for path in single.into_iter().chain(self.queue.settle()) {
             self.remember(&path);
         }
         if self.queue.waiting.is_empty() {
@@ -601,17 +853,24 @@ impl App {
         {
             return;
         }
-        if self.queue.waiting[0].protected && !self.browser_ready() {
+        let next = &self.queue.waiting[0];
+        let (protected, number) = (next.protected, next.group);
+        let known = self.queue.group(number).and_then(|g| g.password.clone());
+        if protected && known.is_none() && !self.browser_ready() {
             return;
         }
         let item = self.queue.waiting.pop_front().unwrap();
-        let task = Task::Create(item.inputs, item.path);
-        let job = item.job;
-        if item.protected {
+        let (task, mut job) = (item.order.task(), item.job);
+        self.queue.current = number;
+        // Without the password in the job, it asks. It never goes on without one.
+        let set = known.is_some_and(|known| job.set_password(known.to_string()).is_ok());
+        if protected && !set {
             self.queue.prompting = true;
             self.password_prompt = Some(PasswordPrompt::new(task, job, false));
         } else {
-            self.queue.active = Some(Running::start(ctx, task, job));
+            let mut run = Running::start(ctx, task, job);
+            run.compact = std::mem::take(&mut self.queue.compact);
+            self.queue.active = Some(run);
         }
         ctx.request_repaint();
     }
@@ -628,9 +887,7 @@ impl App {
             }
             return;
         }
-        let mut reveal = None;
-        let mut summary = None;
-        let mut retry = None;
+        let mut pressed = None;
         let response = dialog(ctx, "background-jobs", c).show(ctx, |ui| {
             ui.set_width(572.);
             rtl::row(ui, |ui| {
@@ -657,11 +914,34 @@ impl App {
                 ui.colored_label(c.muted, tr(ui.ctx(),"Use Add to start another archive. History lasts until you close QuarkFold."));
             }
             let mut remove = None;
+            let mut cancel = None;
             ScrollArea::vertical()
                 .id_salt("jobs-list")
                 .auto_shrink([false, true])
                 .max_height((ctx.content_rect().height() - if q.active.is_some() { 345. } else { 205. }).max(76.))
                 .show(ui, |ui| {
+                    for group in &q.groups {
+                        rtl::row(ui, |ui| {
+                            if group.runs() {
+                                ui.strong(group.position(ctx));
+                            }
+                            group.results(ui, c);
+                            let folder = locale::render(ctx, "Separate archives in {0}", &[&filename(&group.folder)]);
+                            let folder = RichText::new(folder).color(c.muted);
+                            let stop = outcome::before(ui, folder, &group.folder, |ui| {
+                                group.runs() && ui.small_button(tr(ctx, "Cancel all")).clicked()
+                            });
+                            if stop {
+                                cancel = Some(group.number);
+                            }
+                        });
+                        for (i, record) in q.history.iter().enumerate() {
+                            if record.unsolved() && record.group == Some(group.number) {
+                                pressed = history_row(ui, record, c).map(|a| (i, a)).or(pressed.take());
+                            }
+                        }
+                        ui.separator();
+                    }
                     if !q.waiting.is_empty() {
                         section(ui, "WAITING");
                     }
@@ -674,77 +954,104 @@ impl App {
                             if item.protected {
                                 ui.colored_label(c.amber, tr(ui.ctx(),"Password"));
                             }
-                            ui.add(Label::new(filename(&item.path)).truncate())
-                                .on_hover_text(item.path.display().to_string());
+                            ui.add(Label::new(filename(item.order.path())).truncate())
+                                .on_hover_text(item.order.path().display().to_string());
                         });
                     }
-                    if !q.history.is_empty() {
+                    // What a group shows is not repeated.
+                    let shown = |record: &Record| {
+                        record.unsolved() && q.groups.iter().any(|g| Some(g.number) == record.group)
+                    };
+                    let mut recent = q.history.iter().enumerate().filter(|(_, r)| !shown(r)).peekable();
+                    if recent.peek().is_some() {
                         section(ui, "RECENT JOBS");
                     }
-                    for (i, record) in q.history.iter().enumerate() {
-                        rtl::row(ui, |ui| {
-                            let (label, color) = record.outcome.label(c);
-                            ui.colored_label(color,tr(ui.ctx(),label));
-                            if matches!(record.outcome, Outcome::Created)
-                                && ui.small_button(tr(ui.ctx(),"Show file")).clicked()
-                            {
-                                reveal = Some(record.path.clone());
-                            }
-                            if let Some(report) = record.report
-                                && ui.small_button(tr(ui.ctx(),"Summary")).clicked()
-                            {
-                                summary = Some((record.path.clone(), report));
-                            }
-                            if record.retry.is_some() && ui.small_button(tr(ui.ctx(),"Retry"))
-                                .on_hover_text(tr(ui.ctx(), "Queue a new attempt with the same settings and current source files. Protected jobs ask for a password again."))
-                                .clicked() {
-                                retry = Some(i);
-                            }
-                            ui.add(Label::new(filename(&record.path)).truncate())
-                                .on_hover_text(record.path.display().to_string());
-                        });
-                        let detail = messages::translate(ctx, &record.detail);
-                        let detail = rtl::wrap(ui, &detail, FontId::proportional(13.));
-                        ui.add(Label::new(RichText::new(detail).size(13.).color(c.muted)).wrap());
+                    for (i, record) in recent {
+                        pressed = history_row(ui, record, c).map(|a| (i, a)).or(pressed.take());
                         ui.separator();
                     }
                 });
             if let Some(index) = remove {
                 q.cancel_waiting(index);
             }
+            if let Some(number) = cancel {
+                q.cancel_group(number);
+                ctx.request_repaint();
+            }
             action_row(ui, |ui| {
                 if primary(ui, "Close") {
                     q.page = Page::Hidden;
                 }
-                if !q.history.is_empty()
+                if (!q.history.is_empty() || q.groups.iter().any(|g| !g.runs()))
                     && ui
                         .button(tr(ui.ctx(),"Clear history"))
                         .on_hover_text(tr(ui.ctx(), "Leave completed files on disk"))
                         .clicked()
                 {
                     q.history.clear();
+                    q.groups.retain(Group::runs);
                     if !q.busy() {
                         q.page = Page::Hidden;
                     }
                 }
             });
         });
-        if let Some(index) = retry {
-            if let Err(e) = q.retry(index) {
-                self.error = Some(format!("{e:#}"));
+        let Some((index, action)) = pressed else {
+            if response.should_close() {
+                q.page = Page::Hidden;
             }
-            ctx.request_repaint();
-        }
-        if response.should_close() || reveal.is_some() || summary.is_some() {
-            q.page = Page::Hidden;
-        }
-        if let Some((path, report)) = summary {
-            self.completion.open(path, report);
-        }
-        if let Some(path) = reveal {
-            self.reveal(&path);
+            return;
+        };
+        let record = &q.history[index];
+        match action {
+            Action::Retry => {
+                if let Err(e) = q.retry(index) {
+                    self.error = Some(format!("{e:#}"));
+                }
+                ctx.request_repaint();
+            }
+            Action::Summary => {
+                if let Some(report) = record.report {
+                    self.completion.open(record.path.clone(), report);
+                }
+                q.page = Page::Hidden;
+            }
+            Action::Reveal => {
+                let path = record.path.clone();
+                q.page = Page::Hidden;
+                self.reveal(&path);
+            }
         }
     }
+}
+
+fn history_row(ui: &mut Ui, record: &Record, c: Palette) -> Option<Action> {
+    let ctx = &ui.ctx().clone();
+    let mut pressed = None;
+    rtl::row(ui, |ui| {
+        let (label, color) = record.outcome.label(c);
+        ui.colored_label(color, tr(ctx, label));
+        if matches!(record.outcome, Outcome::Created)
+            && ui.small_button(tr(ctx, "Show file")).clicked()
+        {
+            pressed = Some(Action::Reveal);
+        }
+        if record.report.is_some() && ui.small_button(tr(ctx, "Summary")).clicked() {
+            pressed = Some(Action::Summary);
+        }
+        if record.retry.is_some() && ui.small_button(tr(ctx, "Retry"))
+            .on_hover_text(tr(ctx, "Queue a new attempt with the same settings and current source files. Protected jobs ask for a password again."))
+            .clicked()
+        {
+            pressed = Some(Action::Retry);
+        }
+        ui.add(Label::new(filename(&record.path)).truncate())
+            .on_hover_text(record.path.display().to_string());
+    });
+    let detail = messages::translate(ctx, &record.detail);
+    let detail = rtl::wrap(ui, &detail, FontId::proportional(13.));
+    ui.add(Label::new(RichText::new(detail).size(13.).color(c.muted)).wrap());
+    pressed
 }
 
 #[cfg(test)]
