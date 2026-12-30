@@ -24,4 +24,5 @@ Please check the [latest release](https://github.com/La2o/QuarkFold/releases/lat
 
 - The checksums in a QFold archive detect damage. They [do not authenticate a sender](QFOLD-V6.md).
 - The [v7 research format](QFOLD-V7.md) is a local experiment. Its native decoder is not meant for untrusted files.
+- Passwords that you save with "Remember on this PC" are in the Windows Credential Manager. Windows protects them from other accounts, but any program that runs under your account can read them.
 - Current Windows installers are not signed with a Windows certificate. Compare your download with the [SHA-256 checksums](https://github.com/La2o/QuarkFold/releases/latest/download/SHA256SUMS.txt).

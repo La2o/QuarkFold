@@ -1,10 +1,10 @@
-//! The password of the open archive: asked for once, kept until the archive is
-//! left and never given to another one.
+//! The password of the open archive: asked for once, and used for every task with
+//! it. Trying it on other archives has its tests in `vault.rs`.
 use super::*;
 use quarkfold_engine::{Edits, PasswordRequired, create, extract, list};
 use std::time::Instant;
 
-const PASSWORD: &str = "correct horse";
+pub(super) const PASSWORD: &str = "correct horse";
 
 pub(super) fn frame(app: &mut App, ctx: &Context, events: Vec<Event>) -> FullOutput {
     let input = RawInput {
@@ -48,7 +48,7 @@ pub(super) fn click(app: &mut App, ctx: &Context, label: &str) {
     press(app, ctx, label);
 }
 
-fn press(app: &mut App, ctx: &Context, label: &str) {
+pub(super) fn press(app: &mut App, ctx: &Context, label: &str) {
     let pos = visible_label(&settled(app, ctx), label);
     for pressed in [true, false] {
         frame(
@@ -103,7 +103,7 @@ pub(super) fn shown(output: &FullOutput, text: &str) -> bool {
         .any(|s| matches!(&s.shape, Shape::Text(t) if t.galley.text().contains(text)))
 }
 
-fn locked(password: &str) -> Job {
+pub(super) fn locked(password: &str) -> Job {
     let mut job = Job::default();
     job.set_password(password.into()).unwrap();
     job
@@ -168,7 +168,7 @@ fn protected_archives_can_be_edited_with_one_password() -> anyhow::Result<()> {
             assert!(!copy.exists());
             let output = settled(&mut app, &ctx);
             assert!(shown(&output, "without encryption"));
-            assert!(shown(&output, "until you leave the archive"));
+            assert!(shown(&output, "until you close QuarkFold"));
             enter(&mut app, &ctx, "wrong");
             assert!(!copy.exists() && app.secret.is_none());
             assert!(shown(&settled(&mut app, &ctx), "Incorrect password"));
@@ -249,9 +249,8 @@ fn the_password_stays_until_the_archive_is_left() -> anyhow::Result<()> {
     finish(&mut app, &ctx);
     app.start(&ctx, Task::Test(archive));
     finish(&mut app, &ctx);
-    assert!(app.password_prompt.is_some());
-    enter(&mut app, &ctx, PASSWORD);
-    assert!(app.secret.is_some());
+    // It is remembered, so there is no second question.
+    assert!(app.passed.take().is_some() && app.secret.is_some());
     app.shutdown();
     assert!(app.secret.is_none());
     Ok(())
@@ -282,12 +281,20 @@ fn a_password_that_was_known_is_kept_like_a_typed_one() -> anyhow::Result<()> {
 
 /// ZipCrypto checks one byte of the password. "typo 7" passes that check here
 /// and then fails like a damaged file.
-const ZIPCRYPTO: &[u8] = b"PK\x03\x04\x14\0\x01\0\0\0\0\0!Z\xd6\xe2\xbdR\
+pub(super) const ZIPCRYPTO: &[u8] = b"PK\x03\x04\x14\0\x01\0\0\0\0\0!Z\xd6\xe2\xbdR\
     \x18\0\0\0\x0c\0\0\0\x0b\0\0\0private.txt\
     r\xd1l\xc6\xdf\xaf\xb9\x92[k\x14\xc4\x0e\xf1<\xed\x1e\xbcf\xbcj\xbf.\xff\
     PK\x01\x02\x14\0\x14\0\x01\0\0\0\0\0!Z\xd6\xe2\xbdR\
     \x18\0\0\0\x0c\0\0\0\x0b\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0private.txt\
     PK\x05\x06\0\0\0\0\x01\0\x01\x009\0\0\0A\0\0\0\0\0";
+
+/// The same with three bytes, too few to prove a password.
+pub(super) const TINY: &[u8] = b"PK\x03\x04\x14\0\x01\0\0\0\0\0!Z\xc2A$5\
+    \x0f\0\0\0\x03\0\0\0\x0b\0\0\0private.txt\
+    r\xd1l\xc6\xdf\xaf\xb9\x92[k\x14\xa3\x0f\xcf\x13\
+    PK\x01\x02\x14\0\x14\0\x01\0\0\0\0\0!Z\xc2A$5\
+    \x0f\0\0\0\x03\0\0\0\x0b\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0private.txt\
+    PK\x05\x06\0\0\0\0\x01\0\x01\x009\0\0\08\0\0\0\0\0";
 
 #[test]
 fn a_password_that_did_not_work_is_not_kept() -> anyhow::Result<()> {
@@ -310,7 +317,7 @@ fn a_password_that_did_not_work_is_not_kept() -> anyhow::Result<()> {
 }
 
 #[test]
-fn the_password_is_for_the_open_archive_only() -> anyhow::Result<()> {
+fn a_remembered_password_opens_only_what_it_fits() -> anyhow::Result<()> {
     let (dir, archive, file) = sample("7z")?;
     let other = dir.path().join("other.7z");
     fs::copy(&archive, &other)?;
@@ -318,11 +325,8 @@ fn the_password_is_for_the_open_archive_only() -> anyhow::Result<()> {
     let mut app = open(&ctx, &archive);
     app.start(&ctx, Task::Test(other));
     finish(&mut app, &ctx);
-    assert!(app.passed.is_none() && app.password_prompt.is_some());
-    assert!(shown(&settled(&mut app, &ctx), "only for this operation"));
-    enter(&mut app, &ctx, PASSWORD);
-    assert!(app.passed.take().is_some());
-    assert!(app.secret.is_some());
+    assert!(app.passed.take().is_some() && app.password_prompt.is_none());
+    assert!(app.secret.is_some() && app.archive.as_ref() == Some(&archive));
 
     // An unprotected archive that took the place of the open one stays so.
     fs::remove_file(&archive)?;

@@ -20,10 +20,6 @@ pub(crate) struct Batch {
     links: LinkPolicy,
     /// Folder and choice for links of each archive, once some of them run again.
     choices: Vec<Choice>,
-    /// The last password that worked, for the archives that follow.
-    pub(super) password: Option<Zeroizing<String>>,
-    /// What was entered for this archive, before it is known to be right.
-    entered: Option<Zeroizing<String>>,
 }
 
 type Choice = (Option<PathBuf>, LinkPolicy);
@@ -349,7 +345,6 @@ impl App {
             let folder = extract_beside(&path, &parent, here, job)?;
             let links = job.skipped_links();
             Ok(Box::new(move |app, ctx, cancelled| {
-                app.batch.password = app.batch.entered.take().or(app.batch.password.take());
                 app.extracted_one(ctx, Outcome::Extracted { folder, links }, cancelled);
             }))
         });
@@ -357,8 +352,6 @@ impl App {
         work.options.links = links;
         work.options.memory_mib = self.memory_mib;
         work.waits = true;
-        work.password = self.batch.password.clone();
-        work.entered = Some(|app, password| app.batch.entered = Some(password));
         work.action = "Extract archive";
         // Beside a single archive, Cancel says the same.
         work.decline = (count > 1).then_some(if here { "Skip this archive" } else { "Skip" });
@@ -379,7 +372,6 @@ impl App {
 
     /// Note what became of an archive and go on, unless the user cancelled.
     fn extracted_one(&mut self, ctx: &Context, outcome: Outcome, cancelled: bool) {
-        self.batch.entered = None;
         if !self.batch.here {
             let links = match &outcome {
                 Outcome::Extracted { links, .. } => Some(links.len()),
@@ -400,10 +392,8 @@ impl App {
             return;
         }
         self.message = self.batch.title().into();
-        if !self.batch.here {
-            // Extract here may still need it for another try.
-            self.batch.password = None;
-        } else if self.batch.results.len() == self.batch.archives.len()
+        if self.batch.here
+            && self.batch.results.len() == self.batch.archives.len()
             && self.batch.results.iter().all(
                 |result| matches!(result, Outcome::Extracted { links, .. } if links.is_empty()),
             )
@@ -668,7 +658,7 @@ pub(super) mod tests {
         assert!(shown(&output, "also tries this password"));
         visible_label(&output, "Skip");
         enter(&mut app, &ctx, "wrong");
-        assert!(app.batch.results.is_empty() && app.batch.password.is_none());
+        assert!(app.batch.results.is_empty() && app.vault.session().is_empty());
         assert!(shown(&settled(&mut app, &ctx), "Incorrect password"));
         enter(&mut app, &ctx, "one");
         // The third had the same password, so the next question is for the fourth.
@@ -685,7 +675,7 @@ pub(super) mod tests {
         // A wrong password does not replace the one that worked.
         assert!(app.password_prompt.is_none());
         assert_eq!(text(dir.path(), "f - extracted"), "f.zip");
-        assert!(app.batch.password.is_none() && app.batch.entered.is_none());
+        assert_eq!(app.vault.session(), ["two", "one"]);
         let output = settled(&mut app, &ctx);
         visible_label(&output, "5 of 6 archives extracted");
         assert!(matches!(app.batch.results[4], Outcome::Skipped));

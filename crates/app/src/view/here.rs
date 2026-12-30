@@ -466,16 +466,17 @@ mod tests {
         let files = files.iter().filter(|name| name.ends_with(".txt"));
         assert_eq!(files.count(), 3, "nothing of the last ones");
         center(&still(&mut app, &ctx), "3 of 6 archives extracted");
-        assert_eq!(app.batch.password.as_deref().map(|p| &**p), Some("one"));
+        assert_eq!(app.vault.session(), ["one"]);
         assert!(press(&mut app, &ctx, "Close"));
-        assert!(app.batch.password.is_none() && !app.batch.is_open());
+        assert!(!app.batch.is_open());
+        app.shutdown();
+        assert!(app.vault.session().is_empty());
 
         // For a single archive, Cancel is enough.
         let mut app = small(&ctx, &archives[..1]);
         finish(&mut app, &ctx);
         assert!(!shown(&still(&mut app, &ctx), "Skip this archive"));
         enter(&mut app, &ctx, "one");
-        assert!(app.batch.password.is_none(), "all went well");
         assert!(draw(&mut app, &ctx, vec![]).1);
         Ok(())
     }

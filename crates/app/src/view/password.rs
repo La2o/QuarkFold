@@ -13,6 +13,10 @@ pub(crate) struct PasswordPrompt {
     confirmation: Zeroizing<String>,
     error: Option<&'static str>,
     focus: bool,
+    /// How many remembered passwords do not fit.
+    tried: usize,
+    /// Save it with Windows once it has worked.
+    save: bool,
 }
 
 impl PasswordPrompt {
@@ -25,7 +29,19 @@ impl PasswordPrompt {
             confirmation: Zeroizing::default(),
             error: retry.then_some("Incorrect password or damaged archive. Try again."),
             focus: true,
+            tried: 0,
+            save: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn saves(&self) -> bool {
+        self.save
+    }
+
+    /// The remembered passwords were tried first.
+    pub(super) fn after(self, tried: usize) -> Self {
+        Self { tried, ..self }
     }
 
     fn apply(&mut self) -> Result<(), &'static str> {
@@ -42,8 +58,7 @@ impl PasswordPrompt {
         Ok(())
     }
 
-    /// `kept`: the password stays in memory while the archive is open.
-    fn show(&mut self, ctx: &Context, c: Palette, kept: bool) -> Decision {
+    fn show(&mut self, ctx: &Context, c: Palette, can_save: bool) -> Decision {
         let (path, action) = match &self.task {
             Task::Create(_, path) => (path, "Create encrypted archive"),
             Task::Extract(path, _) => (path, "Extract archive"),
@@ -104,6 +119,15 @@ impl PasswordPrompt {
                 }
                 ui.add_space(6.);
             }
+            if self.tried > 0 {
+                let text = locale::render(
+                    ctx,
+                    "Remembered passwords tried: {0}. None of them fits.",
+                    &[&self.tried.to_string()],
+                );
+                edit::note(ui, &text, 14., c.amber);
+                ui.add_space(6.);
+            }
             ui.label(tr(ui.ctx(),"Password"));
             let first = password_field(ui, SECRET, &mut self.value);
             if std::mem::take(&mut self.focus) {
@@ -126,18 +150,23 @@ impl PasswordPrompt {
             if changed {
                 self.error = None;
             }
+            if can_save && !creating {
+                rtl::row(ui, |ui| {
+                    let label = tr(ctx, "Remember on this PC");
+                    // Go on typing after the click.
+                    self.focus |= ui.checkbox(&mut self.save, label).changed();
+                });
+            }
             ui.add_space(6.);
             if let Some(message) = self.error {
                 ui.colored_label(c.amber,tr(ui.ctx(),message));
             } else {
                 let note = if creating {
                     "Keep your password safe. QuarkFold cannot recover it."
-                } else if let Some(note) = note {
-                    note
-                } else if kept {
-                    "QuarkFold keeps this password in memory until you leave the archive."
+                } else if self.save {
+                    "Saved once it has worked. Windows protects it, but programs that you run can read it."
                 } else {
-                    "QuarkFold uses this password only for this operation."
+                    note.unwrap_or("QuarkFold keeps this password in memory until you close QuarkFold.")
                 };
                 let note = rtl::wrap(ui, tr(ui.ctx(), note), FontId::proportional(13.));
                 ui.label(RichText::new(note).size(13.).color(c.muted));
@@ -193,9 +222,7 @@ impl App {
         let Some(mut prompt) = self.password_prompt.take() else {
             return;
         };
-        let kept = matches!(prompt.task, Task::Open(_))
-            || (prompt.task.reads().is_some() && prompt.task.reads() == self.archive.as_deref());
-        match prompt.show(ctx, c, kept) {
+        match prompt.show(ctx, c, self.vault.can_save()) {
             Decision::Wait => {
                 self.password_prompt = Some(prompt);
                 return;
@@ -217,6 +244,8 @@ impl App {
                 }
             }
             Decision::Start => {
+                let archive = prompt.task.reads();
+                self.vault.typed(archive, &prompt.entered, prompt.save);
                 if let Task::Module(work) = &prompt.task
                     && let Some(entered) = work.entered
                 {

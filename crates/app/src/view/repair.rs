@@ -100,7 +100,7 @@ pub(super) fn edit_notice(ui: &mut Ui, records: &str, c: Palette) {
 
 /// Whether an error can come from damage. A full disk, a name that is taken, a
 /// missing password or a link that is not allowed say nothing about the archive.
-fn damage(error: &anyhow::Error) -> bool {
+pub(super) fn damage(error: &anyhow::Error) -> bool {
     use io::ErrorKind::*;
     let other = |kind| {
         matches!(

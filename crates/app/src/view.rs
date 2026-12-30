@@ -930,7 +930,11 @@ impl App {
         }
         if let Some(r) = &mut self.running {
             let send = dialog(ctx, "progress", c)
-                .show(ctx, |ui| progress(ui, r, c, "Background"))
+                .show(ctx, |ui| {
+                    let send = progress(ui, r, c, "Background");
+                    self.vault.type_instead(ui, r);
+                    send
+                })
                 .inner;
             compact::show(ctx, r, c);
             if send {

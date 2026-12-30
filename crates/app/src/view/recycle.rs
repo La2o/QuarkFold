@@ -866,7 +866,7 @@ mod tests {
         assert_eq!(names(dir.path()), ["out"]);
 
         // Closing the question ends the extraction, so the archive stays.
-        let archive = pack(dir.path(), "b.7z", "correct horse")?;
+        let archive = pack(dir.path(), "b.7z", "another")?;
         extract(&mut app, &ctx, &archive, "none", true);
         finish(&mut app, &ctx);
         click(&mut app, &ctx, "Cancel");
