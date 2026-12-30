@@ -446,5 +446,4 @@ pub(super) const PHASES: &[&str] = &[
     "Splitting archive",
     "Verifying and joining",
     "Verifying and repairing",
-    "Trying remembered password",
 ];

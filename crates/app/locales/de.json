@@ -1014,7 +1014,7 @@
   "This older .qfold file has no index. Extract the whole archive instead": "Diese ältere .qfold-Datei hat kein Verzeichnis. Entpacken Sie stattdessen das ganze Archiv",
   "Viewing archive   ·   Select items to extract": "Archiv wird angezeigt   ·   Wählen Sie Einträge zum Entpacken aus",
   "Link {0} points to {1}, which is not selected": "Der Link {0} zeigt auf {1}, und das ist nicht ausgewählt",
-  "The files after {0} cannot be read, because it is damaged": "Die Dateien nach {0} können nicht gelesen werden, weil {0} beschädigt ist",
+  "The files after {0} cannot be read, because it is damaged": "Die Dateien nach {0} können nicht gelesen werden, weil diese Datei beschädigt ist",
   "It comes after damaged data: {0}": "Die Datei liegt hinter beschädigten Daten: {0}",
   "{0} is damaged": "{0} ist beschädigt"
 }
