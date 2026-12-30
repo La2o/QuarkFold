@@ -89,6 +89,9 @@ fn press_with(app: &mut App, ctx: &Context, key: Key, modifiers: Modifiers) {
     };
     let _ = ctx.run(input, |ctx| {
         if !app.update_jobs(ctx) {
+            if app.browser_ready() && !app.queue.showing() {
+                app.window_keys(ctx);
+            }
             app.panels(ctx);
             app.dialogs(ctx);
         }
@@ -425,7 +428,7 @@ fn the_panel_waits_for_a_double_click_and_stays_hidden_on_request() -> anyhow::R
     assert!(app.member_preview.open);
     visible_label(&output, "# The end");
 
-    // Up skips nothing but folders, and the panel stays for every file.
+    // The panel stays for every file.
     press(&mut app, &ctx, Key::ArrowUp);
     visible_label(&loaded(&mut app, &ctx), NO_PREVIEW);
     app.clear_selection();
@@ -450,41 +453,33 @@ fn the_panel_waits_for_a_double_click_and_stays_hidden_on_request() -> anyhow::R
 }
 
 #[test]
-fn arrow_keys_move_between_files_only() -> anyhow::Result<()> {
+fn the_panel_follows_the_arrow_keys() -> anyhow::Result<()> {
     let ctx = Context::default();
     let mut app = App::with_args(&ctx, std::iter::empty());
     app.archive = Some("list.7z".into());
-    app.rows = [
-        ("a", true),
-        ("a/1.bin", false),
-        ("b", true),
-        ("c.bin", false),
-    ]
-    .map(|(name, dir)| Entry {
-        name: name.into(),
-        dir,
-        size: 1,
-    })
-    .into();
+    app.rows = [("a", true), ("a/1.bin", false), ("c.bin", false)]
+        .map(|(name, dir)| Entry {
+            name: name.into(),
+            dir,
+            size: 1,
+        })
+        .into();
     app.tree.flat = true;
     settled(&mut app, &ctx);
-    let go = |app: &mut App, key| {
-        press(app, &ctx, key);
-        app.selected.iter().copied().collect::<Vec<_>>()
+    let mut go = |key| {
+        press(&mut app, &ctx, key);
+        let target = app.member_preview.target.as_ref();
+        target.map(|t| t.name.clone()).unwrap_or_default()
     };
-    assert_eq!(go(&mut app, Key::ArrowDown), [1]);
-    assert_eq!(go(&mut app, Key::ArrowDown), [3]);
-    assert_eq!(go(&mut app, Key::ArrowDown), [3]);
-    app.anchor = None;
-    assert_eq!(go(&mut app, Key::ArrowUp), [1]);
-    assert_eq!(go(&mut app, Key::ArrowUp), [1]);
+    // There is nothing to show for a folder.
+    assert_eq!(go(Key::ArrowDown), "");
+    assert_eq!(go(Key::ArrowDown), "a/1.bin");
+    assert_eq!(go(Key::ArrowDown), "c.bin");
+    assert_eq!(go(Key::ArrowDown), "c.bin");
+    assert_eq!(go(Key::ArrowUp), "a/1.bin");
+    assert_eq!(go(Key::ArrowUp), "");
 
-    for modifiers in [Modifiers::SHIFT, Modifiers::ALT, Modifiers::CTRL] {
-        press_with(&mut app, &ctx, Key::ArrowDown, modifiers);
-        assert_eq!(app.selected, [1].into(), "{modifiers:?}");
-    }
-
-    // An open menu and a text field keep their keys.
+    // An open menu keeps its keys.
     let globe = settled(&mut app, &ctx).shapes.iter().find_map(|s| {
         matches!(&s.shape, Shape::Ellipse(_)).then(|| s.shape.visual_bounding_rect().center())
     });
@@ -501,19 +496,11 @@ fn arrow_keys_move_between_files_only() -> anyhow::Result<()> {
     };
     click_menu(&mut app);
     visible_label(&settled(&mut app, &ctx), "Deutsch");
-    assert_eq!(go(&mut app, Key::ArrowDown), [1]);
+    press(&mut app, &ctx, Key::ArrowDown);
+    assert_eq!(app.selected, [0].into());
     click_menu(&mut app);
-    assert_eq!(go(&mut app, Key::ArrowDown), [3]);
-    click(&mut app, &ctx, "Filter by name");
-    assert_eq!(go(&mut app, Key::ArrowUp), [3]);
-    ctx.memory_mut(|m| m.stop_text_input());
-    assert_eq!(go(&mut app, Key::ArrowUp), [1]);
-
-    app.about = true;
-    assert_eq!(go(&mut app, Key::ArrowDown), [1]);
-    app.about = false;
-    app.archive = None;
-    assert_eq!(go(&mut app, Key::ArrowDown), [1]);
+    press(&mut app, &ctx, Key::ArrowDown);
+    assert_eq!(app.selected, [1].into());
     Ok(())
 }
 

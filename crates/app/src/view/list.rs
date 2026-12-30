@@ -14,6 +14,15 @@ impl App {
         let flow = Flow::new(ctx);
         let type_x = self.header(ui, c);
         self.refresh_rows();
+        self.leave_filter(ctx);
+        let before = ctx.memory(|m| m.has_focus(keys::list_id()));
+        let area = ui.available_rect_before_wrap();
+        let list = ui.interact(area, keys::list_id(), Sense::focusable_noninteractive());
+        if list.has_focus() {
+            let stroke = Stroke::new(1_f32, c.blue);
+            ui.painter()
+                .rect_stroke(area, 0., stroke, StrokeKind::Inside);
+        }
         let hierarchy = self.search.is_empty() && !self.tree.flat;
         let indices = &self.visible_rows;
         if indices.is_empty() {
@@ -30,7 +39,9 @@ impl App {
             return;
         }
         if self.selectable()
-            && !ctx.wants_keyboard_input()
+            && self.browser_ready()
+            && !self.queue.showing()
+            && keys::list_has_keys(ctx)
             && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A))
         {
             self.selected = if hierarchy && self.archive.is_some() {
@@ -44,9 +55,7 @@ impl App {
                 indices.iter().copied().collect()
             };
         }
-        let mut open = None;
-        let mut local_to_open = None;
-        let mut member_to_open = None;
+        let mut activated = None;
         let mut expand = None;
         let editing = self.editing().is_some();
         let folders = self.folders_selectable();
@@ -61,6 +70,8 @@ impl App {
         let shown = ScrollArea::vertical()
             .id_salt((&self.folder, &self.archive))
             .auto_shrink([false, false])
+            // The arrow keys must not get ahead of a slow movement.
+            .animated(false)
             .show_rows(ui, 34., indices.len(), |ui, range| {
                 if let Some(row) = self.scroll_to.take() {
                     let top = ui.min_rect().top() + (row as f32 - range.start as f32) * 34.;
@@ -103,10 +114,12 @@ impl App {
                     if branch {
                         hit.min.x = x + 12.;
                     }
+                    // Without the focus: a focused row would take Enter as a
+                    // click, and Tab would stop at each one.
                     let sense = if self.drag.ready() {
-                        Sense::click_and_drag()
+                        Sense::CLICK | Sense::DRAG
                     } else {
-                        Sense::click()
+                        Sense::CLICK
                     };
                     let res =
                         ui.interact(flow.rect(r, hit), ui.id().with(("member", idx)), sense);
@@ -120,6 +133,7 @@ impl App {
                         if res.secondary_clicked() && !self.selected.contains(&idx) {
                             self.selected = [idx].into();
                             self.anchor = Some(visible);
+                            self.keys.cursor = Some(idx);
                         }
                         let count = self.selected.len();
                         res.context_menu(|ui| {
@@ -144,13 +158,18 @@ impl App {
                     } else if res.hovered() {
                         p.rect_filled(r.shrink2(vec2(6., 1.)), 7., c.paper);
                     }
+                    // The keys are at a folder that cannot be selected.
+                    if !selectable && self.selected.is_empty() && self.keys.cursor == Some(idx) {
+                        let stroke = Stroke::new(1_f32, c.blue);
+                        p.rect_stroke(r.shrink2(vec2(6., 1.)), 7., stroke, StrokeKind::Inside);
+                    }
                     if branch {
                         let mut arrow = r;
                         arrow.min.x = x - 12.;
                         arrow.max.x = x + 12.;
                         let arrow = flow.rect(r, arrow);
                         let button =
-                            ui.interact(arrow, ui.id().with(("folder", idx)), Sense::click());
+                            ui.interact(arrow, ui.id().with(("folder", idx)), Sense::CLICK);
                         let label = tr(
                             ctx,
                             if self.tree.open(idx) {
@@ -162,7 +181,7 @@ impl App {
                         button.widget_info(|| {
                             WidgetInfo::labeled(WidgetType::Button, true, format!("{label} {name}"))
                         });
-                        let hot = button.hovered() || button.has_focus();
+                        let hot = button.hovered();
                         if button
                             .on_hover_cursor(CursorIcon::PointingHand)
                             .on_hover_text(label)
@@ -292,12 +311,11 @@ impl App {
                             self.last_row_click = Some((idx, pos, now));
                         }
                     }
-                    if branch
-                        && ((!selectable && res.clicked()) || (packed && activate))
-                    {
+                    if branch && !selectable && res.clicked() {
                         expand = Some(idx);
                     }
                     if selectable && res.clicked() {
+                        self.keys.cursor = Some(idx);
                         let mods = ctx.input(|i| i.modifiers);
                         if !mods.command {
                             self.selected.clear();
@@ -328,15 +346,7 @@ impl App {
                         }
                     }
                     if activate {
-                        if packed {
-                            if !e.dir {
-                                member_to_open = Some(idx);
-                            }
-                        } else if e.dir || archive.is_some() {
-                            open = Some((self.folder.join(&e.name), e.dir));
-                        } else {
-                            local_to_open = Some(self.folder.join(&e.name));
-                        }
+                        activated = Some(idx);
                     }
                     if packed
                         && member
@@ -362,11 +372,23 @@ impl App {
                     }
                 }
             });
+        self.keys.page = ((shown.inner_rect.height() / 34.) as usize).saturating_sub(1);
+        // egui also stops at the space around the rows and at the scrollbar.
+        let inside = [shown.id.with("area"), shown.id.with(1_usize)];
+        if let Some(id) = ctx.memory(|m| m.focused()).filter(|id| inside.contains(id)) {
+            if before {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+                self.keys.onward = true;
+            } else {
+                list.request_focus();
+            }
+            ctx.request_repaint();
+        }
         if editing {
             let mut rest = shown.inner_rect;
             rest.min.y += shown.content_size.y;
             if rest.height() > 0. {
-                ui.interact(rest, ui.id().with("below-rows"), Sense::click())
+                ui.interact(rest, ui.id().with("below-rows"), Sense::CLICK)
                     .context_menu(|ui| change = Self::row_menu(ui, None).map(|mode| (mode, None)));
             }
         }
@@ -384,24 +406,32 @@ impl App {
         if let Some(id) = expand {
             self.toggle_branch(id);
         }
-        if let Some(index) = member_to_open {
-            self.begin_member(ctx, index);
+        if let Some(id) = activated {
+            self.activate(ctx, id);
         }
-        if let Some(path) = local_to_open
-            && self.browser_ready()
-            && !self.queue.showing()
-        {
-            if !open_member::local_supported(&path) {
-                self.error = Some(tr(ctx, "QuarkFold cannot open this file type directly.").into());
+    }
+
+    /// What a double click and Enter do.
+    pub(super) fn activate(&mut self, ctx: &Context, id: usize) {
+        if self.archive.is_some() {
+            if self.unfolds(id) {
+                self.toggle_branch(id);
             } else {
-                self.start(ctx, Task::OpenLocal(path));
+                self.begin_member(ctx, id);
             }
+            return;
         }
-        if let Some((path, dir)) = open {
-            if dir {
-                self.browse(path)
+        let entry = &self.rows[id];
+        let path = self.folder.join(&entry.name);
+        if entry.dir {
+            self.browse(path);
+        } else if Format::detect(Path::new(&entry.name)).is_ok() {
+            self.start(ctx, Task::Open(path));
+        } else if self.browser_ready() && !self.queue.showing() {
+            if open_member::local_supported(&path) {
+                self.start(ctx, Task::OpenLocal(path));
             } else {
-                self.start(ctx, Task::Open(path))
+                self.error = Some(tr(ctx, "QuarkFold cannot open this file type directly.").into());
             }
         }
     }

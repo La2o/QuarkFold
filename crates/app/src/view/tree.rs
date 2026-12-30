@@ -48,6 +48,14 @@ impl Tree {
             .unwrap_or_else(|| &self.implied[id - entries.len()])
     }
 
+    /// Nothing for a number from an earlier list.
+    pub(super) fn name<'a>(&'a self, entries: &'a [Entry], id: usize) -> Option<&'a str> {
+        let entry = entries
+            .get(id)
+            .or_else(|| self.implied.get(id - entries.len()));
+        entry.map(|e| e.name.as_str())
+    }
+
     pub(super) fn open(&self, id: usize) -> bool {
         self.expanded.contains(&id)
     }
@@ -178,6 +186,11 @@ impl App {
             return;
         }
         self.anchor = None;
+        // Another filter shows another list. Sorting only moves the rows.
+        let moved = self.cached_query.is_none();
+        if !moved {
+            self.keys.cursor = None;
+        }
         if self.search.is_empty() && !self.tree.flat {
             self.tree
                 .build(&self.rows, self.archive.is_some(), self.sort);
@@ -196,7 +209,19 @@ impl App {
             );
             self.order_visible();
         }
+        if moved {
+            self.scroll_to = self.marked_row();
+        }
         self.cached_query = Some(self.search.clone());
+    }
+
+    /// Whether this is a folder that can be unfolded in the list. A filtered
+    /// list has no folders to unfold.
+    pub(super) fn unfolds(&self, id: usize) -> bool {
+        let hierarchy = self.search.is_empty() && !self.tree.flat;
+        hierarchy
+            && self.tree.entry(&self.rows, id).dir
+            && self.tree.branch(id, self.archive.is_some())
     }
 
     pub(super) fn toggle_branch(&mut self, id: usize) {

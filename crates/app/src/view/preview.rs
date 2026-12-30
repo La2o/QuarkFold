@@ -533,7 +533,6 @@ impl App {
         if self.archive.is_none() {
             return;
         }
-        self.preview_keys(ctx);
         self.follow_selection(ctx);
         if !self.member_preview.open {
             return;
@@ -577,41 +576,6 @@ impl App {
             Some(Action::Stop) => self.member_preview.state = State::Ask(STOPPED),
             Some(Action::Unlock) => self.unlock_preview(ctx),
             None => {}
-        }
-    }
-
-    /// Up and Down select the previous and the next file in the list.
-    fn preview_keys(&mut self, ctx: &Context) {
-        if !self.browser_ready()
-            || self.queue.showing()
-            || ctx.wants_keyboard_input()
-            || Popup::is_any_open(ctx)
-        {
-            return;
-        }
-        // consume_key alone lets Shift and Alt pass.
-        let pressed =
-            |key| ctx.input_mut(|i| i.modifiers.is_none() && i.consume_key(Modifiers::NONE, key));
-        let down = pressed(Key::ArrowDown);
-        if !down && !pressed(Key::ArrowUp) {
-            return;
-        }
-        // Sorting forgets the anchor, but not the selection.
-        let list = &self.visible_rows;
-        let at = self
-            .anchor
-            .filter(|&at| list.get(at).is_some_and(|i| self.selected.contains(i)))
-            .or_else(|| list.iter().position(|i| self.selected.contains(i)));
-        let file = |&at: &usize| self.rows.get(list[at]).is_some_and(|e| !e.dir);
-        let next = if down {
-            (at.map_or(0, |at| at + 1)..list.len()).find(file)
-        } else {
-            (0..at.unwrap_or(list.len())).rev().find(file)
-        };
-        if let Some(row) = next {
-            self.selected = [list[row]].into();
-            self.anchor = Some(row);
-            self.scroll_to = Some(row);
         }
     }
 
