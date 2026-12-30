@@ -145,7 +145,7 @@ impl Slot {
         if self.packed.len() * 2 > self.packed.capacity() {
             return Vec::new();
         }
-        let payload = self.packed.as_slice().to_vec();
+        let payload = self.packed.to_vec();
         std::mem::replace(&mut self.packed, payload)
     }
 
