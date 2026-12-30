@@ -5,7 +5,7 @@
 ## Navigate QuarkFold
 
 - Use the globe beside the theme button to switch between English, Arabic, Spanish, French and German. The selection is saved on this device. [Translation coverage and contributions](../../crates/app/locales/README.md)
-- In the development build, Arabic places the navigation sidebar and the start of each row on the right. Filenames and paths keep their original order. See the [light](rtl-light.png) and [dark](rtl-dark.png) layouts at the minimum window size.
+- Arabic places the navigation sidebar and the start of each row on the right. Filenames and paths keep their original order. See the [light](rtl-light.png) and [dark](rtl-dark.png) layouts at the minimum window size.
 - Click an ancestor folder in the path to go there. Click the final name or the copy icon to copy the full path.
 - Click **Name**, **Type** or **Size** to sort. Click the same heading to reverse the order. Folders stay first and selections follow the original entries. The × in the filter clears it.
 
@@ -43,7 +43,7 @@ ZIP and indexed QFold can go directly to a file, and so can RAR unless the archi
 
 ### Work inside an open archive
 
-The development build can do more with the archive that you have open. The [user guide](../../GUIDE.md#change-files-inside-an-archive) describes each step.
+You can change an archive while it is open. The [user guide](../../GUIDE.md#change-files-inside-an-archive) describes each step.
 
 - [Add, rename and delete files](../../GUIDE.md#change-files-inside-an-archive) in `.qfold`, ZIP and 7Z archives, with **Undo**.
 - [Update a backup](../../GUIDE.md#update-a-backup-in-the-app) from its folder.
@@ -53,14 +53,25 @@ The development build can do more with the archive that you have open. The [user
 
 ### Make and unpack archives with fewer clicks
 
-These steps are also new in the development build.
-
 - [Extract here](../../GUIDE.md#extract-here) puts the files next to the archive with one click, also from Explorer.
 - [Extract several archives](../../GUIDE.md#extract-several-archives) at once, each into its own folder.
 - [Move the archive to the Recycle Bin afterwards](../../GUIDE.md#move-the-archive-to-the-recycle-bin-afterwards), if everything was extracted.
 - [Read the names of old archives](../../GUIDE.md#names-in-old-archives) in the right alphabet.
 - [Create a separate archive for each item](../../GUIDE.md#a-separate-archive-for-each-item) that you selected.
 - [Add repair data](../../GUIDE.md#add-repair-data-to-an-archive) that can mend an archive if parts of it go bad.
+
+### Use the keyboard and mouse buttons
+
+| Press | To |
+| --- | --- |
+| **Alt+Left**, **Alt+Right** or the side buttons of the mouse | Go to the previous or next folder or archive |
+| **Up**, **Down**, **Home**, **End**, **Page Up**, **Page Down** | Move through the list. Hold **Shift** to select more |
+| **Right**, **Left** | Open or close a folder in the list. Arabic swaps them |
+| **Enter** | Do what a double-click does |
+| **Backspace** | Go one folder up |
+| **Ctrl+F** | Filter by name |
+
+Going back to an archive reads it again.
 
 ## Make your first archive
 
@@ -96,7 +107,7 @@ Choose a preset or drag **Level** to a whole number. Lower levels usually finish
 
 A manual ZIP level turns off automatic adjustment for large files. With 7z, starting from **Small size** keeps files grouped when you move the slider. Start from **Fast** or **Balanced** for independent files. QFold chooses an encoding for each block, so it uses presets. TAR, LZ4 and Snappy have no slider.
 
-![Choose XZ level 9 in the development build](xz-level.png)
+![Choose XZ level 9](xz-level.png)
 
 ## Estimate, analyze or compare?
 
@@ -171,7 +182,7 @@ QuarkFold reads the listings without extracting files. It compares paths, file o
 
 ## Restore selected files
 
-1. Open an archive, select the entries you want and click **Extract selected**. With no selection, **Extract all** restores the whole archive.
+1. Open an archive, select the entries you want and click **Extract selected**. This works for every archive type that QuarkFold opens, except `.qfold` files older than v5. With no selection, **Extract all** restores the whole archive.
 2. Choose a new folder. In **Restore preview**, check the entries, destination and required space. If **Available** says **Unknown**, check free space on the drive yourself. Use **Change folder…** if the folder already exists or the drive lacks space.
 3. Confirm **Extract selected** or **Extract all**. Cancelling the preview leaves the destination untouched.
 

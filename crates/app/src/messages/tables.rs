@@ -246,6 +246,11 @@ pub(super) const ENGINE: &[&str] = &[
     "{0} is larger than the limit of {1} bytes",
     "Package and comic book files cannot be repacked: {0}",
     "Repacked archive differs from the original",
+    "This older .qfold file has no index. Extract the whole archive instead",
+    "Link {0} points to {1}, which is not selected",
+    "The files after {0} cannot be read, because it is damaged",
+    "It comes after damaged data: {0}",
+    "{0} is damaged",
 ];
 
 /// Engine context, recognized only in front of its cause.
@@ -393,6 +398,13 @@ pub(super) const APP: &[&str] = &[
     "The archive stays. Windows did not move it.",
     "The archive stays. {0}",
     "The archive stays as {0}.",
+    "Skipped {0}. It can no longer be opened.",
+    "Skipped {0} places that can no longer be opened.",
+    "Viewing archive   ·   Select items to extract",
+    "This older .qfold file has no index, so everything in it is extracted, not only the selected items.",
+    "The password was not saved. Windows could not store it.",
+    "The password was not saved. It is too long.",
+    "The password was not saved. QuarkFold could not check it.",
 ];
 
 /// The last field is another message.
@@ -434,4 +446,5 @@ pub(super) const PHASES: &[&str] = &[
     "Splitting archive",
     "Verifying and joining",
     "Verifying and repairing",
+    "Trying remembered password",
 ];

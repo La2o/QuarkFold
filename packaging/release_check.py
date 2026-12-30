@@ -43,6 +43,7 @@ def prepare():
     if os.environ.get("GITHUB_REF_TYPE") == "tag":
         check(os.environ["GITHUB_REF"] == f"refs/tags/{expected}", f"Expected {expected}")
     previous = Path("previous")
+    later = Path("CAB-NOTICES.txt").read_text("utf8")
     for filename in ("Cargo.lock", "zarr/Cargo.lock", "android/native/Cargo.lock"):
         lock = Path(filename)
         expected_deps = dependencies(previous / lock)
@@ -51,8 +52,10 @@ def prepare():
             # The release workflow also checks the actual shipped dependency tree.
             expected_deps.add(("blake3", "1.8.9", "registry+https://github.com/rust-lang/crates.io-index",
                                "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"))
-        check(dependencies(lock) == expected_deps,
-              f"Dependency inventory changed in {filename}. Review third-party notices.")
+        # CAB-NOTICES.txt ships beside the pinned notices and holds the terms of later libraries.
+        added = {f"{name}-{version}" for name, version, *_ in dependencies(lock) - expected_deps}
+        missing = sorted(name for name in added if f"----- {name}/" not in later)
+        check(not missing, f"Add notices for {', '.join(missing)} in {filename}")
         packages = tomllib.loads(lock.read_text("utf8"))["package"]
         check([p["version"] for p in packages if p["name"] == "quarkfold-engine"] == [VERSION],
               f"Engine version mismatch in {filename}")

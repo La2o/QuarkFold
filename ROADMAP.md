@@ -1,6 +1,6 @@
 # QuarkFold roadmap
 
-**QuarkFold 0.15.1** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
+**QuarkFold 0.16.0** uses indexed v6 for all new QFold archives and retains the old readers. Balanced remains the default. Keep this checklist in execution order. Record evidence and open targets after each pass. A completed investigation can still have an unmet performance goal.
 
 ## Primary goal
 
@@ -75,14 +75,14 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 - [ ] Close the gap to Fast. Profile serial decoding, Mozilla, and text reconstruction and reusable workspaces on Webster. Reduce peak memory on Webster under Linux. Measure isolated creation cost across all groups before selecting a writer.
 - [ ] Reduce the v7 recovery gap to standalone v6 on nine of ten real patch targets.
 
-## Development · Archive work in the app
+## 0.16.0 · Archive work in the app
 
 - [x] [Ask for the password of an open archive once](GUIDE.md#password-protection) and edit protected archives in the app. The password stays in memory until the archive is left.
 - [x] [Edit inside an open `.qfold`, ZIP or 7Z archive](GUIDE.md#change-files-inside-an-archive) with Undo. Taken names need a choice between Replace and Keep both. ZIP archives keep their comment.
 - [x] [Update a backup](GUIDE.md#update-a-backup-in-the-app) from the app. New, changed and deleted files are listed before anything is saved, and deleted files stay unless a box is ticked or a file now has the name of their folder.
 - [x] [Extract several archives at once](GUIDE.md#extract-several-archives), each into its own new folder, with a report. One failed archive does not stop the others.
 - [x] [Preview pictures and text](GUIDE.md#preview-pictures-and-text) without writing to disk, with limits for bytes, pixels and decoded size.
-- [x] [Open more file types from an archive](docs/desktop/README.md#open-a-file-inside-an-archive): text tables, notes, more pictures, sound and video, each with a check of its first bytes. Programs, scripts and documents with macros stay blocked. Their message names the type and offers to extract the file. Only indexed QFold can extract a single file so far. No real player or viewer was started in the tests.
+- [x] [Open more file types from an archive](docs/desktop/README.md#open-a-file-inside-an-archive): text tables, notes, more pictures, sound and video, each with a check of its first bytes. Programs, scripts and documents with macros stay blocked. Their message names the type and offers to extract the file. No real player or viewer was started in the tests.
 - [x] [Repack an archive](GUIDE.md#repack-in-the-app) to `.qfold` or 7Z and show the real new size before saving. The command line has `repack` for other formats.
 - [x] Give each archive type its own icon, offer to skip links in 7Z and RAR, and read unusual ZIP, TAR, 7Z, RAR and LZ4 files correctly or refuse them.
 - [x] Show a plain sentence in all five languages above the technical text of common failures. The texts were collected from damaged and locked files with the development build. Chosen options are readable in the light theme, and a test checks their contrast in both themes. Pass 222 desktop tests (four live checks ignored), formatting and Clippy on Windows.
@@ -90,20 +90,23 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 - [x] [Create a separate archive for each item](GUIDE.md#a-separate-archive-for-each-item) as one group in the job list, with one password for all.
 - [x] [Move an archive to the Recycle Bin](GUIDE.md#move-the-archive-to-the-recycle-bin-afterwards) after a clean extraction. It stays if anything is missing or Windows would delete it for good. The tests use a stand-in for the bin.
 - [x] [Read the names of old ZIP, TAR and RAR 4 archives](GUIDE.md#names-in-old-archives) in their own alphabet, with other readings to choose from. The command line has `--names`.
+- [x] [Go back and forward](docs/desktop/README.md#use-the-keyboard-and-mouse-buttons) between folders and archives, and use the list with the keyboard.
+- [x] [Try passwords that worked before](GUIDE.md#password-protection) before asking, and save them on this PC if a box is ticked. The tests use a stand-in for the Windows password store.
+- [x] [Extract only the selected files](docs/desktop/README.md#restore-selected-files) from ZIP, 7Z, RAR, TAR and CAB as well. Before, only indexed QFold could.
 - [ ] Try all of this by hand in the running app, plain and with a password. The windows were only tested and drawn off screen.
 - [ ] Decide on one name for the folder of an extraction. Extract here makes `photos`, the other windows suggest `photos - extracted`.
 - [ ] Refresh the folder tree screenshots, which show the old address row.
 - [ ] Show that a wrong password is possible when a protected ZIP with the older encryption cannot be unpacked. About one wrong password in 256 passes the first check, and the app then only says that the data is damaged.
 - [ ] Other failures still show only the technical text. Disk full was not reproduced with a real full drive.
 
-## Development · Faster CAB and TAR.BZ2 reading
+## 0.16.0 · Faster CAB and TAR.BZ2 reading
 
 - [x] Decode each CAB folder once. Before, every file started its folder again. A 212 MB cabinet of 12 files now needs 2.1 billion processor cycles to verify with MSZIP (13.1 before, 7-Zip 3.5) and 2.5 with LZX (15.6 before, 7-Zip 1.6).
 - [x] Read TAR.BZ2 on all allowed threads. Verifying the same files at eight threads took 2.0 seconds instead of 5.4 on a busy PC. A damaged file or an unexpected block mark goes to the one-thread reader, so bytes and errors are unchanged. Files of very short streams or very long blocks, such as zeros, gain little. Streams of 512 bytes need up to half more processor work. A memory target limits the threads.
 - [ ] Close the LZX gap to 7-Zip. Two small changes to the decoder in ms-compress gave no clear gain.
 - [ ] Reduce the processor work of TAR.BZ2. It stays above 7-Zip because the block decoder is unchanged.
 
-## Development · Faster and more complete RAR reading
+## 0.16.0 · Faster and more complete RAR reading
 
 - [x] [Decode RAR 5 with a new decoder on several threads](vendor/rar-reader/README.md#changes-in-quarkfold). On Silesia, testing takes 1.5 instead of 3.8 billion CPU cycles at one thread, where 7-Zip 26 takes 1.7 and UnRAR 7.30 takes 2.9. At eight threads, testing large archives takes up to 7% more cycles than 7-Zip.
 - [x] Restore the dates of files and folders, open RAR 5 archives with a password, and read sets of several parts. Compare every restored byte. The new decoder agreed with the ported one on 178,000 damaged streams.
@@ -112,14 +115,14 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 - [ ] Time the extraction of many small files at one thread on a quiet PC. Runs on a busy one disagreed about whether 7-Zip is faster.
 - [ ] Check RAR dates around a change of clocks and on Unix, and the decoder on ARM.
 
-## Development · Edits in place and updated backups
+## 0.16.0 · Edits in place and updated backups
 
 - [x] [Change an archive under its own name](GUIDE.md#add-remove-or-rename-entries) from the command line. The new archive is verified before it takes the name, and the previous one keeps a second name. Tests cancel at every step, change the archive meanwhile, keep it open in another program and make the swap fail with and without hard links.
 - [x] [Update a v6 backup from its folder](GUIDE.md#update-a-backup). Compare the result with a new archive of the same folder and check that blocks without changed files are copied.
 - [x] [Offer both in the app](GUIDE.md#change-files-inside-an-archive).
 - [ ] Test the swap on a real FAT drive and after a power loss. Copy other access rights on Windows, where an edit in place refuses such archives now.
 
-## Development · Stronger recovery records
+## 0.16.0 · Stronger recovery records
 
 - [x] Write version 2 of the `.qfr` file. With records of 3–4% or 10–11%, it restores a damaged stretch of 2.5% or 9%, separate spots up to a limit for each group, a missing end and damage in the records themselves. Version 1 could fail on 20 bytes across a chunk border. Old files still repair.
 - [x] Refuse to bring back an archive from before an edit, warn if an edit cannot be ruled out, and write no copy if nothing is damaged. Damaged stretches, cuts and 300 to 1,000 scattered spots in a 1.3 GiB file were restored byte for byte on Windows.
@@ -128,7 +131,7 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 - [ ] Damage in a ZIP index that the test accepts, such as a changed date, looks like an edit and is refused.
 - [ ] Try a drive with real bad sectors. Unreadable places were only simulated.
 
-## Development · Smaller ZIP and GZ
+## 0.16.0 · Smaller ZIP and GZ
 
 - [x] Write Deflate with [an encoder of our own](vendor/qf-deflate/README.md) for ZIP, GZ and TAR.GZ, also in edits and conversions. Large files and the TAR stream are cut into pieces for all threads. The bytes do not depend on the number of threads.
 - [x] Compare ZIP on 15 test sets with 7-Zip 26 at the same preset, Fast with level 1, Balanced with level 5 and Small with level 9. No archive was larger. Without names and times, which 7-Zip stores with more detail, the compressed data was larger once, by 0.001% with Small.
@@ -139,22 +142,22 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 - [ ] Random data with only two different bytes is still up to 5% larger than with 7-Zip.
 - [ ] Read archives with the decoder of the same crate. Only tests use it so far.
 
-## Development · Less memory for Balanced
+## 0.16.0 · Less memory for Balanced
 
 - [x] Give buffers back as soon as a block is done with them, share one output buffer and drop earlier blocks after matching. With eight threads, creating the 15 sets peaks up to 22 MiB lower. Canterbury fell from 74 to 55 MiB, Source from 94 to 72 and the backup from 121 to 115, and Photos stayed level. The archives are byte for byte the same.
 - [ ] Time it on a quiet PC. On a busy one the processor work differed by no more than the noise.
 
-## Development · Damaged and forged archives
+## 0.16.0 · Damaged and forged archives
 
 - [x] Extend the [mutation tests](fuzz/README.md) to file recipes, patches, the header of protected archives, LZMA and PPMd blocks and whole archives. All readers and two edits must agree on each damaged archive. With 14 checks removed one at a time, the default run noticed every one. The daily campaign passed on Windows, its parser part also on Linux. No fault was found in the released program.
 - [x] Stop an edit early at a forged recipe with too many steps. Eight million steps took 493 MiB, now 67 MiB. 21 edited archives stayed byte for byte the same.
 
-## Development · Faster edits
+## 0.16.0 · Faster edits
 
 - [x] [Remove and rename entries without a full rebuild](benchmarks/fast-remove/README.md). Blocks that stay the same are copied in their compressed form. Removing one file from six Balanced archives takes 1.6 instead of 11.0 seconds together, and from six Small archives 6.4 instead of 69.6 seconds. The new archive is still verified before it is saved. The format did not change.
 - [x] Restore 128 edited archives of 15 test sets byte for byte with 0.15.1. Pass all 509 workspace and research tests that run on this PC (ten ignored), Clippy, formatting and the compatibility script with 0.4.0 and 0.5.0. Not measured on other processors.
 
-## Development · A smaller, faster Small
+## 0.16.0 · A smaller, faster Small
 
 - [x] [Let similar files share a Small block](benchmarks/shared-blocks/README.md#what-changed). Below 1 GiB, files from 64 KiB to 4 MiB also move next to earlier ones with similar content. The 15 test sets are 1.83% smaller together, and none grew. A single file can take longer to open, because its whole block of up to 4 MiB has to be decoded. In the backup a typical file took 113 instead of 14 milliseconds.
 - [x] [Stop Small's losing models early](benchmarks/shared-blocks/README.md#what-changed). LZMA and PPMd give up on a block once they can no longer win. Photos and sampled byte groupings now get a full search.

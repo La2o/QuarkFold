@@ -205,7 +205,9 @@ Sampling skips archive headers and can miss unusual files. Choose an explicit ex
 
 ## Password protection
 
-Select a supported format, check **Protect with password**, choose a destination and enter the password twice. When an archive needs a password, the app asks for it. It keeps the password of the open archive in memory until you leave that archive, so testing, extracting, previews and edits do not ask again. An edited archive keeps the same password. Some ZIP and 7Z archives show their names without a password. Then QuarkFold asks when it first needs it.
+Select a supported format, check **Protect with password**, choose a destination and enter the password twice. When an archive needs a password, the app asks for it. It keeps the password of the open archive in memory until you leave that archive, so testing, extracting, previews and edits do not ask again. Passwords that worked are also tried on the next protected archive. They stay in memory until you close QuarkFold. An edited archive keeps the same password. Some ZIP and 7Z archives show their names without a password. Then QuarkFold asks when it first needs it.
+
+On Windows you can tick **Remember on this PC** when you type a password. It is saved in the Windows Credential Manager once it has worked, and QuarkFold tries it before it asks. **Type a password** stops the search. See and remove what is saved under **Backups → Saved passwords**. Windows protects saved passwords from other accounts, but [programs that you run can read them](SECURITY.md#known-limits).
 
 | Format | Protection | Can someone see the filenames without the password? |
 |---|---|---|
@@ -333,11 +335,11 @@ quarkfold edit backup.qfold smaller.qfold --remove projects/old
 quarkfold edit backup.qfold renamed.qfold --rename projects/notes.txt projects/ideas.txt
 ```
 
-The original stays unchanged. For a v6 archive the development version [copies the compressed blocks that stay the same](QFOLD-V6.md#edits-that-copy-compressed-blocks), keeps the archive's compression and compresses only what is new. An added file that equals one in the archive usually takes little space. The search for it reads at most 64 MiB of the archive's content, or twice the size of the added files if that is more, so it can miss one of many files with the same size and store it in full. A file that only resembles one in the archive is always stored in full. Add `--preset` to compress everything again instead, for example after many small additions.
+The original stays unchanged. For a v6 archive QuarkFold [copies the compressed blocks that stay the same](QFOLD-V6.md#edits-that-copy-compressed-blocks), keeps the archive's compression and compresses only what is new. An added file that equals one in the archive usually takes little space. The search for it reads at most 64 MiB of the archive's content, or twice the size of the added files if that is more, so it can miss one of many files with the same size and store it in full. A file that only resembles one in the archive is always stored in full. Add `--preset` to compress everything again instead, for example after many small additions.
 
-To replace a file or folder at the archive root, use `--remove` and `--add` with the same name in one command. The development version also has `--add-as PATH NAME`, which adds a file or folder under an exact archive path.
+To replace a file or folder at the archive root, use `--remove` and `--add` with the same name in one command. There is also `--add-as PATH NAME`, which adds a file or folder under an exact archive path.
 
-With `--in-place` instead of a second archive, the development version changes the archive itself. The new archive is complete and verified before it takes the name. The previous one stays beside it, for example as `backup - before edit.qfold`, until you delete it. If a `.qfr` file belongs to the archive, it is made again and the previous one stays as `backup - before edit.qfold.qfr`. If the archive changes in the meantime or another program keeps it open, nothing is replaced. After a crash or power loss, a folder named `quarkfold-edit-` and some letters can stay beside the archive. Delete it when no edit is running.
+With `--in-place` instead of a second archive, QuarkFold changes the archive itself. The new archive is complete and verified before it takes the name. The previous one stays beside it, for example as `backup - before edit.qfold`, until you delete it. If a `.qfr` file belongs to the archive, it is made again and the previous one stays as `backup - before edit.qfold.qfr`. If the archive changes in the meantime or another program keeps it open, nothing is replaced. After a crash or power loss, a folder named `quarkfold-edit-` and some letters can stay beside the archive. Delete it when no edit is running.
 
 On Windows the new archive gets the access rights of a new file in its folder. An archive with other rights is refused, because more people could read the new one. This includes archives that were moved here from a folder with other rights. To edit such an archive in place, set the rights for the folder and let the archive inherit them. On Linux and macOS it keeps its permissions and its group. If the group cannot be kept, it gets no rights. Linux access lists are kept as well, those of macOS are not.
 
@@ -350,7 +352,7 @@ quarkfold update backup.qfold projects --dry-run
 quarkfold update backup.qfold projects
 ```
 
-The development version compares a v6 archive with the folder it was made from and stores only what is new or changed. The previous archive stays beside the new one, as with `--in-place`. Files that are gone from the folder stay in the archive unless you add `--delete`. One exception: if a file now has the name of a deleted folder, the files of that folder leave the archive.
+`quarkfold update` compares a v6 archive with the folder it was made from and stores only what is new or changed. The previous archive stays beside the new one, as with `--in-place`. Files that are gone from the folder stay in the archive unless you add `--delete`. One exception: if a file now has the name of a deleted folder, the files of that folder leave the archive.
 
 Files of the same size and date count as unchanged. Dates are compared in whole seconds. Add `--exact` to compare the content of these files as well. A changed file is stored in full.
 

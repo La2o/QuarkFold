@@ -109,9 +109,15 @@ QuarkFold creates [13 formats](GUIDE.md#formats), including ZIP, 7Z, compressed 
 
 **New QFold archives use v6.** The reader supports [v1 through v6](QFOLD.md#format-history-and-compatibility). V7 remains a research build.
 
-**New in 0.15.1** · [Double-click a PDF or other supported file](docs/desktop/README.md#open-a-local-document) in the folder browser to open it in your default app. Files on disk open directly. [Files inside an archive](docs/desktop/README.md#open-a-file-inside-an-archive) open as temporary copies.
+**New in 0.16.0**
 
-**Also available** · [Pick files across folders](docs/desktop/README.md), find large files and identical copies, compare presets and save a job for next time. Track progress in a compact window and check the result against the estimate. Compare two archive listings and review the destination before restoring.
+- [Add, rename and delete files](GUIDE.md#change-files-inside-an-archive) in an open `.qfold`, ZIP or 7Z archive, with Undo.
+- [Extract here](GUIDE.md#extract-here) with one click, [several archives at once](GUIDE.md#extract-several-archives), or only the files you select.
+- [Update a backup](GUIDE.md#update-a-backup-in-the-app) with what changed, and [add repair data](GUIDE.md#add-repair-data-to-an-archive) in case parts of it go bad.
+- [Preview pictures and text](GUIDE.md#preview-pictures-and-text) without extracting them.
+- ZIP archives were no larger than those of 7-Zip 26 at the matching level on [15 test sets](ROADMAP.md#0160--smaller-zip-and-gz).
+
+**Also available** · [Open documents from the folder browser](docs/desktop/README.md#open-a-local-document), [pick files across folders](docs/desktop/README.md), find large files and identical copies, compare presets and save a job for next time. Track progress in a compact window and check the result against the estimate. Compare two archive listings and review the destination before restoring.
 
 QuarkFold carries Windows download marks to extracted files and can skip links with a report. Check the [limits on links, permissions and backup metadata](GUIDE.md#links-and-permissions) before archiving a project.
 
