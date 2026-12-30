@@ -51,7 +51,16 @@ The development build can do more with the archive that you have open. The [user
 - [Repack](../../GUIDE.md#repack-in-the-app) and see how much space it saves before you keep the result.
 - Type the [password of a protected archive](../../GUIDE.md#password-protection) once.
 
-To unpack many at once, [select several archives in a folder](../../GUIDE.md#extract-several-archives).
+### Make and unpack archives with fewer clicks
+
+These steps are also new in the development build.
+
+- [Extract here](../../GUIDE.md#extract-here) puts the files next to the archive with one click, also from Explorer.
+- [Extract several archives](../../GUIDE.md#extract-several-archives) at once, each into its own folder.
+- [Move the archive to the Recycle Bin afterwards](../../GUIDE.md#move-the-archive-to-the-recycle-bin-afterwards), if everything was extracted.
+- [Read the names of old archives](../../GUIDE.md#names-in-old-archives) in the right alphabet.
+- [Create a separate archive for each item](../../GUIDE.md#a-separate-archive-for-each-item) that you selected.
+- [Add repair data](../../GUIDE.md#add-repair-data-to-an-archive) that can mend an archive if parts of it go bad.
 
 ## Make your first archive
 

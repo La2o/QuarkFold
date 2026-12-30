@@ -297,7 +297,8 @@ impl App {
             selection(ui, std::slice::from_ref(&refused.archive), c);
             let error = messages::translate(ctx, &refused.error);
             rtl::row(ui, |ui| {
-                ui.add(Label::new(RichText::new(&error).color(c.amber)).truncate())
+                let line = rtl::short(ui, &error, TextStyle::Body.resolve(ui.style()));
+                ui.add(Label::new(RichText::new(line).color(c.amber)).truncate())
                     .on_hover_text(&error);
             });
             let text = "The archive does not say which alphabet its names use. Choose another one.";
@@ -850,6 +851,17 @@ mod tests {
             &settled(&mut app, &ctx),
             "Unsafe or nonportable path"
         ));
+        // A long reason keeps its start in Arabic, which is on the right.
+        let error = format!("Unsafe or nonportable path: {}", "long name ".repeat(9));
+        app.names.refused.as_mut().unwrap().error = error.clone();
+        locale::initialize(&ctx);
+        locale::set_arabic(&ctx, true);
+        let output = settled(&mut app, &ctx);
+        assert!(rtl::shows_start(
+            &output,
+            &messages::translate(&ctx, &error)
+        ));
+        locale::set_arabic(&ctx, false);
         click(&mut app, &ctx, "Cancel");
         assert!(!app.names.is_open() && app.archive.is_none());
         Ok(())

@@ -326,7 +326,8 @@ impl Compare {
                                 format!("{heading} · {error}")
                             }
                         };
-                        ui.add(Label::new(RichText::new(msg.as_str()).color(c.amber)).truncate())
+                        let line = rtl::short(ui, &msg, TextStyle::Body.resolve(ui.style()));
+                        ui.add(Label::new(RichText::new(line).color(c.amber)).truncate())
                             .on_hover_text(msg);
                     }
                 }
@@ -468,6 +469,28 @@ mod tests {
             app.compare.paths.swap(0, 1);
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_long_error_keeps_its_heading_in_arabic() {
+        let ctx = Context::default();
+        locale::initialize(&ctx);
+        locale::set_arabic(&ctx, true);
+        let mut compare = Compare::default();
+        compare.open(Path::new("."), Some("a.zip".into()));
+        compare.paths[1] = Some("b.zip".into());
+        compare.result = Some(Err(anyhow::anyhow!(
+            "Cannot read {}",
+            "long name ".repeat(9)
+        )));
+        let mut render = || {
+            ctx.run(compact_input(1.), |ctx| {
+                compare.show(ctx, Palette::new(false))
+            })
+        };
+        let _ = render();
+        let _ = render();
+        assert!(rtl::shows_start(&render(), tr(&ctx, "Comparison stopped")));
     }
 
     #[test]

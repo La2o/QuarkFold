@@ -110,21 +110,39 @@ pub(super) fn wrap(ui: &Ui, text: &str, font: FontId) -> String {
         .join("\n")
 }
 
-fn rows(paragraph: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
-    // Only prepared labels use these forms. Names and system messages do not,
-    // so their words keep the order they are written in.
-    let arabic = |word: &str| {
-        word.chars()
-            .any(|c| matches!(c, '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}'))
+/// egui shortens a line at its right end, where prepared Arabic starts. Leave out
+/// the end of the sentence instead, which is on the left.
+pub(super) fn short(ui: &Ui, text: &str, font: FontId) -> String {
+    let fits = |row: &str| {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(row.to_owned(), font.clone(), Color32::WHITE);
+        galley.size().x <= ui.available_width() - 1.
     };
+    let first = text.split('\n').next().unwrap_or_default();
+    // A system message that is not translated starts on the left.
+    if !locale::rtl(ui.ctx()) || !prepared(first) || first == text && fits(text) {
+        return text.to_owned();
+    }
+    format!("… {}", rows(first, |row| fits(&format!("… {row}")))[0])
+}
+
+/// Only prepared labels use these forms. Names and system messages do not,
+/// so their words keep the order they are written in.
+fn prepared(word: &str) -> bool {
+    word.chars()
+        .any(|c| matches!(c, '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}'))
+}
+
+fn rows(paragraph: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
     let words = paragraph.split(' ').collect::<Vec<_>>();
     let mut reading = Vec::new();
     let runs = words
-        .chunk_by(|a, b| arabic(a) == arabic(b))
+        .chunk_by(|a, b| prepared(a) == prepared(b))
         .collect::<Vec<_>>();
     for (run, chunk) in runs.into_iter().enumerate().rev() {
         let mut chunk = chunk.to_vec();
-        if arabic(chunk[0]) {
+        if prepared(chunk[0]) {
             chunk.reverse();
         }
         reading.extend(chunk.into_iter().map(|word| (run, word)));
@@ -134,7 +152,7 @@ fn rows(paragraph: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
         for chunk in row.chunk_by(|a, b| a.0 == b.0).rev() {
             let start = words.len();
             words.extend(chunk.iter().map(|&(_, word)| word));
-            if arabic(chunk[0].1) {
+            if prepared(chunk[0].1) {
                 words[start..].reverse();
             }
         }
@@ -156,6 +174,32 @@ pub(super) fn trailing(ctx: &Context) -> Layout {
     Flow::new(ctx).opposite().layout()
 }
 
+/// Whether this prepared text is on screen without its end, but with its start.
+#[cfg(test)]
+pub(super) fn shows_start(output: &FullOutput, full: &str) -> bool {
+    let first = full.split('\n').next().unwrap();
+    let start = first.rsplit(' ').next().unwrap();
+    output.shapes.iter().any(|s| {
+        matches!(&s.shape, Shape::Text(t) if !t.galley.elided
+            && t.galley.text().starts_with('…') && t.galley.text().ends_with(start))
+    })
+}
+
+/// Whether this prepared text is on screen in several rows, read from the top.
+#[cfg(test)]
+pub(super) fn reads_down(output: &FullOutput, full: &str) -> bool {
+    let (start, end) = (full.rsplit(' ').next(), full.split(' ').next());
+    output.shapes.iter().any(|s| {
+        let Shape::Text(t) = &s.shape else {
+            return false;
+        };
+        let rows: Vec<_> = t.galley.rows.iter().map(|row| row.row.text()).collect();
+        rows.len() > 1
+            && rows[0].rsplit(' ').next() == start
+            && rows[rows.len() - 1].split(' ').next() == end
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,6 +214,34 @@ mod tests {
         );
         assert_eq!(rows("plain words here", fits), ["plain", "words", "here"]);
         assert_eq!(rows("", fits), [""]);
+    }
+
+    #[test]
+    fn a_shortened_arabic_status_keeps_its_start() {
+        let ctx = Context::default();
+        locale::initialize(&ctx);
+        let mut app = App::with_args(&ctx, std::iter::empty());
+        app.message = "The archive stays. The file is in use by another program.".into();
+        app.destination = Some("out".into());
+        locale::set_arabic(&ctx, true);
+        let mut render = || ctx.run(compact_input(1.), |ctx| app.panels(ctx));
+        let _ = render();
+        let output = render();
+        let full = messages::status(
+            &ctx,
+            "The archive stays. The file is in use by another program.",
+        );
+        assert!(shows_start(&output, &full));
+
+        // The second line of a short message is left out in the same way.
+        app.message = "Archive saved\nThe previous version was kept as a.zip".into();
+        let output = ctx.run(compact_input(1.), |ctx| app.panels(ctx));
+        assert!(shows_start(&output, tr(&ctx, "Archive saved")));
+        // egui cuts a message of the system at its end, which is on the right.
+        app.message = "The system says something. ".repeat(9);
+        let output = ctx.run(compact_input(1.), |ctx| app.panels(ctx));
+        let cut = |s: &epaint::ClippedShape| matches!(&s.shape, Shape::Text(t) if t.galley.elided && t.galley.text() == app.message);
+        assert!(output.shapes.iter().any(cut));
     }
 
     #[test]

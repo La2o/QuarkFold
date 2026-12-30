@@ -124,8 +124,8 @@ impl Contents {
             Contents::SkipLinks(reason) => {
                 ui.colored_label(c.amber, tr(ctx, "Preview unavailable. QuarkFold can still check the archive as it extracts, skip links and report them."));
                 let reason = messages::translate(ctx, reason);
-                ui.add(Label::new(reason.as_str()).truncate())
-                    .on_hover_text(reason);
+                let line = rtl::short(ui, &reason, TextStyle::Body.resolve(ui.style()));
+                ui.add(Label::new(line).truncate()).on_hover_text(reason);
                 None
             }
         }
@@ -596,6 +596,22 @@ mod tests {
         app.begin_restore(&ctx, archive, output.clone());
         wait_preview(&mut app)?;
         assert!(app.running.is_none() && !output.exists());
+        // A long reason keeps its start in Arabic, which is on the right.
+        let Contents::SkipLinks(reason) = &mut app.restore.as_mut().unwrap().contents else {
+            panic!("no reason")
+        };
+        *reason = format!("Unsupported ZIP link {}", "long name ".repeat(9));
+        let full = reason.clone();
+        locale::initialize(&ctx);
+        locale::set_arabic(&ctx, true);
+        let mut render = || ctx.run(compact_input(1.), |ctx| app.dialogs(ctx));
+        let _ = render();
+        let _ = render();
+        assert!(rtl::shows_start(
+            &render(),
+            &messages::translate(&ctx, &full)
+        ));
+        locale::set_arabic(&ctx, false);
         let _ = click(&mut app, &ctx, "Extract and skip links");
         let run = app.running.take().unwrap();
         let Done::Extracted(_, summary) = run.rx.recv_timeout(Duration::from_secs(30))?? else {

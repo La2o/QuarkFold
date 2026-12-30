@@ -60,6 +60,26 @@ fn tools_fit_in_both_themes_at_minimum_size() {
     }
 }
 
+#[test]
+fn the_recovery_page_reads_from_the_top_in_arabic() {
+    let ctx = Context::default();
+    locale::initialize(&ctx);
+    locale::set_arabic(&ctx, true);
+    let mut app = App::with_args(&ctx, std::iter::empty());
+    app.parts_dialog = true;
+    app.tool_tab = ToolTab::Recovery;
+    let mut render = || ctx.run(compact_input(1.), |ctx| app.dialogs(ctx));
+    let _ = render();
+    let _ = render();
+    let output = render();
+    for text in [
+        "Create a .qfr file while the original is healthy. Keep it private and separate. Recovery records can reveal file contents.",
+        "Use the damaged file and its matching .qfr records to save a new copy. The original stays unchanged.",
+    ] {
+        assert!(rtl::reads_down(&output, tr(&ctx, text)), "{text}");
+    }
+}
+
 /// The tabs of File tools.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum ToolTab {
@@ -218,7 +238,12 @@ impl App {
         let file = selected.filter(|p| !is_record(p));
         if records.is_none() {
             ui.strong(tr(ui.ctx(), "Prepare for damage"));
-            ui.label(tr(ui.ctx(), "Create a .qfr file while the original is healthy. Keep it private and separate. Recovery records can reveal file contents."));
+            let color = ui.visuals().text_color();
+            let text = tr(
+                ui.ctx(),
+                "Create a .qfr file while the original is healthy. Keep it private and separate. Recovery records can reveal file contents.",
+            );
+            edit::note(ui, text, 14., color);
             repair::amounts(ui, &mut self.repair.tool);
             if primary(ui, "Create recovery records…")
                 && let Some(source) = file.map(Path::to_owned).or_else(|| {
@@ -244,12 +269,21 @@ impl App {
             ui.add_space(6.);
         }
         ui.strong(tr(ui.ctx(), "Repair a damaged file"));
-        ui.label(tr(ui.ctx(), "Older .qfr files work too, but repair less."));
-        ui.label(if records.is_some() {
-            tr(ui.ctx(), "Choose the damaged file that matches these recovery records. QuarkFold saves a new copy.")
+        let color = ui.visuals().text_color();
+        let text = tr(ui.ctx(), "Older .qfr files work too, but repair less.");
+        edit::note(ui, text, 14., color);
+        let text = if records.is_some() {
+            tr(
+                ui.ctx(),
+                "Choose the damaged file that matches these recovery records. QuarkFold saves a new copy.",
+            )
         } else {
-            tr(ui.ctx(), "Use the damaged file and its matching .qfr records to save a new copy. The original stays unchanged.")
-        });
+            tr(
+                ui.ctx(),
+                "Use the damaged file and its matching .qfr records to save a new copy. The original stays unchanged.",
+            )
+        };
+        edit::note(ui, text, 14., color);
         action_row(ui, |ui| {
             if primary(ui, "Repair a copy…")
                 && let Some(source) = file.map(Path::to_owned).or_else(|| {

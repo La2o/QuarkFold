@@ -11,7 +11,8 @@ const UNREADABLE: &str = "This file is not a readable archive. It may be damaged
 const CUT_OFF: &str = "The archive is incomplete or damaged. Copy or download it again.";
 const METHOD: &str = "The archive uses a compression method that QuarkFold cannot read.";
 const MEMORY: &str = "This archive needs more memory than QuarkFold allows, or it is damaged.";
-const RAR_PASSWORD: &str = "Password-protected RAR files are not supported.";
+const RAR_PASSWORD: &str =
+    "QuarkFold opens password-protected RAR archives only in the newer RAR 5 format.";
 const RAR_FEATURE: &str = "This RAR archive uses a feature that QuarkFold cannot read.";
 const SPLIT: &str =
     "This is one part of a split archive. Open the first part and keep all parts in one folder.";
@@ -127,9 +128,16 @@ fn summary(message: &str) -> Option<&'static str> {
 // Errors are printed as "context: cause". Translate the parts that are known.
 fn chain(ctx: &Context, message: &str) -> String {
     for (at, separator) in message.match_indices(": ") {
-        // What follows such a head is a name, even if it reads like a message.
-        if ENGINE.contains(&format!("{}: {{0}}", &message[..at]).as_str()) {
+        // What follows such a head is a name, even if it reads like a message. The
+        // head can itself be the cause in a message that is recognized as a whole.
+        let head = message[..at].rsplit(": ").next().unwrap_or_default();
+        if ENGINE.contains(&format!("{head}: {{0}}").as_str()) {
             break;
+        }
+        // The cause in such a head goes on behind it and is translated as a whole.
+        let goes_on = |key: &&str| !splits(key, &message[..at]).is_empty();
+        if APP_WITH_CAUSE.iter().any(goes_on) {
+            continue;
         }
         if let Some(head) = known(ctx, &message[..at], true) {
             let tail = chain(ctx, &message[at + separator.len()..]);
@@ -329,6 +337,48 @@ mod tests {
         }
     }
 
+    /// Without its own line in the table, only the start of such a note is translated.
+    #[test]
+    fn every_reason_to_keep_an_archive_is_translated_behind_the_result() {
+        let app = source("src");
+        let notes: BTreeSet<_> = app
+            .split('"')
+            .filter(|text| text.starts_with("The archive stays. ") && !text.contains('{'))
+            .filter(|&text| text != "The archive stays. No reason.")
+            .collect();
+        assert!(notes.len() >= 9, "{notes:?}");
+        let ctx = Context::default();
+        for code in LANGUAGES {
+            locale::set_language(&ctx, code);
+            for note in &notes {
+                assert_ne!(tr(&ctx, note), *note, "{code}");
+                let shown = translate(&ctx, &format!("Extracted 5 items in 1 s   ·   {note}"));
+                assert!(shown.contains(tr(&ctx, note)), "{code}: {shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn entries_that_no_format_can_restore_are_named_in_every_language() {
+        let ctx = Context::default();
+        for code in LANGUAGES {
+            locale::set_language(&ctx, code);
+            for message in [
+                "Unsupported ZIP special entry \"pipe\"",
+                "Unsupported 7Z special entry \"pipe\"",
+                "Unsupported RAR special entry \"pipe\"",
+                "Unsupported sparse TAR file \"disk.img\"",
+                "Unsupported global TAR value \"path\"",
+                "Unsupported global TAR header between a record and its file",
+                "Contradictory PAX values for \"a.txt\"",
+                "TAR name or metadata record is larger than 1 MiB",
+            ] {
+                let shown = translate(&ctx, message);
+                assert!(!shown.contains(&message[..12]), "{code}: {shown}");
+            }
+        }
+    }
+
     #[test]
     fn unknown_messages_and_english_stay_exactly_as_written() {
         let ctx = Context::default();
@@ -383,6 +433,31 @@ mod tests {
             let raw = format!("Message système. (os error {code})");
             assert_eq!(translate(&ctx, &raw), format!("{}\n{raw}", tr(&ctx, key)));
         }
+        assert_eq!(
+            translate(
+                &ctx,
+                "The archive was saved, but without its repair file: Destination already exists: D:\\a.qfr"
+            ),
+            "L’archive a été enregistrée, mais sans son fichier de réparation : La destination existe déjà : D:\\a.qfr"
+        );
+        assert_eq!(
+            translate(
+                &ctx,
+                "The archive was saved, but without its repair file: Cannot save D:\\a.qfr: Message système. (os error 1224)"
+            ),
+            "L’archive a été enregistrée, mais sans son fichier de réparation : Impossible d’enregistrer D:\\a.qfr: Message système. (os error 1224)"
+        );
+        assert_eq!(
+            translate(
+                &ctx,
+                "The archive is damaged in 2 places. All can be repaired."
+            ),
+            tr(
+                &ctx,
+                "The archive is damaged in {0} places. All can be repaired."
+            )
+            .replace("{0}", "2")
+        );
         assert_eq!(
             translate(&ctx, "Cannot use checkpoint folder D:\\c. Cancelled"),
             "Impossible d’utiliser le dossier de points de reprise D:\\c. Annulé"

@@ -86,8 +86,12 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 - [x] [Repack an archive](GUIDE.md#repack-in-the-app) to `.qfold` or 7Z and show the real new size before saving. The command line has `repack` for other formats.
 - [x] Give each archive type its own icon, offer to skip links in 7Z and RAR, and read unusual ZIP, TAR, 7Z, RAR and LZ4 files correctly or refuse them.
 - [x] Show a plain sentence in all five languages above the technical text of common failures. The texts were collected from damaged and locked files with the development build. Chosen options are readable in the light theme, and a test checks their contrast in both themes. Pass 222 desktop tests (four live checks ignored), formatting and Clippy on Windows.
+- [x] [Extract here](GUIDE.md#extract-here) from Explorer and the app, for one or several archives. Nothing is overwritten or merged, and links or a folder at fault get a button that helps.
+- [x] [Create a separate archive for each item](GUIDE.md#a-separate-archive-for-each-item) as one group in the job list, with one password for all.
+- [x] [Move an archive to the Recycle Bin](GUIDE.md#move-the-archive-to-the-recycle-bin-afterwards) after a clean extraction. It stays if anything is missing or Windows would delete it for good. The tests use a stand-in for the bin.
+- [x] [Read the names of old ZIP, TAR and RAR 4 archives](GUIDE.md#names-in-old-archives) in their own alphabet, with other readings to choose from. The command line has `--names`.
 - [ ] Try all of this by hand in the running app, plain and with a password. The windows were only tested and drawn off screen.
-- [ ] Offer Extract in the Explorer menu for several archives.
+- [ ] Decide on one name for the folder of an extraction. Extract here makes `photos`, the other windows suggest `photos - extracted`.
 - [ ] Refresh the folder tree screenshots, which show the old address row.
 - [ ] Show that a wrong password is possible when a protected ZIP with the older encryption cannot be unpacked. About one wrong password in 256 passes the first check, and the app then only says that the data is damaged.
 - [ ] Other failures still show only the technical text. Disk full was not reproduced with a real full drive.
@@ -119,7 +123,8 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 
 - [x] Write version 2 of the `.qfr` file. With records of 3–4% or 10–11%, it restores a damaged stretch of 2.5% or 9%, separate spots up to a limit for each group, a missing end and damage in the records themselves. Version 1 could fail on 20 bytes across a chunk border. Old files still repair.
 - [x] Refuse to bring back an archive from before an edit, warn if an edit cannot be ruled out, and write no copy if nothing is damaged. Damaged stretches, cuts and 300 to 1,000 scattered spots in a 1.3 GiB file were restored byte for byte on Windows.
-- [ ] Offer the amount, the check and its answer in the desktop app, which always writes the normal amount now.
+- [x] [Offer repair data in the app](GUIDE.md#add-repair-data-to-an-archive) for a new archive, in two amounts, and make it again after each change. A failed test or extraction leads to the check and to a repaired copy that is tested. The command line has `create --repair-data`.
+- [ ] Use one term. New texts say repair data and repair file, older ones say recovery records.
 - [ ] Damage in a ZIP index that the test accepts, such as a changed date, looks like an edit and is refused.
 - [ ] Try a drive with real bad sectors. Unreadable places were only simulated.
 

@@ -679,7 +679,8 @@ impl App {
                     .max(80.);
                     ui.allocate_ui(vec2(width, 30.), |ui| {
                         let message = messages::status(ctx, &self.message);
-                        ui.add(Label::new(RichText::new(&message).size(13.)).truncate())
+                        let line = rtl::short(ui, &message, FontId::proportional(13.));
+                        ui.add(Label::new(RichText::new(line).size(13.)).truncate())
                             .on_hover_text(message);
                     });
                     if let Some(p) = &self.destination

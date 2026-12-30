@@ -585,11 +585,18 @@ impl Queue {
                         let (label, color) = last.outcome.label(c);
                         ui.colored_label(color, tr(ui.ctx(), label));
                         let detail = messages::translate(ctx, &last.detail);
-                        let line = detail.replace('\n', " ");
-                        ui.add(
-                            Label::new(format!("{}   ·   {line}", filename(&last.path))).truncate(),
-                        )
-                        .on_hover_text(detail);
+                        let name = filename(&last.path);
+                        let mut lines: Vec<_> = detail.split('\n').collect();
+                        let line = if locale::rtl(ctx) {
+                            // Prepared Arabic is in display order: the first part goes on the right.
+                            lines.reverse();
+                            ui.add(Label::new(format!("·   {name}")).truncate());
+                            let font = TextStyle::Body.resolve(ui.style());
+                            rtl::short(ui, &lines.join(" "), font)
+                        } else {
+                            format!("{name}   ·   {}", lines.join(" "))
+                        };
+                        ui.add(Label::new(line).truncate()).on_hover_text(detail);
                     }
                 });
             });
@@ -827,7 +834,8 @@ impl App {
         let response = dialog(ctx, "close-background-jobs", c).show(ctx, |ui| {
             ui.set_width(404.);
             dialog_title(ui, Icon::Box, "Close QuarkFold?", c);
-            ui.label(tr(ui.ctx(),"Closing the app cancels work in progress and discards the waiting list. Completed archives stay on disk."));
+            let text = tr(ui.ctx(), "Closing the app cancels work in progress and discards the waiting list. Completed archives stay on disk.");
+            edit::note(ui, text, 14., ui.visuals().text_color());
             action_row(ui, |ui| {
                 if primary(ui, "Keep open") {
                     self.queue.close = Close::Open;

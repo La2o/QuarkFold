@@ -86,6 +86,49 @@ fn close_precedes_dequeue_and_keep_open_preserves_password_job() -> anyhow::Resu
 }
 
 #[test]
+fn the_close_question_reads_from_the_top_in_arabic() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ctx = Context::default();
+    locale::initialize(&ctx);
+    let mut app = App::with_args(&ctx, std::iter::empty());
+    locale::set_arabic(&ctx, true);
+    let output = dir.path().join("a.zip");
+    app.queue
+        .enqueue(vec![dir.path().join("a")], output, Job::default(), true)
+        .unwrap();
+    close_request(&mut app, &ctx);
+    let _ = frame(&mut app, &ctx, compact_input(1.));
+    let output = frame(&mut app, &ctx, compact_input(1.));
+    let text = "Closing the app cancels work in progress and discards the waiting list. Completed archives stay on disk.";
+    assert!(rtl::reads_down(&output, tr(&ctx, text)));
+    Ok(())
+}
+
+#[test]
+fn the_line_below_the_list_keeps_its_start_in_arabic() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let ctx = Context::default();
+    locale::initialize(&ctx);
+    let mut app = App::with_args(&ctx, std::iter::empty());
+    let missing = dir.path().join("missing");
+    let task = Task::Create(vec![missing], dir.path().join("Photos.zip"));
+    app.queue.active = Some(Running::start(&ctx, task, Job::default()));
+    finish_queue(&mut app, &ctx);
+    let lines = [
+        r"The archive was saved, but without its repair file: Destination already exists: D:\a.qfr",
+        "5.3 KiB to 267 B   ·   Ratio 4.9%   ·   0.02 s",
+    ];
+    app.queue.history[0].detail = lines.join("\n");
+    locale::set_arabic(&ctx, true);
+    let _ = frame(&mut app, &ctx, compact_input(1.));
+    let output = frame(&mut app, &ctx, compact_input(1.));
+    let full = messages::translate(&ctx, lines[0]);
+    assert!(rtl::shows_start(&output, &full));
+    visible_label(&output, "·   Photos.zip");
+    Ok(())
+}
+
+#[test]
 fn confirmed_exit_wakes_paused_writer_and_discards_pending_jobs() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let ctx = Context::default();

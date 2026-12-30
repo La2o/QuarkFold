@@ -83,7 +83,7 @@ const DOS: [(&str, &str); 7] = [
 ];
 
 /// All readings to choose from.
-const READINGS: [&str; 24] = [
+pub const READINGS: [&str; 24] = [
     "IBM437",
     "IBM850",
     "IBM852",

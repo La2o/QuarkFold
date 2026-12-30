@@ -34,6 +34,27 @@ Keep the inputs unchanged during the run. Allow temporary space for up to two ar
 
 Check **Include 7Z, XZ and Bzip2** to compare ten formats. QFold uses the current stable writer automatically. The extra trials can take considerably longer. Set a part size in the results to see how many pieces the smallest archive and ZIP would need. Save your choice, then use **File tools → Split / Join** with the same limit.
 
+### A separate archive for each item
+
+Select two or more files or folders, press **Add** and tick **A separate archive for each item**. Each one gets an archive of its own, all in the folder that you choose: `photos` becomes `photos.qfold` and `report.pdf` becomes `report.pdf.qfold`. A number is added to a taken name. A folder and something inside it count once. The archives cannot go into one of the selected folders.
+
+The archives wait under **Jobs** as one group. One failure does not stop the others. **Cancel all** ends the group and keeps the finished archives. With a password you type it twice for the whole group, and every archive gets it.
+
+### Add repair data to an archive
+
+Tick **Add repair data** when you create an archive. QuarkFold then saves a second file beside it, for example `photos.qfold.qfr`. If parts of the archive go bad, this file can bring them back. The tick is off each time. The archive itself does not change, so a ZIP still opens in every other program.
+
+- **Normal** adds about 3% and repairs one damaged stretch of up to 2.5% of the archive or a few separate spots. The smallest file has 21 KB.
+- **Strong** adds about 10% and repairs up to 9% in one stretch. The smallest file has 37 KB.
+
+Keep the `.qfr` file. Beside the archive the app finds it by itself. A copy on another drive also helps if the first drive goes bad. If you rename or move the archive, do the same with its `.qfr` file.
+
+**When an archive is damaged** · If a test or an extraction fails and the repair file lies beside the archive, the error window has a **Check for damage** button. It only reads. If a repair is possible, **Save a repaired copy** saves for example `photos - repaired.qfold` in the same folder and tests it. The damaged archive stays as it is.
+
+**When you change an archive** · QuarkFold makes its repair file again, which takes a little longer. **Undo** brings back both files. If another program changes the archive, the old repair file no longer fits. Make a new one under **File tools → Recovery**.
+
+Repair data does not replace a second copy of your files. It cannot help if the drive or the archive is lost, if more is damaged than it covers, or if bytes were inserted or removed in the middle. If the archive has no password, parts of its content can be read from the repair file. [Details and the command line](#recovery-records)
+
 ### Change files inside an archive
 
 In the desktop app, open a `.qfold`, ZIP or 7Z archive. Select files or folders and press **Delete** or **F2**, or right-click them. Drop files onto a folder to add them. **Edit archive…** opens one window for adding, renaming and deleting. Save one kind of change before you choose another. **Save changes** alters the archive itself and keeps it open. **Save as new archive…** leaves the old one as it is. If a name is already taken, choose **Replace** or **Keep both**. RAR, CAB and TAR archives cannot be changed.
@@ -48,9 +69,36 @@ Open a current `.qfold` backup and click **Update…**. In a narrow window it is
 
 Files with the same size and date count as unchanged. Deleted files stay in the backup. Tick **Also remove deleted files from the backup** to take them out. One exception: if a file now has the name of a deleted folder, the files of that folder leave the backup even without the tick. The list says so before you save. **Undo** works as after any other change. See the [command line](#update-a-backup) for the same job with more options.
 
+### Extract here
+
+Open an archive, or select one or more archives in a folder, and click **Extract here**. It starts at once and puts the files next to each archive.
+
+- An archive with a single file or folder at the top puts that item there.
+- An archive with several gets a new folder with the name of the archive.
+- A taken name gets a number, such as `photos (2)`. Nothing is overwritten or merged.
+
+In Explorer, right-click the archives and choose **QuarkFold → Extract here**. A small window shows the progress and closes by itself if everything went well. Otherwise it stays and says what happened. **Extract without links** and **Choose another folder…** appear there if they can help. If you cancel, the archive in progress leaves nothing behind and the finished ones stay. An archive with a password asks for it. **Skip this archive** goes on with the next one.
+
+### Move the archive to the Recycle Bin afterwards
+
+On Windows, the windows for extracting an archive and for extracting several have the tick **Move the archive to the Recycle Bin afterwards**. It is off each time. The archive goes to the Recycle Bin only if everything in it was extracted. It stays, and QuarkFold says why, if
+
+- there was an error, you cancelled, chose only some of the files or left out links,
+- the archive changed meanwhile, or another program or job uses it,
+- it may be one part of a split archive,
+- the drive has no Recycle Bin, as with network drives and most USB sticks, or the archive is too large for it.
+
+QuarkFold never deletes the archive for good. Its `.qfr` file stays where it is. In a folder that OneDrive or a similar service keeps in sync, the archive also disappears from your other devices.
+
+### Names in old archives
+
+Many old ZIP, TAR and RAR 4 archives do not say which alphabet their names use. QuarkFold decides from all names of the archive together. If that was a guess, a line above the list says for example **Names read as Japanese (Shift_JIS).** Do the names look wrong? Click **Not right?** beside it and pick another reading. Each choice shows a real name from the archive. Choices that would give unsafe or equal names are grey.
+
+The choice counts until you leave the archive. If you change the archive, the names are saved as they are shown, so check them first. Names that the archive marks as Unicode always stay as they are.
+
 ### Extract several archives
 
-Select two or more archives in a folder, then click **Extract all**. Each archive gets its own new folder, next to the archive or in a folder that you choose. A number is added to a taken name, and nothing is overwritten. A password that worked is also tried on the other selected archives. You can skip an archive whose password you do not have. One failed archive does not stop the rest. A list at the end says what happened to each one.
+Select two or more archives in a folder, then click **Extract all**. Each archive gets its own new folder, next to the archive or in a folder that you choose. A number is added to a taken name, and nothing is overwritten. A password that worked is also tried on the other selected archives. **Skip this archive** leaves out one whose password you do not have. One failed archive does not stop the rest. A list at the end says what happened to each one.
 
 ### Preview pictures and text
 
@@ -86,9 +134,11 @@ The parts are contiguous slices of an existing file. Encrypted archives stay enc
 
 ### Install on Windows
 
-Setup adds a Start menu shortcut and lets you choose classic File Explorer actions. Your default apps stay unchanged. Right-click one or more files and folders and choose **QuarkFold → Create archive**. For **Extract archive**, select one supported archive. On Windows 11, use **Show more options** or Shift + right-click. For selections too long for a Windows command line, select the items inside QuarkFold and use **Add**.
+Setup adds a Start menu shortcut and lets you choose classic File Explorer actions. Your default apps stay unchanged. Right-click one or more files and folders and choose **QuarkFold → Create archive**. For **Extract archive** or [**Extract here**](#extract-here), select one or more supported archives. On Windows 11, use **Show more options** or Shift + right-click. For selections too long for a Windows command line, select the items inside QuarkFold and use **Add**.
 
 After installation, right-click an archive and choose **Open with → Choose another app → QuarkFold** to browse it. Choose **Always** if you want double-click to use QuarkFold for that extension. Windows matches the final suffix, so `.tar.gz` shares its menu with `.gz`. Standalone compressed streams are unsupported.
+
+Archives that open with QuarkFold have an icon for their type, such as ZIP, 7Z, RAR or `.qfold`. If you chose QuarkFold for a type in 0.15.1 or earlier, Windows keeps showing the older common icon. Choose QuarkFold once more for that type, as above or in **Settings → Apps → Default apps**.
 
 **Windows 11 installer from 0.11.1** · Setup and in-app updates include the modern menu automatically. The checkbox controls only the classic menu. Close all QuarkFold windows and approve the Windows prompt for the bundled MSIX. If registration fails, Setup stops before replacing the app. Removing QuarkFold also removes the matching managed menu package.
 
@@ -111,12 +161,26 @@ The request includes the app version. Filenames and archive contents stay on you
 ```sh
 quarkfold create backup.zip photos notes.txt
 quarkfold create backup.tar.zst photos --preset fast --threads 4
+quarkfold create backup.7z photos --repair-data normal
 quarkfold list backup.zip
 quarkfold test backup.zip
 quarkfold extract backup.zip restored
 quarkfold bench photos
 quarkfold formats
 ```
+
+`--repair-data normal` or `strong` also saves a [repair file](#recovery-records) beside the new archive, here `backup.7z.qfr`. It works with `--auto` too. If only the repair file fails, the archive stays and the command ends with an error.
+
+### Names in old archives on the command line
+
+`list`, `test`, `extract`, `edit` and `repack` read [old names](#names-in-old-archives) as the app does. After a guess they say which alphabet was used and which others fit. Choose one with `--names`. They also say if the archive has no old names and the option had no effect.
+
+```sh
+quarkfold list old.zip --names Shift_JIS
+quarkfold extract old.zip restored --names Shift_JIS
+```
+
+`mixed` is for archives that hold names in UTF-8 and in the DOS alphabet. `quarkfold list --help` shows all choices.
 
 ### QuarkFold Auto
 
@@ -149,7 +213,7 @@ Select a supported format, check **Protect with password**, choose a destination
 | `.7z` | AES-256 for contents and the archive header | No |
 | `.qfold` | [Binary age encryption](https://age-encryption.org/v1) with scrypt around the entire QFold stream | No |
 
-Encrypted v6 requires **0.5.0 or later**. Encrypted v5 requires **0.2.1 or later**. You can browse and extract selected files after entering the password. Password-protected RAR files are not supported.
+Encrypted v6 requires **0.5.0 or later**. Encrypted v5 requires **0.2.1 or later**. You can browse and extract selected files after entering the password.
 
 ```sh
 quarkfold create private.qfold documents --password
@@ -160,7 +224,7 @@ quarkfold test private.7z --password
 quarkfold extract private.7z restored-private --password
 ```
 
-QuarkFold also opens RAR 5 archives with a password. RAR can encrypt the contents only or the filenames too.
+QuarkFold also opens RAR 5 archives with a password, but not RAR 4. RAR can encrypt the contents only or the filenames too.
 
 `--password` opens a hidden interactive prompt. It also works with `edit`, `update`, `repack` and `repair`. Keep the password out of command arguments. QuarkFold cannot recover a lost password. Password protection is unavailable with Auto, **Compare formats** and `bench`.
 
@@ -273,7 +337,7 @@ The original stays unchanged. For a v6 archive the development version [copies t
 
 To replace a file or folder at the archive root, use `--remove` and `--add` with the same name in one command. The development version also has `--add-as PATH NAME`, which adds a file or folder under an exact archive path.
 
-With `--in-place` instead of a second archive, the development version changes the archive itself. The new archive is complete and verified before it takes the name. The previous one stays beside it, for example as `backup - before edit.qfold`, until you delete it. If the archive changes in the meantime or another program keeps it open, nothing is replaced. After a crash or power loss, a folder named `quarkfold-edit-` and some letters can stay beside the archive. Delete it when no edit is running.
+With `--in-place` instead of a second archive, the development version changes the archive itself. The new archive is complete and verified before it takes the name. The previous one stays beside it, for example as `backup - before edit.qfold`, until you delete it. If a `.qfr` file belongs to the archive, it is made again and the previous one stays as `backup - before edit.qfold.qfr`. If the archive changes in the meantime or another program keeps it open, nothing is replaced. After a crash or power loss, a folder named `quarkfold-edit-` and some letters can stay beside the archive. Delete it when no edit is running.
 
 On Windows the new archive gets the access rights of a new file in its folder. An archive with other rights is refused, because more people could read the new one. This includes archives that were moved here from a folder with other rights. To edit such an archive in place, set the rights for the folder and let the archive inherit them. On Linux and macOS it keeps its permissions and its group. If the group cannot be kept, it gets no rights. Linux access lists are kept as well, those of macOS are not.
 
@@ -317,7 +381,7 @@ quarkfold extract backup.qfold restored --memory-mib 128
 
 ### Recovery records
 
-Select a healthy archive and choose **File tools → Recovery → Create recovery records**. Keep the separate `.qfr` file private and on a different device. To repair, choose **Repair a copy** and supply the damaged file, matching records and a new output path.
+Recovery records are the repair data in a `.qfr` file. The app can [save them with a new archive](#add-repair-data-to-an-archive). For an archive that you already have, select it while it is healthy and choose **File tools → Recovery → Create recovery records…**. Keep the `.qfr` file private. To repair a file whose `.qfr` is somewhere else, choose **Repair a copy…** there and supply the damaged file, the matching records and a new output path.
 
 ```sh
 quarkfold recovery backup.qfold backup.qfold.qfr
@@ -325,8 +389,6 @@ quarkfold repair --check damaged.qfold backup.qfold.qfr
 quarkfold repair damaged.qfold backup.qfold.qfr repaired.qfold
 quarkfold test repaired.qfold
 ```
-
-The app makes records with the normal amount. Use the command line for strong ones.
 
 The records divide the archive into pieces of 4 to 32 KiB. They restore lost pieces from one long stretch, a missing end or separate bad spots. Unreadable sectors count as lost pieces.
 

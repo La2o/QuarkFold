@@ -935,7 +935,7 @@ mod tests {
         );
         click(&mut app, &ctx, "Extract");
         finish(&mut app, &ctx);
-        click(&mut app, &ctx, "Skip");
+        click(&mut app, &ctx, "Skip this archive");
         finish(&mut app, &ctx);
         answered(&mut app, &ctx);
         let mut moved = calls.lock().unwrap().clone();
@@ -1242,3 +1242,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod together_tests;

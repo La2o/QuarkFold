@@ -354,7 +354,7 @@ impl App {
         work.waits = true;
         work.action = "Extract archive";
         // Beside a single archive, Cancel says the same.
-        work.decline = (count > 1).then_some(if here { "Skip this archive" } else { "Skip" });
+        work.decline = (count > 1).then_some("Skip this archive");
         work.note = (at + 1 < count)
             .then_some("QuarkFold also tries this password on the other selected archives.");
         work.stopped = |app, ctx, reason| {
@@ -656,7 +656,7 @@ pub(super) mod tests {
         finish(&mut app, &ctx);
         let output = settled(&mut app, &ctx);
         assert!(shown(&output, "also tries this password"));
-        visible_label(&output, "Skip");
+        visible_label(&output, "Skip this archive");
         enter(&mut app, &ctx, "wrong");
         assert!(app.batch.results.is_empty() && app.vault.session().is_empty());
         assert!(shown(&settled(&mut app, &ctx), "Incorrect password"));
@@ -670,7 +670,7 @@ pub(super) mod tests {
         enter(&mut app, &ctx, "two");
         visible_label(&settled(&mut app, &ctx), "e.qfold");
         enter(&mut app, &ctx, "wrong");
-        click(&mut app, &ctx, "Skip");
+        click(&mut app, &ctx, "Skip this archive");
         finish(&mut app, &ctx);
         // A wrong password does not replace the one that worked.
         assert!(app.password_prompt.is_none());
@@ -733,7 +733,7 @@ pub(super) mod tests {
             let mut app = window(&ctx, dir.path(), archives.to_vec());
             click(&mut app, &ctx, "Extract");
             finish(&mut app, &ctx);
-            click(&mut app, &ctx, "Skip");
+            click(&mut app, &ctx, "Skip this archive");
             finish(&mut app, &ctx);
             visible_label(&settled(&mut app, &ctx), "b.zip");
             if escape {

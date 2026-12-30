@@ -1,8 +1,11 @@
 use anyhow::{Context, ensure};
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{
+    Parser, Subcommand, ValueEnum,
+    builder::{PossibleValuesParser, TypedValueParser},
+};
 use quarkfold_engine::{
-    self as engine, Format, Job, Preset,
-    recovery::{self, Verdict},
+    self as engine, Format, Job, NameEncoding, Preset, names,
+    recovery::{self, RepairData, Verdict},
 };
 use std::{
     path::{Path, PathBuf},
@@ -41,6 +44,10 @@ struct Args {
     /// Link handling for create, update, extract and repack. Preserve supports relative TAR symlinks to regular files.
     #[arg(long, global = true, value_enum)]
     links: Option<Links>,
+    /// Read the file names of an old ZIP, TAR or RAR 4 archive in this alphabet on list, test, extract, edit or repack.
+    /// Without this option QuarkFold decides from all names and says so. Names marked as Unicode stay as they are.
+    #[arg(long, global = true, value_name = "ALPHABET", ignore_case = true, value_parser = alphabets())]
+    names: Option<NameEncoding>,
 }
 #[derive(Clone, Copy, ValueEnum)]
 enum Links {
@@ -61,6 +68,36 @@ enum Amount {
     Strong,
 }
 
+impl From<Amount> for recovery::Amount {
+    fn from(amount: Amount) -> Self {
+        match amount {
+            Amount::Normal => Self::Normal,
+            Amount::Strong => Self::Strong,
+        }
+    }
+}
+
+/// For archives with UTF-8 names and DOS names. The engine's name for it is no single word.
+const MIXED: &str = "mixed";
+
+fn label(encoding: NameEncoding) -> &'static str {
+    match encoding {
+        NameEncoding::Auto => "",
+        NameEncoding::Fixed(names::EACH) => MIXED,
+        NameEncoding::Fixed(label) => label,
+    }
+}
+
+fn alphabets() -> impl TypedValueParser<Value = NameEncoding> {
+    let all = || names::READINGS.into_iter().chain([names::EACH]);
+    let all = move || all().map(NameEncoding::Fixed);
+    PossibleValuesParser::new(all().map(label)).map(move |text| {
+        let mut all = all();
+        let found = all.find(|&encoding| label(encoding).eq_ignore_ascii_case(&text));
+        found.expect("one of the possible values")
+    })
+}
+
 #[derive(Subcommand)]
 enum Action {
     /// Create by output extension, or use --auto with an output base name. QFold writes v6.
@@ -78,6 +115,10 @@ enum Action {
         /// Adds compression work. Zero keeps the smallest encoding. Requires --preset small.
         #[arg(long, value_name="PERCENT", value_parser=clap::value_parser!(u8).range(0..=100), conflicts_with = "auto")]
         restore_overhead: Option<u8>,
+        /// Also save a repair file beside the archive, such as backup.zip.qfr. It repairs bad spots, not a lost drive.
+        /// Normal repairs a stretch of 2.5% and adds 3 to 4%, strong 9% and 10 to 11%.
+        #[arg(long, value_enum, value_name = "AMOUNT")]
+        repair_data: Option<Amount>,
         output: PathBuf,
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
@@ -91,6 +132,7 @@ enum Action {
         #[arg(required_unless_present = "in_place")]
         output: Option<PathBuf>,
         /// Change the archive itself. The previous one stays beside it under a new name.
+        /// A repair file that belongs to the archive is made again.
         #[arg(long, conflicts_with = "output")]
         in_place: bool,
         /// Add a file or folder at the archive root. Repeat for more.
@@ -109,6 +151,7 @@ enum Action {
     /// Update a QFold v6 archive with the new and changed files of the folder it was made from.
     /// Files of the same size and date count as unchanged and are not compressed again.
     /// The previous archive stays beside the new one under a new name.
+    /// A repair file that belongs to the archive is made again.
     Update {
         archive: PathBuf,
         /// The folder, or everything that the archive was made from
@@ -145,7 +188,7 @@ enum Action {
         #[arg(long)]
         select: Vec<String>,
     },
-    /// Write a separate file of recovery records for an existing archive
+    /// Write a repair file (.qfr) for an existing archive
     Recovery {
         /// Normal repairs a stretch of 2.5% and adds 3 to 4%, at least 21 KB.
         /// Strong repairs a stretch of 9% and adds 10 to 11%, at least 37 KB.
@@ -154,7 +197,7 @@ enum Action {
         archive: PathBuf,
         records: PathBuf,
     },
-    /// Reconstruct a damaged file using its recovery records and a new output
+    /// Save a repaired copy of a damaged archive with the help of its repair file (.qfr)
     Repair {
         /// Only read, and say whether the file is damaged and can be repaired
         #[arg(long, conflicts_with = "output")]
@@ -295,20 +338,10 @@ impl Args {
     }
 }
 
-fn main() -> anyhow::Result<()> {
-    // Reject attached values before clap can repeat a secret in its error text.
-    if std::env::args_os()
-        .skip(1)
-        .take_while(|arg| arg != "--")
-        .any(|arg| arg.as_encoded_bytes().starts_with(b"--password="))
-    {
-        anyhow::bail!("Use --password alone and enter the password at the hidden prompt.");
-    }
-    let args = Args::parse();
+/// A job with all options except the password.
+fn job_for(args: &Args) -> anyhow::Result<Job> {
     let mut job = Job::default();
     job.options.preset = args.effective_preset()?;
-    // Asking for a preset asks for new compression.
-    let recompress = args.preset.is_some();
     if let Some(links) = args.links {
         ensure!(
             matches!(
@@ -337,6 +370,27 @@ fn main() -> anyhow::Result<()> {
             "--restore-overhead requires --preset small and .qfold output"
         );
         job.options.restore_overhead = *pct;
+    }
+    if let Action::Create {
+        repair_data: Some(amount),
+        ..
+    } = args.action
+    {
+        job.options.repair = Some(amount.into());
+    }
+    if let Some(names) = args.names {
+        ensure!(
+            matches!(
+                args.action,
+                Action::List { .. }
+                    | Action::Test { .. }
+                    | Action::Extract { .. }
+                    | Action::Edit { .. }
+                    | Action::Repack { .. }
+            ),
+            "--names applies to list, test, extract, edit and repack."
+        );
+        job.options.names = names;
     }
     if args.max_threads {
         ensure!(
@@ -388,6 +442,26 @@ fn main() -> anyhow::Result<()> {
         );
         job.use_checkpoints(path)?;
     }
+    Ok(job)
+}
+
+fn main() -> anyhow::Result<()> {
+    // Reject attached values before clap can repeat a secret in its error text.
+    if std::env::args_os()
+        .skip(1)
+        .take_while(|arg| arg != "--")
+        .any(|arg| arg.as_encoded_bytes().starts_with(b"--password="))
+    {
+        anyhow::bail!("Use --password alone and enter the password at the hidden prompt.");
+    }
+    let args = Args::parse();
+    #[cfg(windows)]
+    if let Some(hint) = system_alphabet() {
+        names::set_hint(hint);
+    }
+    let mut job = job_for(&args)?;
+    // Asking for a preset asks for new compression.
+    let recompress = args.preset.is_some();
     if args.password {
         if let Action::Edit { archive, .. } | Action::Update { archive, .. } = &args.action {
             eprintln!(
@@ -415,6 +489,9 @@ fn main() -> anyhow::Result<()> {
     if job.unpacked() {
         eprintln!("This edit used temporary storage for all unpacked files.");
     }
+    if let Some(notice) = names_notice(&job, result.is_ok()) {
+        eprintln!("{notice}");
+    }
     result.map_err(|error| {
         if !job.has_password() && error.is::<engine::PasswordRequired>() {
             error.context("Run the command again with --password to enter the password privately.")
@@ -424,10 +501,59 @@ fn main() -> anyhow::Result<()> {
     })
 }
 
+/// The alphabet of old programs on this PC, as the desktop app takes it. It only
+/// decides between readings that are equally plausible.
+#[cfg(windows)]
+fn system_alphabet() -> Option<NameEncoding> {
+    // SAFETY: This read-only system query takes no arguments.
+    alphabet(unsafe { windows_sys::Win32::Globalization::GetOEMCP() })
+}
+
+#[cfg(windows)]
+fn alphabet(page: u32) -> Option<NameEncoding> {
+    let name = match page {
+        874 => "windows-874".into(),
+        932 => "Shift_JIS".into(),
+        936 => "GBK".into(),
+        949 => "EUC-KR".into(),
+        950 => "Big5".into(),
+        _ => format!("IBM{page}"),
+    };
+    let known = names::READINGS.into_iter().find(|&label| label == name);
+    known.map(NameEncoding::Fixed)
+}
+
+/// Tell how old names were read, if that was a guess, and what else fits. Also
+/// tell if --names was given for nothing.
+fn names_notice(job: &Job, done: bool) -> Option<String> {
+    let given = job.options.names != NameEncoding::Auto;
+    let Some(read) = job.names_read() else {
+        let text = "--names had no effect. This archive has no names in an old alphabet.";
+        return (given && done).then(|| text.to_owned());
+    };
+    if given || !read.guessed {
+        return None;
+    }
+    let mut text = format!("Names read as {}.", label(read.encoding));
+    let others: Vec<_> = read
+        .choices
+        .iter()
+        .filter(|choice| choice.problem.is_none() && choice.encoding != read.encoding)
+        .map(|choice| label(choice.encoding))
+        .collect();
+    if !others.is_empty() {
+        text += " If they look wrong, try --names with ";
+        text += &others.join(", ");
+        text += ".";
+    }
+    Some(text)
+}
+
 /// Follows the archive's own name in the names of the previous ones.
 const BEFORE_EDIT: &str = " - before edit";
 
-/// A free name beside the archive for the one that an edit replaces.
+/// A free name beside the archive for the one that an edit replaces. The repair
+/// file of that one gets the same name with `.qfr`.
 fn backup_name(archive: &Path) -> anyhow::Result<PathBuf> {
     let stem = archive.file_stem().context("Missing archive name")?;
     let extension = archive.extension().unwrap_or_default().to_string_lossy();
@@ -447,10 +573,13 @@ fn backup_name(archive: &Path) -> anyhow::Result<PathBuf> {
             }
             end += &format!(".{extension}");
             let mut name = stem.to_string_lossy().into_owned();
-            while length(&name) + length(&end) > 255 && name.pop().is_some() {}
+            while length(&name) + length(&end) > 251 && name.pop().is_some() {}
             archive.with_file_name(name + &end)
         })
-        .find(|path| path.symlink_metadata().is_err())
+        .find(|path| {
+            let free = |path: &Path| path.symlink_metadata().is_err();
+            free(path) && free(&recovery::beside(path))
+        })
         .expect("an unused number"))
 }
 
@@ -463,7 +592,27 @@ fn edit_in_place(
     let backup = backup_name(archive)?;
     let summary = engine::edit_in_place(archive, &backup, changes, expected, job)?;
     println!("The previous archive is now {}", backup.display());
+    let records = recovery::beside(&backup);
+    if records.is_file() {
+        println!("Its repair file is now {}", records.display());
+    }
+    repair_saved(archive, job);
     Ok(summary)
+}
+
+/// The archive is good, but a script has to notice that something is missing.
+fn repair_missing(data: Option<RepairData>) -> anyhow::Result<()> {
+    if let Some(RepairData::Failed(reason)) = data {
+        anyhow::bail!("The archive was saved, but without its repair file: {reason}");
+    }
+    Ok(())
+}
+
+fn repair_saved(archive: &Path, job: &Job) {
+    if let Some(RepairData::Saved(bytes)) = job.repair_data() {
+        let path = recovery::beside(archive);
+        println!("Repair file {} | {bytes} bytes", path.display());
+    }
 }
 
 fn run(action: Action, recompress: bool, job: &Job) -> anyhow::Result<()> {
@@ -493,6 +642,7 @@ fn run(action: Action, recompress: bool, job: &Job) -> anyhow::Result<()> {
                 );
             }
             let summary = engine::create(&output, &inputs, job)?;
+            repair_saved(&output, job);
             if let Some(dir) = resume {
                 eprintln!(
                     "Reused {} bytes from verified frames. Unencrypted checkpoints retained in {}",
@@ -561,8 +711,12 @@ fn run(action: Action, recompress: bool, job: &Job) -> anyhow::Result<()> {
             );
             let stem = archive.file_stem().unwrap_or_default().to_string_lossy();
             let previous = format!("{stem}{BEFORE_EDIT}");
+            let records = recovery::beside(&archive);
+            let records = records.file_name().unwrap_or_default();
             let others = changes.not_compared.iter();
-            let others: Vec<_> = others.filter(|n| !n.starts_with(&previous)).collect();
+            let others: Vec<_> = others
+                .filter(|n| !n.starts_with(&previous) && records != n.as_str())
+                .collect();
             for name in &others {
                 println!("Not in the archive: {name}");
             }
@@ -631,13 +785,9 @@ fn run(action: Action, recompress: bool, job: &Job) -> anyhow::Result<()> {
             archive,
             records,
         } => {
-            let amount = match amount {
-                Amount::Normal => recovery::Amount::Normal,
-                Amount::Strong => recovery::Amount::Strong,
-            };
-            recovery::create_with(&archive, &records, amount, job)?;
+            recovery::create_with(&archive, &records, amount.into(), job)?;
             println!(
-                "Recovery records created in {:.3} s",
+                "Repair file created in {:.3} s",
                 start.elapsed().as_secs_f64()
             );
             return Ok(());
@@ -655,7 +805,7 @@ fn run(action: Action, recompress: bool, job: &Job) -> anyhow::Result<()> {
             match verdict {
                 Verdict::Undamaged { records_damaged } => {
                     if records_damaged {
-                        eprintln!("The recovery records are damaged. Create them again.");
+                        eprintln!("The repair file itself is damaged. Create it again.");
                     }
                     ensure!(output.is_none(), "{verdict} No copy was saved.");
                     println!("{verdict}");
@@ -663,7 +813,7 @@ fn run(action: Action, recompress: bool, job: &Job) -> anyhow::Result<()> {
                 Verdict::Repairable { pieces, unsure, .. } => {
                     if unsure {
                         eprintln!(
-                            "QuarkFold cannot rule out that this file was changed after the records were made. A repaired copy has the earlier content."
+                            "QuarkFold cannot rule out that this file was changed after its repair file was made. A repaired copy has the earlier content."
                         );
                     }
                     ensure!(output.is_some(), "{verdict}");
@@ -750,7 +900,7 @@ fn run(action: Action, recompress: bool, job: &Job) -> anyhow::Result<()> {
         s.packed,
         start.elapsed().as_secs_f64()
     );
-    Ok(())
+    repair_missing(job.repair_data())
 }
 
 #[cfg(test)]
@@ -965,6 +1115,188 @@ mod tests {
         Ok(())
     }
 
+    fn start(argv: &[&str], job: &Job) -> anyhow::Result<()> {
+        let args = Args::try_parse_from(std::iter::once(&"qf").chain(argv))?;
+        run(args.action, false, job)
+    }
+
+    #[test]
+    fn repair_data_is_made_with_an_archive_and_again_after_a_change() -> anyhow::Result<()> {
+        use std::fs;
+        let parse = |args: &[&str]| Args::try_parse_from([&["qf", "create"], args].concat());
+        assert!(parse(&["a.zip", "a", "--repair-data"]).is_err());
+        assert!(parse(&["a.zip", "a", "--repair-data", "huge"]).is_err());
+        let args = parse(&["--repair-data", "strong", "a.zip", "a"])?;
+        let job = job_for(&args)?;
+        assert_eq!(job.options.repair, Some(recovery::Amount::Strong));
+        assert_eq!(job_for(&parse(&["a.zip", "a"])?)?.options.repair, None);
+
+        let dir = tempfile::tempdir()?;
+        let path = |name: &str| dir.path().join(name);
+        fs::write(path("one.txt"), "one")?;
+        fs::write(path("two.txt"), "two")?;
+        let (archive, one, two) = (path("a.zip"), path("one.txt"), path("two.txt"));
+        let [archive, one, two] = [&archive, &one, &two].map(|p| p.to_str().unwrap());
+        start(&["create", archive, one], &job)?;
+        let records = path("a.zip.qfr");
+        let amount = || recovery::belonging(Path::new(archive));
+        assert_eq!(amount()?, Some(recovery::Amount::Strong));
+        let first = [fs::read(archive)?, fs::read(&records)?];
+
+        start(
+            &["edit", archive, "--in-place", "--add", two],
+            &Job::default(),
+        )?;
+        assert_eq!(amount()?, Some(recovery::Amount::Strong));
+        assert_ne!(fs::read(&records)?, first[1]);
+        let backup = path("a - before edit.zip");
+        let kept = [fs::read(&backup)?, fs::read(recovery::beside(&backup))?];
+        assert_eq!(kept, first);
+        // A repair file that is left over takes its number as well.
+        fs::remove_file(&backup)?;
+        assert_eq!(
+            backup_name(Path::new(archive))?,
+            path("a - before edit 2.zip")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_missing_repair_file_is_an_error_although_the_archive_is_there() {
+        assert!(repair_missing(None).is_ok());
+        assert!(repair_missing(Some(RepairData::Saved(9))).is_ok());
+        let error = repair_missing(Some(RepairData::Failed("no room".into()))).unwrap_err();
+        assert!(error.to_string().ends_with("its repair file: no room"));
+    }
+
+    #[test]
+    fn create_fails_if_only_the_repair_file_is_missing() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("large.bin");
+        std::fs::write(&input, vec![7; 32 << 20])?;
+        let archive = dir.path().join("a.zip");
+        let mut job = Job::default();
+        job.options.repair = Some(recovery::Amount::Normal);
+        let result = std::thread::scope(|s| {
+            let words = ["create", archive.to_str().unwrap(), input.to_str().unwrap()];
+            let job = &job;
+            let run = s.spawn(move || start(&words, job));
+            // The name is free at the start and taken by the end.
+            while job.done.load(std::sync::atomic::Ordering::Relaxed) == 0 && !run.is_finished() {
+                std::thread::yield_now();
+            }
+            job.pause();
+            let taken = std::fs::write(recovery::beside(&archive), "other");
+            job.resume();
+            taken.map(|()| run.join().unwrap())
+        })?;
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("without its repair file"), "{error}");
+        engine::test(&archive, &Job::default())?;
+        assert_eq!(std::fs::read(recovery::beside(&archive))?, b"other");
+        Ok(())
+    }
+
+    /// One file with this name, which the archive does not mark as Unicode.
+    fn old_zip(name: &[u8]) -> Vec<u8> {
+        let word = |n: usize| (n as u16).to_le_bytes();
+        let long = |n: usize| (n as u32).to_le_bytes();
+        let mut zip = [b"PK\x03\x04".as_slice(), &[20, 0], &[0; 20]].concat();
+        zip.extend([word(name.len()), word(0)].concat());
+        zip.extend(name);
+        let start = zip.len();
+        zip.extend([b"PK\x01\x02".as_slice(), &[20, 0, 20, 0], &[0; 20]].concat());
+        zip.extend(word(name.len()));
+        zip.extend([0; 16]);
+        zip.extend(name);
+        let size = zip.len() - start;
+        zip.extend([b"PK\x05\x06".as_slice(), &[0; 4], &word(1), &word(1)].concat());
+        zip.extend([long(size), long(start)].concat());
+        zip.extend(word(0));
+        zip
+    }
+
+    #[test]
+    fn names_of_old_archives_are_read_in_the_chosen_alphabet() -> anyhow::Result<()> {
+        let parse = |args: &[&str]| Args::try_parse_from([&["qf"], args].concat());
+        assert!(parse(&["list", "a.zip", "--names", "Klingon"]).is_err());
+        for encoding in names::READINGS.into_iter().chain([names::EACH]) {
+            let text = label(NameEncoding::Fixed(encoding));
+            for text in [text.to_owned(), text.to_lowercase()] {
+                let args = parse(&["list", "a.zip", "--names", &text])?;
+                assert_eq!(args.names, Some(NameEncoding::Fixed(encoding)));
+            }
+            names::decode(b"plain", NameEncoding::Fixed(encoding))?;
+        }
+        for (words, allowed) in [
+            (vec!["list", "a.zip"], true),
+            (vec!["test", "a.zip"], true),
+            (vec!["extract", "a.zip", "out"], true),
+            (vec!["edit", "a.zip", "b.zip", "--remove", "x"], true),
+            (vec!["repack", "a.zip", "b.7z"], true),
+            (vec!["create", "a.zip", "x"], false),
+            (vec!["update", "a.qfold", "x"], false),
+        ] {
+            let args = parse(&[&words[..], &["--names", "GBK"]].concat())?;
+            assert_eq!(job_for(&args).is_ok(), allowed, "{words:?}");
+        }
+
+        let dir = tempfile::tempdir()?;
+        let archive = dir.path().join("old.zip");
+        // Two Cyrillic words, as an old Russian program stored them.
+        std::fs::write(&archive, old_zip(b"\x8c\xae\xa9 \xaf\xab\xa0\xad.txt"))?;
+        let archive = archive.to_str().unwrap();
+        let guessed = Job::default();
+        start(&["list", archive], &guessed)?;
+        let notice = names_notice(&guessed, true).unwrap();
+        assert!(notice.starts_with("Names read as IBM866. If they look wrong, try --names with "));
+        assert!(!notice[25..].contains("IBM866"), "{notice}");
+
+        let args = parse(&["extract", archive, "out", "--names", "ibm866"])?;
+        let job = job_for(&args)?;
+        let out = dir.path().join("out");
+        start(&["extract", archive, out.to_str().unwrap()], &job)?;
+        assert!(out.join("Мой план.txt").is_file());
+        assert_eq!(names_notice(&job, true), None);
+
+        // UTF-8 without the mark is certain enough to say nothing.
+        std::fs::write(archive, old_zip("Мой план.txt".as_bytes()))?;
+        let certain = Job::default();
+        start(&["list", archive], &certain)?;
+        assert_eq!(names_notice(&certain, true), None);
+
+        // Here the option has nothing to read. After an error that is not certain.
+        for end in ["zip", "7z", "qfold"] {
+            let archive = dir.path().join(format!("new.{end}"));
+            let archive = archive.to_str().unwrap();
+            let file = out.join("Мой план.txt");
+            start(
+                &["create", archive, file.to_str().unwrap()],
+                &Job::default(),
+            )?;
+            let job = job_for(&parse(&["list", archive, "--names", "GBK"])?)?;
+            start(&["list", archive], &job)?;
+            let notice = names_notice(&job, true).unwrap_or_default();
+            assert!(notice.starts_with("--names had no effect."), "{end}");
+            assert_eq!(names_notice(&job, false), None);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_alphabet_of_the_pc_is_known_to_the_engine() {
+        for (page, name) in [
+            (437, "IBM437"),
+            (857, "IBM857"),
+            (932, "Shift_JIS"),
+            (950, "Big5"),
+        ] {
+            assert_eq!(alphabet(page), Some(NameEncoding::Fixed(name)));
+        }
+        assert_eq!(alphabet(65001), None);
+    }
+
     #[test]
     fn long_names_leave_room_for_the_name_of_the_previous_archive() -> anyhow::Result<()> {
         for n in [10, 235, 240, 249] {
@@ -973,7 +1305,8 @@ mod tests {
             for end in [" - before edit.qfold", " - before edit 2.qfold"] {
                 let backup = backup_name(&archive)?;
                 let name = backup.file_name().unwrap().to_str().unwrap();
-                assert_eq!(name.len(), 255.min(n + end.len()));
+                // The repair file has the same name with `.qfr`.
+                assert_eq!(name.len(), 251.min(n + end.len()));
                 assert!(name.ends_with(end), "{name}");
                 std::fs::write(&backup, b"previous")?;
             }
