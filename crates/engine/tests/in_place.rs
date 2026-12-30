@@ -347,9 +347,18 @@ fn archives_with_other_access_rights_than_new_files_are_refused() -> Result {
     };
     let before = fs::read(&archive)?;
     let stamp = FileStamp::of(&archive)?;
-    let refuse = || -> Result {
+    // What Windows says about a file, to explain a failure.
+    let rights = |path: &Path| {
+        let done = std::process::Command::new("icacls").arg(path).output();
+        done.map(|done| String::from_utf8_lossy(&done.stdout).into_owned())
+    };
+    let refuse = |step: &str| -> Result {
+        let old = rights(&archive);
         let error = edit_in_place(&archive, &backup, &remove("docs/a"), &stamp, &job);
-        let error = format!("{:#}", error.unwrap_err());
+        let Err(error) = error else {
+            panic!("{step}: edited\n{old:?}\n{:?}", rights(&archive));
+        };
+        let error = format!("{error:#}");
         assert!(error.contains("other access rights"), "{error}");
         assert_eq!(files(archive.parent().unwrap())?, [&*archive]);
         assert!(fs::read(&archive)? == before);
@@ -358,7 +367,7 @@ fn archives_with_other_access_rights_than_new_files_are_refused() -> Result {
     // The rights of the folder no longer apply, or there is one more.
     for change in [&["/inheritance:d"][..], &["/grant", "*S-1-1-0:(R)"]] {
         icacls(&archive, change)?;
-        refuse()?;
+        refuse(change[0])?;
         icacls(&archive, &["/reset"])?;
     }
     // A move keeps the rights of the former folder.
@@ -369,7 +378,7 @@ fn archives_with_other_access_rights_than_new_files_are_refused() -> Result {
     fs::rename(&archive, &moved)?;
     icacls(&moved, &["/reset"])?;
     fs::rename(&moved, &archive)?;
-    refuse()?;
+    refuse("moved")?;
     icacls(&archive, &["/reset"])?;
     edit_in_place(&archive, &backup, &remove("docs/a"), &stamp, &job)?;
     Ok(())

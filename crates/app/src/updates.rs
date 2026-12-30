@@ -391,9 +391,11 @@ fn status_bar_texts_do_not_overlap_in_any_language() -> Result<()> {
     app.message = "Long archive name ".repeat(40);
     app.destination = Some(temp.path().to_owned());
     let release = r#"{"draft":false,"prerelease":false,"tag_name":"v14.10.200"}"#;
-    let mut states = vec![Updates::Available(parse_release(release)?)];
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    states.push(Updates::Failed("offline".into()));
+    let states = [
+        Updates::Available(parse_release(release)?),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        Updates::Failed("offline".into()),
+    ];
     let mut overlaps = Vec::new();
     for state in states {
         app.updates = state;

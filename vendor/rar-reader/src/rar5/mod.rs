@@ -567,6 +567,9 @@ fn x86(data: &mut [u8], position: u64, jumps: bool) {
 
 /// The first 0xE8 or `second` in `d`.
 fn find(d: &[u8], second: u8) -> Option<usize> {
+    #[cfg(not(target_arch = "x86_64"))]
+    let i = 0;
+    #[cfg(target_arch = "x86_64")]
     let mut i = 0;
     #[cfg(target_arch = "x86_64")]
     {

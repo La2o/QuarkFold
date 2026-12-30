@@ -47,7 +47,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev libxcb1-dev pkg-config
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked --release
+      - run: cargo test --workspace --locked --release --no-fail-fast
       # Not a member of the workspace, and its lock file is not kept.
       - run: cargo test --manifest-path vendor/qf-deflate/Cargo.toml --release
       - run: cargo test --locked --release -p quarkfold-engine --example v6_lab
