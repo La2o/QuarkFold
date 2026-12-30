@@ -781,8 +781,6 @@ impl App {
                 };
                 let help = if high_memory {
                     "High levels can take much longer and use more memory."
-                } else if format == Format::Zip && self.custom_level.is_none() {
-                    "ZIP adjusts the level for large files. Move the slider to set a fixed level."
                 } else {
                     "Lower levels are faster. Higher levels can save more space."
                 };
@@ -876,7 +874,7 @@ impl App {
                     (512, "512 MiB"),
                 ] {
                     ui.selectable_value(&mut self.memory_mib, budget, tr(ui.ctx(),label))
-                        .on_hover_text(tr(ui.ctx(), "Applies to QFold creation and extraction this session. Lower targets use fewer concurrent models. Auto targets 256 MiB for Small creation and v6 extraction. Total memory can be higher."));
+                        .on_hover_text(tr(ui.ctx(), "Applies to QFold creation and extraction and to ZIP and TAR.GZ creation this session. Lower targets use fewer threads or models at once. Auto targets 256 MiB for Small creation and v6 extraction. Total memory can be higher."));
                 }
             });
             ui.colored_label(

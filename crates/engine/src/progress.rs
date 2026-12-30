@@ -10,6 +10,8 @@ pub struct Progress {
     // Logical offset and size of a serial operation. Concurrent batches
     // share one total and cannot report file progress by subtraction.
     file_range: Option<(u64, u64)>,
+    // Item, finished bytes and size of a file that several threads work on.
+    file_part: Option<(usize, u64, u64)>,
     /// High-water mark of the staged archive. None outside archive creation.
     pub archive_bytes: Option<u64>,
     /// Compressed input bytes read and file size for sequential TAR streams.
@@ -20,6 +22,11 @@ pub struct Progress {
 
 impl Progress {
     pub fn file_progress(&self, processed: u64) -> Option<(u64, u64)> {
+        if let Some((item, done, size)) = self.file_part
+            && self.active.first().is_some_and(|(first, _)| *first == item)
+        {
+            return Some((done, size));
+        }
         let (start, size) = self.file_range?;
         Some((processed.saturating_sub(start).min(size), size))
     }
@@ -59,7 +66,7 @@ impl Job {
             p.phase = phase;
             p.items = items;
             p.active.clear();
-            p.file_range = None;
+            (p.file_range, p.file_part) = (None, None);
         });
     }
 
@@ -95,6 +102,11 @@ impl Job {
         });
     }
 
+    /// Finished bytes of a file that was started as a parallel item.
+    pub(super) fn file_part(&self, index: usize, done: u64, size: u64) {
+        self.update(|p| p.file_part = Some((index + 1, done, size)));
+    }
+
     pub(super) fn finished_item(&self, index: usize) {
         self.update(|p| p.active.retain(|(i, _)| *i != index + 1));
     }
@@ -115,6 +127,24 @@ fn serial_file_progress_is_local_to_each_entry() {
     job.file_item(73, "next", 100);
     job.phase("Saving archive", 74);
     assert_eq!(job.progress().unwrap().file_progress(47 << 30), None);
+}
+
+#[test]
+fn a_file_in_pieces_shows_only_its_own_bytes() {
+    let mut job = Job::default();
+    job.track_items();
+    job.begin("Archiving", Zip);
+    job.phase("Archiving", 2);
+    job.parallel_item(0, "first");
+    job.parallel_item(1, "second");
+    let shown = || job.progress().unwrap().file_progress(90);
+    assert_eq!(shown(), None);
+    job.file_part(0, 20, 50);
+    assert_eq!(shown(), Some((20, 50)));
+    job.finished_item(0);
+    assert_eq!(shown(), None);
+    job.file_part(1, 10, 40);
+    assert_eq!(shown(), Some((10, 40)));
 }
 
 #[test]

@@ -2,14 +2,18 @@ use super::*;
 use io::{BufReader, BufWriter, Cursor, Seek, SeekFrom};
 use rayon::prelude::*;
 use recovery::{Amount, RepairData};
-use zip::{ZipArchive, ZipWriter, write::FileOptions};
+use zip::ZipArchive;
 
 mod auto;
 mod carry;
+mod create_zip;
+use create_zip::{write_zip, zip_level};
 mod preview;
 pub use preview::{Preview, preview, preview_presets};
 mod dedup;
 mod edit;
+mod gzip;
+mod ordered;
 pub use edit::{Edits, edit};
 mod replace;
 pub use replace::{FileStamp, discard_backup, edit_in_place, undo_edit};
@@ -437,11 +441,11 @@ fn build(
         let mut file = BufWriter::with_capacity(256 << 10, target);
         match format {
             Zip => {
-                let comment = match edits {
+                let comment: Box<[u8]> = match edits {
                     Some((archive, _)) => ZipArchive::new(File::open(archive)?)?.comment().into(),
                     None => Box::default(),
                 };
-                write_zip(&mut file, &sources, comment, job)?;
+                write_zip(&mut file, &sources, &comment, job)?;
             }
             Seven => seven::write(&mut file, &sources, job)?,
             Qf => {
@@ -735,221 +739,6 @@ fn compact_archive(s: &Source, parent: &Path, job: &Job) -> Result<tempfile::Nam
     Ok(output)
 }
 
-// Keep a single interoperable Deflate stream per file. For large entries,
-// compare real sample sizes before spending extra CPU on a deeper search.
-fn zip_level(input: &mut (impl Read + Seek), size: u64, job: &Job) -> Result<Option<u32>> {
-    let base = job.options.level_for(Zip)?;
-    if job.options.custom_level.is_some() || size < 64 << 10 {
-        return Ok(Some(base));
-    }
-    let mut sample = |parts: usize, width: usize| -> io::Result<Vec<u8>> {
-        let mut bytes = vec![0; parts * width];
-        let last = size - width as u64;
-        for (i, part) in bytes.chunks_mut(width).enumerate() {
-            job.check()?;
-            let pos = if parts == 3 && i == 1 {
-                size / 2
-            } else if i + 1 == parts {
-                last
-            } else {
-                last / (parts - 1) as u64 * i as u64
-            };
-            input.seek(SeekFrom::Start(pos))?;
-            input.read_exact(part)?;
-        }
-        input.rewind()?;
-        Ok(bytes)
-    };
-    let trial = |bytes: &[u8], level| -> io::Result<usize> {
-        job.check()?;
-        let mut encoder =
-            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(level));
-        encoder.write_all(bytes)?;
-        Ok(encoder.finish()?.len())
-    };
-    // Preserve the cheap Store decision for media and random data.
-    let quick = sample(3, 8192)?;
-    if trial(&quick, 1)? >= quick.len() {
-        return Ok(None);
-    }
-    if job.options.preset != Preset::Balanced || size < 64 << 20 {
-        return Ok(Some(base));
-    }
-    let sample = sample(8, 64 << 10)?;
-    let fast = trial(&sample, 1)?;
-    let normal = trial(&sample, base)?;
-    if normal.min(fast) >= sample.len() {
-        return Ok(None);
-    }
-    // Allow at most 1% extra bytes on the sample, relative to level 6.
-    // This is a prediction only. A file can change character between probes.
-    let limit = (normal + normal / 100).min(sample.len() - 1);
-    if fast <= limit {
-        return Ok(Some(1));
-    }
-    if trial(&sample, 4)? <= limit {
-        return Ok(Some(4));
-    }
-    Ok(Some(base))
-}
-
-#[test]
-fn large_zip_selects_on_content_and_rewinds() -> Result<()> {
-    let mut job = Job::default();
-    let size = 64 << 20;
-    let mut data = Cursor::new(vec![0; size as usize]);
-    assert!(matches!(zip_level(&mut data, size, &job)?, Some(1 | 4)));
-    assert_eq!(data.position(), 0);
-    job.options.preset = Preset::Small;
-    assert_eq!(zip_level(&mut data, size, &job)?, Some(9));
-    job.options.preset = Preset::Fast;
-    assert_eq!(zip_level(&mut data, size, &job)?, Some(1));
-    job.options.preset = Preset::Balanced;
-    let mut seed = 42u32;
-    let mut noise = [0u8; 65536];
-    for b in &mut noise {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        *b = seed as u8;
-    }
-    for chunk in data.get_mut().chunks_exact_mut(noise.len()) {
-        chunk.copy_from_slice(&noise);
-    }
-    // A large, incompressible entry needs only the three short probes.
-    assert_eq!(zip_level(&mut data, size, &job)?, None);
-    assert_eq!(data.position(), 0);
-    job.cancel();
-    assert!(zip_level(&mut data, size, &job).is_err());
-    Ok(())
-}
-
-fn zip_entry<W: Write + Seek>(zip: &mut ZipWriter<W>, s: &Source, job: &Job) -> Result<()> {
-    job.check()?;
-    // ZIP dates begin in 1980 and end in 2107. Use the nearest one.
-    let date = time::OffsetDateTime::from_unix_timestamp(
-        filetime::FileTime::from_system_time(s.metadata.modified()?)
-            .unix_seconds()
-            .clamp(315_532_800, 4_354_819_199),
-    )?;
-    let mut opts = FileOptions::<()>::default().large_file(s.entry.size >= 0xffff_0000);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        opts = opts.unix_permissions(s.metadata.permissions().mode() & 0o777);
-    }
-    if let Some(mode) = s.mode {
-        opts = opts.unix_permissions(mode).system(zip::System::Unix);
-    }
-    if let Ok(date) = zip::DateTime::from_date_and_time(
-        date.year() as u16,
-        date.month() as u8,
-        date.day(),
-        date.hour(),
-        date.minute(),
-        date.second(),
-    ) {
-        opts = opts.last_modified_time(date);
-    }
-    if s.entry.dir {
-        zip.add_directory(&s.entry.name, opts)?;
-        return Ok(());
-    }
-    let mut input = File::open(&s.path)?;
-    if let Some(level) = zip_level(&mut input, s.entry.size, job)? {
-        opts = opts
-            .compression_method(zip::CompressionMethod::Deflated)
-            .compression_level(Some(i64::from(level)));
-    } else {
-        opts = opts.compression_method(zip::CompressionMethod::Stored);
-    }
-    if let Some(password) = job.password() {
-        opts = opts.with_aes_encryption(zip::AesMode::Aes256, password);
-    }
-    zip.start_file(&s.entry.name, opts)?;
-    let n = io::copy(
-        &mut BufReader::with_capacity(128 << 10, Tracked(input, job)),
-        zip,
-    )?;
-    ensure!(n == s.entry.size, "Source length changed");
-    Ok(())
-}
-
-fn write_zip(
-    out: impl Write + Seek,
-    sources: &[Source],
-    comment: Box<[u8]>,
-    job: &Job,
-) -> Result<()> {
-    ensure!(
-        job.password().is_none() || sources.iter().any(|s| !s.entry.dir),
-        "ZIP cannot encrypt folder names. Add a file or use 7Z."
-    );
-    let mut zip = ZipWriter::new(out);
-    zip.set_raw_comment(comment)?;
-    let threads = job.options.threads.min(sources.len());
-    // Merge independent ZIP streams in input order. Large entries stay on the streaming path.
-    let pool = if threads > 1 {
-        Some(
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(threads)
-                .build()?,
-        )
-    } else {
-        None
-    };
-    let mut at = 0;
-    while at < sources.len() {
-        let mut end = at;
-        let mut bytes = 0;
-        while end < sources.len()
-            && end - at < threads * 4
-            && sources[end].entry.size <= 16 << 20
-            && bytes + sources[end].entry.size <= 64 << 20
-        {
-            bytes += sources[end].entry.size;
-            end += 1;
-        }
-        if let Some(pool) = &pool
-            && end - at > 1
-            && bytes >= 128 << 10
-        {
-            job.phase("Archiving", sources.len());
-            let parts: Vec<_> = pool.install(|| {
-                sources[at..end]
-                    .par_iter()
-                    .enumerate()
-                    .map(|(i, s)| {
-                        job.parallel_item(at + i, &s.entry.name);
-                        let mut part = ZipWriter::new(Cursor::new(Vec::new()));
-                        zip_entry(&mut part, s, job)?;
-                        let archive = ZipArchive::new(part.finish()?)?;
-                        job.finished_item(at + i);
-                        Ok(archive)
-                    })
-                    .collect::<Result<_>>()
-            })?;
-            job.phase("Writing ZIP entries", sources.len());
-            for (i, part) in parts.into_iter().enumerate() {
-                job.check()?;
-                job.item(at + i, &sources[at + i].entry.name);
-                zip.merge_archive(part)?;
-            }
-            at = end;
-        } else {
-            job.phase("Archiving", sources.len());
-            for (i, s) in sources[at..end.max(at + 1)].iter().enumerate() {
-                job.file_item(at + i, &s.entry.name, s.entry.size);
-                zip_entry(&mut zip, s, job)?;
-            }
-            at = end.max(at + 1);
-        }
-    }
-    job.phase("Writing ZIP directory", sources.len());
-    zip.finish()?;
-    Ok(())
-}
-
 fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job) -> Result<()> {
     let logical = job.total.load(Relaxed);
     let mut options = job.options;
@@ -1011,7 +800,7 @@ fn write_tar(out: &mut dyn Write, sources: &[Source], format: Format, job: &Job)
         tar.into_inner()?.flush()?;
         Ok(())
     };
-    encode(out, format, options, physical, fill)
+    encode(out, format, options, job, physical, fill)
 }
 
 // Trials and real archives use identical encoders and levels.
@@ -1019,6 +808,7 @@ fn encode(
     out: &mut dyn Write,
     format: Format,
     options: Options,
+    job: &Job,
     bytes: u64,
     fill: impl FnOnce(&mut dyn Write) -> Result<()>,
 ) -> Result<()> {
@@ -1050,11 +840,7 @@ fn encode(
             fill(&mut encoder)?;
             encoder.finish()?;
         }
-        Gzip => {
-            let mut e = flate2::write::GzEncoder::new(out, flate2::Compression::new(level));
-            fill(&mut e)?;
-            e.finish()?;
-        }
+        Gzip => gzip::write(out, level, job, bytes, fill)?,
         Bzip2 => {
             let mut e = bzip2::write::BzEncoder::new(out, bzip2::Compression::new(level));
             fill(&mut e)?;
@@ -1145,7 +931,8 @@ fn compare_in_memory() -> Result<()> {
                     let index = usize::from(method == Zstd);
                     output.clear();
                     let start = std::time::Instant::now();
-                    encode(&mut output, method, options, input.len() as u64, |out| {
+                    let (job, bytes) = (Job::default(), input.len() as u64);
+                    encode(&mut output, method, options, &job, bytes, |out| {
                         for chunk in input.chunks(128 << 10) {
                             out.write_all(chunk)?;
                         }

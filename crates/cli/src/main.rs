@@ -26,14 +26,15 @@ struct Args {
     /// Creation and editing default to solid Small for 7Z and Balanced elsewhere. Bench defaults to Balanced.
     #[arg(long, global = true, value_enum)]
     preset: Option<Level>,
-    /// Maximum worker count for QuarkFold, ZIP and Zstandard creation
+    /// Maximum worker count for QuarkFold, ZIP, Gzip and Zstandard creation
     #[arg(long,global=true,value_parser=clap::value_parser!(u32).range(1..=64))]
     threads: Option<u32>,
     /// Request all available CPU threads (up to 64) for create, edit, update, repack and bench.
-    /// Codec, input size and QFold memory limits still apply.
+    /// Codec, input size and memory limits still apply.
     #[arg(long, global = true, conflicts_with = "threads")]
     max_threads: bool,
-    /// QFold worker memory target in MiB (64-65536). Total process memory can be higher.
+    /// Worker memory target in MiB (64-65536) for QFold and for creating ZIP and Gzip.
+    /// Total process memory can be higher.
     #[arg(long, global=true, value_parser=clap::value_parser!(u32).range(64..=65536))]
     memory_mib: Option<u32>,
     /// Prompt privately for a ZIP, 7Z or QFold password on create, edit, update, repack, list, test, extract or repair,

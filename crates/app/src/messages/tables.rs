@@ -421,7 +421,6 @@ pub(super) const PHASES: &[&str] = &[
     "Sampling shared content",
     "Matching files and sections",
     "Writing archive",
-    "Writing ZIP entries",
     "Writing ZIP directory",
     "Writing QFold index",
     "Copying compressed data",

@@ -1,4 +1,6 @@
-# Third-party code kept here
+# Code kept outside the engine
+
+The engine forbids unsafe code. Third-party code and code of our own that needs some of it has a crate here.
 
 ## rar-reader 0.1.0
 
@@ -37,3 +39,13 @@ To go back to the published crate, set `ppmd-turbo = "0.2.3"` in `crates/engine/
 ## ms-cabinet 0.1.5
 
 The CAB reader, by the windows-uup contributors, from [CaddyGlow/ms-cabinet](https://github.com/CaddyGlow/ms-cabinet), under its [MIT license](ms-cabinet/LICENSE). Only the library is kept, and it [decodes each folder once](ms-cabinet/README.md) in place of once for every file in it. [cabinet.rs](../crates/engine/tests/cabinet.rs) checks this, and the engine tests are the tests of the fork.
+
+## qf-deflate 0.1.0
+
+The Deflate encoder behind ZIP and Gzip, and a decoder that only tests use so far. It was written for QuarkFold. [ATTRIBUTION.md](qf-deflate/ATTRIBUTION.md) names the projects whose ideas it uses, with the notice of libdeflate. Its [README](qf-deflate/README.md) describes the interface and the two places with unsafe code.
+
+After any change here, also run:
+
+```bash
+cargo test --manifest-path vendor/qf-deflate/Cargo.toml --release
+```

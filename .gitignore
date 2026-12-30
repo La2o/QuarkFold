@@ -10,3 +10,5 @@ target/
 __pycache__/
 vendor/ms-cabinet/Cargo.lock
 vendor/rar-reader/Cargo.lock
+vendor/ppmd-turbo/Cargo.lock
+vendor/qf-deflate/Cargo.lock

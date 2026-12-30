@@ -114,6 +114,7 @@ fn choose(data: &[u8], job: &Job) -> Result<Recommendation> {
             &mut encoded,
             format,
             job.options,
+            job,
             data.len() as u64,
             |out| {
                 out.write_all(data)?;

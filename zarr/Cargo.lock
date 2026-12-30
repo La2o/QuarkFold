@@ -1430,9 +1430,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "qf-deflate"
+version = "0.1.0"
+
+[[package]]
 name = "quarkfold-engine"
 version = "0.15.1"
 dependencies = [
+ "aes",
  "age",
  "anyhow",
  "brotli",
@@ -1443,13 +1448,17 @@ dependencies = [
  "fastcdc",
  "filetime",
  "flate2",
+ "getrandom",
+ "hmac",
  "lz4_flex",
  "lzma-rust2 0.26.1",
  "lzma-turbo",
  "md-5",
  "memchr",
  "ms-cabinet",
+ "pbkdf2",
  "ppmd-turbo",
+ "qf-deflate",
  "rar-reader",
  "rayon",
  "regex",
@@ -1463,6 +1472,7 @@ dependencies = [
  "time",
  "unicode-normalization",
  "walkdir",
+ "zeroize",
  "zip",
  "zstd",
 ]

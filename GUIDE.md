@@ -13,10 +13,10 @@ Choosing a format resets its preset and shows the encoder setting. Click **Reset
 | Format | Initial setting | Tradeoff |
 |---|---|---|
 | QFold v6 | Balanced, adaptive matching | Reuses recent blocks and shared file sections. |
-| ZIP | Balanced, Deflate 6 | Samples files from 64 KiB and stores them if the sample does not shrink. From 64 MiB, can use level 1 or 4 if eight probes together are within 1% of level 6. Final sizes can differ by more. |
+| ZIP | Balanced, Deflate 6 | Stores files that do not shrink. Above 2 MiB, three short samples decide that before the work. |
 | 7Z | Small size, solid LZMA2 6 | Files can share compression history. Choose Balanced for independent access. |
 | TAR + Zstandard | Balanced, level 3 | Can use several threads for large inputs. |
-| TAR + Gzip or Brotli | Balanced, Deflate 6 or Brotli quality 5 | Avoids the much slower high settings. |
+| TAR + Gzip or Brotli | Balanced, Deflate 6 or Brotli quality 5 | Avoids the much slower high settings. Gzip can use several threads. |
 | TAR + Bzip2 | Balanced, 600 kB blocks | Uses less block memory than the 900 kB setting. |
 | TAR + XZ, LZMA or Lzip | Balanced, preset 5 | Smaller dictionary than preset 7. |
 | TAR, TAR + LZ4 or Snappy | Fixed | Plain TAR groups files. LZ4 and Snappy favor speed. |
@@ -375,7 +375,7 @@ quarkfold bench projects --thorough
 quarkfold extract backup.qfold restored --memory-mib 128
 ```
 
-**Worker memory** is a session setting in the creation dialog. The CLI accepts a QFold target of 64–65,536 MiB. It reduces worker counts and matching table sizes. Directory metadata, codec allocations and other buffers can raise total RAM above the target. Compare results can be sorted by size, creation time or test time. **Copy results** copies tab-separated measurements without paths.
+**Worker memory** is a session setting in the creation dialog. The CLI accepts a target of 64–65,536 MiB. It reduces worker counts and, for QFold, matching table sizes. It also applies to creating ZIP and TAR.GZ. Directory metadata, codec allocations and other buffers can raise total RAM above the target. Compare results can be sorted by size, creation time or test time. **Copy results** copies tab-separated measurements without paths.
 
 [QFold v6](QFOLD-V6.md#indexed-hybrid) adds a rolling window for recent data and a **Small** preset that tries LZMA and PPMd. Small can take substantially longer to create and restore. The new reader also opens indexed `.q6lab` previews. [View earlier comparisons](benchmarks/hybrid/README.md).
 
@@ -440,7 +440,7 @@ This option uses [Windows SDK SignTool](https://learn.microsoft.com/en-us/window
 <details>
 <summary>Workspace, performance notes and test commands</summary>
 
-The [engine](crates/engine) handles codecs and file operations for the [CLI](crates/cli) and the [egui desktop app](crates/app). ZIP workers process up to 64 MiB of source files per batch. Files over 16 MiB stream sequentially. This limit excludes codec workspaces and output buffers. Streaming Zstandard can use multiple workers at 8 MiB or larger.
+The [engine](crates/engine) handles codecs and file operations for the [CLI](crates/cli) and the [egui desktop app](crates/app). ZIP and Gzip use the encoder in [qf-deflate](vendor/qf-deflate). Files over 2 MiB and the TAR stream are cut into pieces of 2 MiB, and all threads work on them. At most two pieces per thread wait. The archive has the same bytes for any number of threads. A memory target reduces the threads, not the pieces. Streaming Zstandard can use multiple workers at 8 MiB or larger.
 
 ```sh
 cargo fmt --all --check

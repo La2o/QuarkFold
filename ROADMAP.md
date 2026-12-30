@@ -128,6 +128,17 @@ Keep v7 in the lab until all of these pass, and the stable format independent of
 - [ ] Damage in a ZIP index that the test accepts, such as a changed date, looks like an edit and is refused.
 - [ ] Try a drive with real bad sectors. Unreadable places were only simulated.
 
+## Development · Smaller ZIP and GZ
+
+- [x] Write Deflate with [an encoder of our own](vendor/qf-deflate/README.md) for ZIP, GZ and TAR.GZ, also in edits and conversions. Large files and the TAR stream are cut into pieces for all threads. The bytes do not depend on the number of threads.
+- [x] Compare ZIP on 15 test sets with 7-Zip 26 at the same preset, Fast with level 1, Balanced with level 5 and Small with level 9. No archive was larger. Without names and times, which 7-Zip stores with more detail, the compressed data was larger once, by 0.001% with Small.
+- [x] Measure CPU cycles with 8 threads on 12 of these sets. Balanced used between 27% less and 14% more than level 5, and less on nine. Small used 25 to 44% of level 9 on six sets.
+- [x] Open the archives with 7-Zip, Windows Explorer, PowerShell, the tar of Windows and Python, and compare all bytes. Include a file above 4 GiB, password protection and Arabic names. The tar of Windows cannot read those names from the ZIP archives of other programs either.
+- [ ] Make Balanced faster than level 5 on folders with thousands of small files, where both take about the same time. Part of it is the check for changed sources, which uses one thread.
+- [ ] All presets use more CPU and memory than the previous encoder, about 16 to 20 MiB for each thread with Balanced and Small.
+- [ ] Random data with only two different bytes is still up to 5% larger than with 7-Zip.
+- [ ] Read archives with the decoder of the same crate. Only tests use it so far.
+
 ## Development · Less memory for Balanced
 
 - [x] Give buffers back as soon as a block is done with them, share one output buffer and drop earlier blocks after matching. With eight threads, creating the 15 sets peaks up to 22 MiB lower. Canterbury fell from 74 to 55 MiB, Source from 94 to 72 and the backup from 121 to 115, and Photos stayed level. The archives are byte for byte the same.

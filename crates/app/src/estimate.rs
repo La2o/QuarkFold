@@ -63,13 +63,6 @@ impl Estimate {
         done: u64,
         now: Duration,
     ) -> Option<(u64, u64)> {
-        // Copying a batch of already compressed ZIP members uses the same
-        // cumulative counter. Include that time in the overall ZIP rate.
-        let phase = if phase == "Writing ZIP entries" {
-            "Archiving"
-        } else {
-            phase
-        };
         if (phase, format, total) != (self.phase, self.format, self.total)
             || done < self.sampled_bytes
             || now < self.sampled_at
@@ -182,7 +175,7 @@ mod tests {
         assert_eq!(sample(0, "Scanning", 0, 300), None);
         assert_eq!(sample(1, "Archiving", 100, 10), None);
         assert_eq!(sample(2, "Archiving", 100, 20), None);
-        assert_eq!(sample(3, "Writing ZIP entries", 100, 30), Some((10, 7)));
+        assert_eq!(sample(3, "Archiving", 100, 30), Some((10, 7)));
         assert_eq!(sample(4, "Verifying", 100, 40), None);
         assert_eq!(sample(5, "Verifying", 100, 50), None);
         assert_eq!(sample(6, "Verifying", 100, 15), None);

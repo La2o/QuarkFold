@@ -188,10 +188,9 @@ fn trial(data: &[u8], format: Format, job: &Job) -> Result<usize> {
             let Some(level) = zip_level(&mut Cursor::new(data), bytes, job)? else {
                 return Ok(data.len());
             };
-            let mut encoder =
-                flate2::write::DeflateEncoder::new(&mut out, flate2::Compression::new(level));
-            encoder.write_all(data)?;
-            encoder.finish()?;
+            qf_deflate::Encoder::new(level).compress(data, 0, true, &mut out);
+            // A file that does not shrink is stored.
+            return Ok(out.len().min(data.len()));
         }
         Seven => {
             use sevenz_rust2::{ArchiveEntry, ArchiveWriter, encoder_options::Lzma2Options};
@@ -221,7 +220,7 @@ fn trial(data: &[u8], format: Format, job: &Job) -> Result<usize> {
                 },
             )?;
         }
-        _ => encode(&mut out, format, job.options, bytes, |writer| {
+        _ => encode(&mut out, format, job.options, job, bytes, |writer| {
             writer.write_all(data)?;
             Ok(())
         })?,

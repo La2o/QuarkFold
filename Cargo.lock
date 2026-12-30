@@ -3385,6 +3385,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5688da11ccf90d77535f99e6ea6db13c1c8930cfd0f48a28e00127750724006d"
 
 [[package]]
+name = "qf-deflate"
+version = "0.1.0"
+
+[[package]]
 name = "quarkfold"
 version = "0.15.1"
 dependencies = [
@@ -3424,6 +3428,7 @@ dependencies = [
 name = "quarkfold-engine"
 version = "0.15.1"
 dependencies = [
+ "aes",
  "age",
  "anyhow",
  "blake3",
@@ -3436,14 +3441,18 @@ dependencies = [
  "fastcdc",
  "filetime",
  "flate2",
+ "getrandom 0.4.4",
+ "hmac",
  "lz4_flex",
  "lzma-rust2 0.26.1",
  "lzma-turbo",
  "md-5",
  "memchr",
  "ms-cabinet",
+ "pbkdf2",
  "ppmd-rust",
  "ppmd-turbo",
+ "qf-deflate",
  "rar-reader",
  "rayon",
  "regex",
@@ -3457,6 +3466,7 @@ dependencies = [
  "time",
  "unicode-normalization",
  "walkdir",
+ "zeroize",
  "zip",
  "zstd",
 ]

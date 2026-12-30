@@ -10,11 +10,12 @@ v7-lab = ["dep:brotli-decompressor", "dep:blake3"]
 [dependencies]
 blake3 = { version = "1.8.9", optional = true }
 ppmd-turbo = { version = "0.2.3", path = "../../vendor/ppmd-turbo" }
+qf-deflate = { path = "../../vendor/qf-deflate" }
 memchr = "2"
 age = { version = "0.13", default-features = false }
 crc32fast = "1.5"
 sha2 = "0.11"
-# Only for comparing with a given checksum.
+# Only for comparing with a given checksum. ZIP encryption needs sha1 too.
 md-5 = "0.11"
 sha1 = "0.11"
 fastcdc = "5.0"
@@ -23,6 +24,12 @@ tempfile.workspace = true
 rayon = "1.11"
 walkdir = "2"
 zip = { version = "9", default-features = false, features = ["aes-crypto","deflate-flate2-zlib-rs","deflate64","time","zstd","bzip2","lzma","xz"] }
+# The encryption of ZIP entries, as the zip crate has it for reading.
+aes = { version = "0.9", features = ["zeroize"] }
+hmac = { version = "0.13", features = ["zeroize"] }
+pbkdf2 = { version = "0.13", default-features = false }
+getrandom = "0.4"
+zeroize = "1"
 time = "0.3"
 tar = {version="0.4", default-features=false}
 zstd = { version = "0.14", features = ["zstdmt","vendored"] }

@@ -161,18 +161,17 @@ impl Format {
     pub fn setting(self, preset: Preset) -> String {
         let level = self.compression_level(preset).unwrap_or_default();
         match self {
-            Qf if preset == Preset::Small => "Compares LZMA, PPMd and specialized encodings by block.".into(),
+            Qf if preset == Preset::Small => {
+                "Compares LZMA, PPMd and specialized encodings by block.".into()
+            }
             Qf => format!("Zstandard base {level}. Adapts by block."),
-            Zip if preset == Preset::Balanced => "Deflate 6. Large files can use level 1 or 4 for similar sample sizes. Stores files if samples do not shrink.".into(),
-            Zip => format!(
-                "Deflate level {level}. Stores files unchanged if the sample does not shrink."
-            ),
+            Zip => format!("Deflate level {level}. Stores files that do not shrink."),
             Seven if preset == Preset::Small => format!(
                 "Solid LZMA2 level {level}. Files share up to 32 MiB per group. Single-file extraction can take longer."
             ),
             Seven => format!("LZMA2 level {level}. Compresses each file independently."),
             Zstd => format!("Zstandard level {level}. Large inputs can use multiple threads."),
-            Gzip => format!("Deflate level {level}. Compresses the TAR as one stream."),
+            Gzip => format!("Deflate level {level}. Several threads share the work on the TAR."),
             Bzip2 => format!(
                 "Bzip2 uses {} kB blocks. Larger blocks use more memory.",
                 level * 100
