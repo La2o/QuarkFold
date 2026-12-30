@@ -116,27 +116,38 @@ fn a_refused_file_names_its_type_and_can_be_extracted() -> anyhow::Result<()> {
 
     app.error = None;
 
-    // Without single files to extract, everything can be. The question about
-    // links comes first, as after a click in the toolbar.
-    let zip = dir.path().join("sample.zip");
-    fs::write(&zip, [])?;
-    app.show_archive(zip.clone(), vec![file("setup.exe", 9)], false, false);
-    app.links = LinkPolicy::Skip;
-    let labels = |output: &FullOutput| -> Vec<Pos2> {
+    let labels = |output: &FullOutput, label: &str| -> Vec<Pos2> {
         let shapes = output.shapes.iter();
         let texts = shapes.filter_map(|s| match &s.shape {
-            Shape::Text(t) if t.galley.text() == "Extract all" => {
+            Shape::Text(t) if t.galley.text() == label => {
                 Some(t.galley.rect.translate(t.pos.to_vec2()).center())
             }
             _ => None,
         });
         texts.collect()
     };
-    let before = labels(&settled(&mut app, &ctx)).len();
+
+    // Without single files to extract, everything can be. A click would open
+    // the window of the system for the destination.
+    let old = dir.path().join("old.qfold");
+    fs::write(&old, [])?;
+    app.show_archive(old.clone(), vec![file("setup.exe", 9)], false, false);
+    let before = labels(&settled(&mut app, &ctx), "Extract all").len();
     app.begin_member(&ctx, 0);
-    let buttons = labels(&settled(&mut app, &ctx));
+    let buttons = labels(&settled(&mut app, &ctx), "Extract all");
     assert_eq!(buttons.len(), before + 1);
-    let pos = *buttons.last().unwrap();
+    assert_eq!(app.take_blocked(), Some(old));
+    assert!(app.error.is_none() && app.selected.is_empty());
+
+    // A ZIP file needs no index for this. The question about links comes
+    // first, as after a click in the toolbar.
+    let zip = dir.path().join("sample.zip");
+    fs::write(&zip, [])?;
+    let rows = vec![file("notes.txt", 4), file("setup.exe", 9)];
+    app.show_archive(zip.clone(), rows, false, false);
+    app.links = LinkPolicy::Skip;
+    app.begin_member(&ctx, 1);
+    let pos = labels(&settled(&mut app, &ctx), "Extract this file")[0];
     for pressed in [true, false] {
         let button = PointerButton::Primary;
         let modifiers = Modifiers::NONE;
@@ -149,7 +160,7 @@ fn a_refused_file_names_its_type_and_can_be_extracted() -> anyhow::Result<()> {
         frame(&mut app, &ctx, vec![Event::PointerMoved(pos), click]);
     }
     assert_eq!(app.extract_prompt, Some(zip));
-    assert!(app.error.is_none() && app.selected.is_empty());
+    assert!(app.error.is_none() && app.selected.iter().eq([&1]));
     assert_eq!(app.links, LinkPolicy::Reject);
     Ok(())
 }

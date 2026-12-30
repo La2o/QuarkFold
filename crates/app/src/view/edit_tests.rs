@@ -702,7 +702,7 @@ fn folders_without_an_entry_can_be_changed_too() -> Result {
     else {
         panic!()
     };
-    assert_eq!(names, ["trip/day two/a.txt"]);
+    assert_eq!(names, ["trip/day two"]);
     Ok(())
 }
 

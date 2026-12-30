@@ -21,6 +21,21 @@ fn batch_candidate(r: &Record) -> bool {
     matches!(r.kind, Kind::File | Kind::Directory) && r.entry.size <= 2 << 20
 }
 
+#[cfg(windows)]
+fn stage_small(
+    job: &Job,
+    zone: zone::Origin,
+    path: &Path,
+    record: &Record,
+    bytes: &[u8],
+) -> Result<()> {
+    let mut file = zone.create_indexed(path)?;
+    file.write_all(bytes)?;
+    set_date(date(record.mtime, 0), |times| file.set_times(times))?;
+    job.done.fetch_add(record.entry.size, Relaxed);
+    Ok(())
+}
+
 // Full indexed restores hold the checked records until every file is closed.
 // Applying times then needs no second list of joined paths or depth sort.
 // Indexed directories have no permission changes that depend on ordering.
@@ -64,15 +79,6 @@ fn by_content(chosen: &mut [(usize, &Record)], records: &[Record]) {
 }
 
 impl Scan<'_> {
-    #[cfg(windows)]
-    fn stage_small(&self, path: &Path, record: &Record, bytes: &[u8]) -> Result<()> {
-        let mut file = self.zone.create_indexed(path)?;
-        file.write_all(bytes)?;
-        set_date(date(record.mtime, 0), |times| file.set_times(times))?;
-        self.job.done.fetch_add(record.entry.size, Relaxed);
-        Ok(())
-    }
-
     /// Stage a run of independent entries from one verified v6 frame. Files that
     /// span frames and references stay on the streaming path. The pool joins
     /// before the next record, so references always read closed, complete files.
@@ -106,7 +112,7 @@ impl Scan<'_> {
             return Ok(0);
         }
         let batch = &records[at..at + count];
-        let job = self.job;
+        let (job, zone) = (self.job, self.zone);
         job.phase("Extracting", records.len());
         // Create directories in order. Group work by the number of files, so
         // a directory-heavy run cannot send empty jobs to the decoder pool.
@@ -133,7 +139,7 @@ impl Scan<'_> {
             job.parallel_item(at + i, name);
             let offset = (r.offset - start) as usize;
             let payload = &bytes[offset..offset + r.entry.size as usize];
-            let result = self.stage_small(&stage.join(name), r, payload);
+            let result = stage_small(job, zone, &stage.join(name), r, payload);
             job.finished_item(at + i);
             result.map_err(|e| restoring(stage, name, e))
         };
@@ -181,17 +187,8 @@ impl Scan<'_> {
         record: &Record,
         write: impl FnOnce(&mut Target) -> Result<()>,
     ) -> Result<()> {
-        self.job.check()?;
-        let entry = &record.entry;
-        self.job.file_item(position, &entry.name, entry.size);
         let time = date(record.mtime, 0);
-        self.write_validated(
-            &entry.name,
-            entry.size,
-            entry.dir,
-            (Some(time), None),
-            write,
-        )
+        self.visit_known(position, &record.entry, (Some(time), None), write)
     }
 
     pub(super) fn v5(&mut self, mut file: Box<dyn ReadSeek>, packed: u64) -> Result<Summary> {
@@ -385,42 +382,38 @@ impl Scan<'_> {
         Ok(())
     }
 
+    /// Visit all files of an archive without an index. Repeated files in it can
+    /// only be read from the files that an extraction has written before.
+    fn visit_stream(&mut self, file: Box<dyn ReadSeek>, packed: u64) -> Result<Summary> {
+        let threads = self.job.options.qfold_workers(true);
+        let decoder = qf::Decoder::with_threads(file, threads)?;
+        let version = decoder.version();
+        self.tar(decoder, version, None)?;
+        Ok(self.index.summary(packed))
+    }
+
     pub(super) fn selected(&mut self, path: &Path, selection: Selection<'_>) -> Result<Summary> {
         let file = self.open_archive(path)?;
         let packed = file.metadata()?.len();
         let file = BufReader::with_capacity(self.read_ahead(), file);
         let mut file = protection::reader(file, self.job)?;
-        let dir = Directory::load(&mut file, self.job)?;
-        let wanted: HashSet<_> = match selection {
-            Selection::Paths(names) => names.iter().map(|s| s.trim_end_matches('/')).collect(),
-            Selection::Member { name, .. } => HashSet::from([name]),
-        };
-        let mut roots = HashSet::new();
-        let mut found = 0;
-        for r in &dir.records {
-            if wanted.contains(r.entry.name.as_str()) {
-                found += 1;
-                if r.entry.dir && matches!(selection, Selection::Paths(_)) {
-                    roots.insert(r.entry.name.as_str());
-                }
-            }
+        if matches!(selection, Selection::Chosen) && unindexed(&mut file)? {
+            ensure!(self.chosen.is_none(), NoIndex);
+            return self.visit_stream(file, packed);
         }
-        ensure!(
-            found == wanted.len(),
-            "One or more selected paths are missing"
-        );
+        let dir = Directory::load(&mut file, self.job)?;
         let mut chosen: Vec<_> = dir
             .records
             .iter()
             .enumerate()
-            .filter(|(_, r)| {
-                let name = r.entry.name.as_str();
-                wanted.contains(name)
-                    || name
-                        .match_indices('/')
-                        .any(|(n, _)| roots.contains(&name[..n]))
+            .filter(|(_, r)| match selection {
+                Selection::Chosen => self.take(&r.entry.name, r.entry.size),
+                Selection::Member { name, .. } => r.entry.name == name,
             })
             .collect();
+        if let Some(paths) = &self.chosen {
+            paths.check()?;
+        }
         let count = chosen.len();
         if let Selection::Member { name, size } = selection {
             // Copies and recipes reconstruct regular files. Never allow a
@@ -437,7 +430,13 @@ impl Scan<'_> {
         let bytes = chosen.iter().map(|(_, r)| r.entry.size).sum();
         by_content(&mut chosen, &dir.records);
         self.job.total.store(bytes, Relaxed);
-        self.job.phase("Extracting selection", count);
+        let visits = self.visitor.is_some();
+        let phase = if visits {
+            "Reading"
+        } else {
+            "Extracting selection"
+        };
+        self.job.phase(phase, count);
         let (mut start, mut physical) = (0, 8);
         let map: Vec<_> = dir
             .frames
@@ -514,6 +513,17 @@ impl Scan<'_> {
     }
 }
 
+/// Whether this is QFold v1 to v4. Goes back to the start of the file.
+fn unindexed(file: &mut impl ReadSeek) -> Result<bool> {
+    let mut signature = Vec::new();
+    file.by_ref().take(8).read_to_end(&mut signature)?;
+    file.seek(SeekFrom::Start(0))?;
+    Ok(matches!(
+        signature[..],
+        [b'Q', b'F', b'A', b'R', b'\r', b'\n', 0x1a, 1..=4]
+    ))
+}
+
 struct Block {
     start: u64,
     physical: u64,
@@ -529,6 +539,9 @@ struct Ranges<'a> {
     // The frames that will be read next, and the first few of them decoded.
     wanted: VecDeque<Range<usize>>,
     ahead: VecDeque<(usize, Vec<u8>)>,
+    /// A frame that could not be read, and why. A visit asks for it again for
+    /// each file in it.
+    bad: Option<(usize, String)>,
 }
 impl<'a> Ranges<'a> {
     fn new(file: &'a RefCell<Box<dyn ReadSeek>>, map: &'a [Block]) -> Self {
@@ -541,6 +554,7 @@ impl<'a> Ranges<'a> {
             hybrid: None,
             wanted: VecDeque::new(),
             ahead: VecDeque::new(),
+            bad: None,
         }
     }
     /// Announce a range that will be read after everything announced so far.
@@ -590,13 +604,24 @@ impl<'a> Ranges<'a> {
                 let frames = next
                     .clone()
                     .map(|i| (self.map[i].physical, self.map[i].frame));
-                let batch = selection.dense_batch(&mut *self.file.borrow_mut(), frames, job)?;
-                self.ahead = next.zip(batch).collect();
+                let batch = selection.dense_batch(&mut *self.file.borrow_mut(), frames, job);
+                match batch {
+                    Ok(batch) => self.ahead = next.zip(batch).collect(),
+                    // The damage can be in a later frame, which belongs to
+                    // another file. Read one at a time to find out.
+                    Err(_) => self.wanted.clear(),
+                }
             }
         }
         Ok(self.ahead.pop_front().map(|(_, bytes)| bytes))
     }
     fn available(&mut self) -> io::Result<&[u8]> {
+        self.load()?;
+        let off = (self.pos - self.base) as usize;
+        Ok(&self.cache[off..])
+    }
+    /// Make the frame at the present position the cached one.
+    fn load(&mut self) -> io::Result<()> {
         if self.pos < self.base || self.pos >= self.base + self.cache.len() as u64 {
             let index = self.map.partition_point(|b| b.start <= self.pos);
             let block = self
@@ -604,28 +629,32 @@ impl<'a> Ranges<'a> {
                 .get(index.wrapping_sub(1))
                 .filter(|b| self.pos < b.start + u64::from(b.frame.raw))
                 .ok_or_else(|| io::Error::other("Invalid QFold offset"))?;
-            let ahead = self.planned(index - 1)?;
-            let mut file = self.file.borrow_mut();
-            let ordinary = |input: &mut Box<dyn ReadSeek>| {
-                input.seek(SeekFrom::Start(block.physical))?;
-                qf::decode_frame(input, &block.frame)
-            };
-            let bytes = if let Some(bytes) = ahead {
-                Rc::new(bytes)
-            } else if let Some((selection, job)) = &mut self.hybrid {
-                selection.read(&mut *file, index - 1, |i| {
-                    job.check()?;
-                    let frame = &self.map[i];
-                    Ok((frame.physical, frame.frame))
-                })?
-            } else {
-                Rc::new(ordinary(&mut file)?)
-            };
-            self.cache = bytes;
-            self.base = block.start;
+            if let Some((_, cause)) = self.bad.as_ref().filter(|(i, _)| *i == index - 1) {
+                return Err(io::Error::other(cause.clone()));
+            }
+            let start = block.start;
+            self.cache = self
+                .decode(index - 1)
+                .inspect_err(|error| self.bad = Some((index - 1, error.to_string())))?;
+            self.base = start;
         }
-        let off = (self.pos - self.base) as usize;
-        Ok(&self.cache[off..])
+        Ok(())
+    }
+    fn decode(&mut self, index: usize) -> io::Result<Rc<Vec<u8>>> {
+        if let Some(bytes) = self.planned(index)? {
+            return Ok(Rc::new(bytes));
+        }
+        let mut file = self.file.borrow_mut();
+        if let Some((selection, job)) = &mut self.hybrid {
+            return selection.read(&mut *file, index, |i| {
+                job.check()?;
+                let frame = &self.map[i];
+                Ok((frame.physical, frame.frame))
+            });
+        }
+        let block = &self.map[index];
+        file.seek(SeekFrom::Start(block.physical))?;
+        Ok(Rc::new(qf::decode_frame(&mut *file, &block.frame)?))
     }
 }
 impl Read for Ranges<'_> {
@@ -1137,7 +1166,8 @@ mod tests {
                 let stage = tempfile::tempdir_in(root.path())?;
                 let mut scan = Scan::new(&job, Some(stage.path()), false);
                 let result = if selected {
-                    scan.selected(&path, Selection::Paths(&["other".into()]))?
+                    scan.chosen = Some(Chosen::new(&["other".into()])?);
+                    scan.selected(&path, Selection::Chosen)?
                 } else {
                     scan.run(&path)?
                 };

@@ -46,7 +46,9 @@ pub use pack::{
     Changes, Edits, FileStamp, Preview, Recommendation, changes, create, discard_backup, edit,
     edit_in_place, preview, preview_presets, recommend, undo_edit,
 };
-pub use read::{Receiver, extract, extract_here, list, list_with_index, test, visit_files};
+pub use read::{
+    NoIndex, Receiver, extract, extract_here, list, list_with_index, test, visit_files,
+};
 pub use repack::{Repacked, repack};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

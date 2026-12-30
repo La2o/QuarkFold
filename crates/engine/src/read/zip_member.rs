@@ -95,6 +95,75 @@ pub(super) fn is_dir(name: &str, size: u64, mode: Option<u32>, attributes: u32) 
 }
 
 impl Scan<'_> {
+    /// Read only the chosen files, without looking into any other.
+    pub(super) fn zip_chosen(&mut self, file: File) -> Result<()> {
+        let mut archive = open(file)?;
+        ensure!(
+            archive.len() <= self.job.options.max_entries,
+            "Too many entries"
+        );
+        self.names = names(&archive, self.job)?;
+        let password = self.job.password().map(str::as_bytes);
+        let mut items = Vec::new();
+        for i in 0..archive.len() {
+            let item = archive.by_index_data(i)?;
+            let name = self
+                .names
+                .name(item.name_raw(), marked(item.flags().as_u16()))?
+                .into_owned();
+            let (mode, attributes) = (item.unix_mode(), item.external_attributes());
+            let dir = is_dir(&name, item.size(), mode, attributes);
+            if !self.wants(&name) {
+                self.pass(&name, item.size(), dir)?;
+                continue;
+            }
+            if item.is_symlink() {
+                if self.omit_link(&name)? {
+                    continue;
+                }
+                anyhow::bail!("Unsupported ZIP link {name:?}");
+            }
+            ensure!(
+                !is_special(mode.unwrap_or_default()),
+                "Unsupported ZIP special entry {name:?}"
+            );
+            let Some(entry) = self.plan(&name, item.size(), dir)? else {
+                continue;
+            };
+            let locked = item.encrypted();
+            ensure!(!locked || password.is_some(), PasswordRequired);
+            let date = item
+                .last_modified()
+                .and_then(|dt| time::PrimitiveDateTime::try_from(dt).ok())
+                .map(|dt| FileTime::from_unix_time(dt.assume_utc().unix_timestamp(), 0));
+            items.push((i, entry, (date, mode), locked));
+        }
+        if let Some(chosen) = &self.chosen {
+            chosen.check()?;
+        }
+        self.read_totals(items.len(), || {
+            Some(items.iter().map(|(_, entry, ..)| entry.size).sum())
+        });
+        for (position, (i, entry, metadata, locked)) in items.into_iter().enumerate() {
+            self.lock(locked);
+            self.visit_known(position, &entry, metadata, |to| {
+                let item = match password {
+                    Some(password) => archive.by_index_decrypt(i, password),
+                    None => archive.by_index(i),
+                };
+                let mut item = match item {
+                    Err(zip::result::ZipError::InvalidPassword) => {
+                        return Err(PasswordRejected.into());
+                    }
+                    result => result?,
+                };
+                io::copy(&mut item, to)?;
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
     pub(super) fn zip_member(
         &mut self,
         file: File,

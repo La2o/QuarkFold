@@ -19,7 +19,8 @@ mod zip_member;
 mod zone;
 pub use here::extract_here;
 pub(crate) use kept::{Kept, Lost, Mark};
-pub use visit::{Receiver, visit_files};
+use visit::{Chosen, Visitor};
+pub use visit::{NoIndex, Receiver, visit_files};
 #[cfg(windows)]
 pub(crate) use zone::copy_mark;
 
@@ -218,9 +219,14 @@ pub fn extract_v6_file_to(path: &Path, output: &mut impl Write, job: &Job) -> Re
     })
 }
 
+#[derive(Clone, Copy)]
 enum Selection<'a> {
-    Paths(&'a [String]),
-    Member { name: &'a str, size: u64 },
+    /// The chosen paths of the scan, or everything without them.
+    Chosen,
+    Member {
+        name: &'a str,
+        size: u64,
+    },
 }
 
 /// Restore one regular file into a new directory, keeping its archive path.
@@ -273,16 +279,22 @@ pub fn read_member(
     scan.memory.context("Member not found")
 }
 
+/// Extract only the entries with these paths. A folder includes its contents,
+/// also if the archive has no entry for it. A path that is missing is an error.
+/// ZIP and indexed QFold go straight to the chosen files. The other formats are
+/// read from the start, and QFold without an index is refused.
 pub fn extract_selected(
     path: &Path,
     output: &Path,
     names: &[String],
     job: &Job,
 ) -> Result<Summary> {
-    ensure!(!names.is_empty(), "Select at least one archive entry");
-    job.begin("Extracting selection", Qf);
+    let chosen = Chosen::new(names)?;
+    let format = Format::detect(path)?;
+    job.begin("Extracting selection", format);
     staged(output, job, |scan| {
-        scan.selected(path, Selection::Paths(names))
+        scan.chosen = Some(chosen);
+        scan.pick(path, format)
     })
 }
 
@@ -474,6 +486,20 @@ fn stream<'a>(format: Format, file: File, job: &'a Job, packed: u64) -> Result<B
     })
 }
 
+/// An entry with its name as lists show it. Nothing for the root folder.
+fn clean_entry(name: &str, size: u64, dir: bool) -> Result<Option<Entry>> {
+    ensure!(!name.starts_with('/'), "Absolute path in archive");
+    let mut clean = name.trim_start_matches("./");
+    if dir {
+        clean = clean.trim_end_matches('/');
+        if (clean.is_empty() || clean == ".") && size == 0 {
+            return Ok(None);
+        }
+    }
+    let name = clean.to_owned();
+    Ok(Some(Entry { name, size, dir }))
+}
+
 struct StreamMember {
     name: String,
     size: u64,
@@ -489,6 +515,10 @@ struct Scan<'a> {
     member: Option<StreamMember>,
     /// Takes the selected file in place of the stage.
     memory: Option<Vec<u8>>,
+    /// The only entries to restore or to visit. All names are checked anyway.
+    chosen: Option<Chosen>,
+    /// Takes the files in place of the stage.
+    visitor: Option<Visitor<'a>>,
     entries: Vec<Entry>,
     directories: Vec<(PathBuf, Option<FileTime>, Option<u32>)>,
     skipped: usize,
@@ -513,6 +543,8 @@ impl<'a> Scan<'a> {
             listing,
             member: None,
             memory: None,
+            chosen: None,
+            visitor: None,
             entries: vec![],
             directories: vec![],
             skipped: 0,
@@ -559,6 +591,7 @@ impl<'a> Scan<'a> {
         if let Some(member) = &mut self.member {
             member.found = false;
         }
+        self.chosen.iter_mut().for_each(Chosen::reset);
         self.exact.iter_mut().for_each(HashMap::clear);
         self.memory.iter_mut().for_each(Vec::clear);
         self.modes.iter_mut().for_each(HashMap::clear);
@@ -609,7 +642,7 @@ impl<'a> Scan<'a> {
     }
     /// Whether files are restored, not only listed or tested.
     fn restores(&self) -> bool {
-        self.stage.is_some() || self.memory.is_some()
+        self.stage.is_some() || self.memory.is_some() || self.visitor.is_some()
     }
     /// Buffer size for readers that seek to a file. Its neighbors are of no use
     /// to a single file in memory.
@@ -657,7 +690,11 @@ impl<'a> Scan<'a> {
                 self.job.total.store(total, Relaxed);
             }
             self.job.phase(
-                if self.restores() {
+                if self.visitor.is_some() {
+                    "Reading"
+                } else if self.chosen.is_some() {
+                    "Extracting selection"
+                } else if self.restores() {
                     "Extracting"
                 } else {
                     "Verifying"
@@ -687,19 +724,10 @@ impl<'a> Scan<'a> {
         parse_on_list: bool,
         write: impl FnOnce(&mut Target) -> Result<()>,
     ) -> Result<()> {
-        ensure!(!name.starts_with('/'), "Absolute path in archive");
-        let mut clean = name.trim_start_matches("./");
-        if dir {
-            clean = clean.trim_end_matches('/');
-            if (clean.is_empty() || clean == ".") && size == 0 {
-                return Ok(());
-            }
-        }
-        let entry = Entry {
-            name: clean.to_owned(),
-            size,
-            dir,
+        let Some(entry) = clean_entry(name, size, dir)? else {
+            return Ok(());
         };
+        let clean = entry.name.as_str();
         self.register(&entry)?;
         if let Some(kept) = &mut self.kept {
             kept.add(clean, dir, metadata.0);
@@ -713,10 +741,14 @@ impl<'a> Scan<'a> {
             if self.listing { 0 } else { size },
         );
         if self.listing {
-            self.entries.push(entry);
             if !parse_on_list {
+                self.entries.push(entry);
                 return Ok(());
             }
+            self.entries.push(entry.clone());
+        }
+        if !self.take(clean, size) {
+            return Ok(());
         }
         self.write_validated(clean, size, dir, metadata, write)
     }
@@ -732,6 +764,13 @@ impl<'a> Scan<'a> {
         (mtime, _mode): (Option<FileTime>, Option<u32>),
         write: impl FnOnce(&mut Target) -> Result<()>,
     ) -> Result<()> {
+        if let Some(visitor) = &mut self.visitor {
+            return if dir {
+                Ok(())
+            } else {
+                visitor.file(self.job, clean, size, write)
+            };
+        }
         // All entries still pass through Index, byte limits and their decoder
         // checks. Only the exact file may create a path in the staging tree.
         let mut chosen = true;
@@ -840,10 +879,13 @@ impl<'a> Scan<'a> {
         Ok(())
     }
     fn omit_link(&mut self, name: &str) -> Result<bool> {
-        if !self.restores() || self.job.options.links != LinkPolicy::Skip {
+        // A visit writes nothing, so a link can do no harm there.
+        let skips = self.restores() && self.job.options.links == LinkPolicy::Skip;
+        if !skips && self.visitor.is_none() {
             return Ok(false);
         }
         let name = name.trim_start_matches("./");
+        self.take(name, 0);
         self.register(&Entry {
             name: name.to_owned(),
             dir: false,
@@ -875,6 +917,8 @@ impl<'a> Scan<'a> {
         let mut packed = file.metadata()?.len();
         let buffered = |file| BufReader::with_capacity(128 << 10, file);
         match format {
+            Zip if self.picks() => self.zip_chosen(file)?,
+            Seven if self.picks() => self.seven_chosen(file)?,
             Zip => {
                 let mut z = zip_member::open(file)?;
                 ensure!(z.len() <= self.job.options.max_entries, "Too many entries");
@@ -1073,11 +1117,21 @@ impl<'a> Scan<'a> {
                 let mut again = file.try_clone()?;
                 self.names = names::Reader::new(self.job.options.names, false)?;
                 let mut old = tar_records::OldNames::default();
+                if self.visitor.is_some() {
+                    // Most of these formats have one checksum at the very end,
+                    // and a late name can change the reading of all others.
+                    // Look at everything before the first file is handed out.
+                    old.found = true;
+                    self.job.phase("Verifying", 0);
+                }
                 self.tar(stream(f, file, self.job, packed)?, 0, Some(&mut old))?;
                 if old.found {
                     // Only now all names are known, but one reading counts for all.
                     self.names = names::settle(&old.names(), false, self.job)?;
                     self.restart()?;
+                    if self.visitor.is_some() {
+                        self.job.phase("Reading", 0);
+                    }
                     io::Seek::rewind(&mut again)?;
                     self.tar(stream(f, again, self.job, packed)?, 0, None)?;
                 } else if old.any() {
@@ -1086,7 +1140,13 @@ impl<'a> Scan<'a> {
             }
         }
         self.index.check_folders(self.job)?;
-        let mut summary = self.index.summary(packed);
+        let mut summary = match &self.chosen {
+            Some(chosen) => {
+                chosen.check()?;
+                chosen.summary(packed)
+            }
+            None => self.index.summary(packed),
+        };
         summary.count -= self.skipped;
         Ok(summary)
     }
@@ -1156,6 +1216,10 @@ impl<'a> Scan<'a> {
             }
             let path = self.names.name(&raw, named)?.into_owned();
             let exact = tar_records::check(&pax, &item, &raw, &path)?;
+            if !self.wants(&path) && !kind.is_file() && !kind.is_dir() {
+                self.pass(&path, 0, false)?;
+                continue;
+            }
             if version == 0 && (kind.is_symlink() || kind.is_hard_link()) {
                 // TAR link creation bypasses the ordinary file writer.
                 ensure!(self.member.is_none(), "Unsupported TAR link {path:?}");
@@ -1198,6 +1262,7 @@ impl<'a> Scan<'a> {
                     "Invalid QFold reference record"
                 );
                 let stage = self.stage;
+                let visits = self.visitor.is_some();
                 let mut payload = item.take(size);
                 let value = recipe::read_u64(&mut payload)?;
                 if recipe {
@@ -1206,6 +1271,7 @@ impl<'a> Scan<'a> {
                         "Invalid QFold recipe size"
                     );
                     self.visit_entry(&path, value, false, (date, None), true, |to| {
+                        ensure!(!visits, NoIndex);
                         recipe::restore(payload, &originals, stage, to)
                     })?;
                 } else {
@@ -1214,6 +1280,7 @@ impl<'a> Scan<'a> {
                         .get(&value)
                         .context("Invalid QFold reference target")?;
                     self.visit(&path, original.size, false, date, |to| {
+                        ensure!(!visits, NoIndex);
                         if let Some(base) = stage {
                             io::copy(&mut original.open(base)?, to)?;
                         } else {
@@ -1223,6 +1290,8 @@ impl<'a> Scan<'a> {
                         Ok(())
                     })?;
                 }
+                // Only this file cannot be read. The stream is in order.
+                self.endured();
                 continue;
             }
             if track_targets && kind.is_file() {
@@ -1234,12 +1303,14 @@ impl<'a> Scan<'a> {
                 io::copy(&mut item, to)?;
                 Ok(())
             })?;
+            self.go_on(&path, 0)?;
             if allow_refs && kind.is_file() && size >= 64 << 10 {
                 let clean = self.stage.map(|_| Box::from(path.trim_start_matches("./")));
                 originals.insert(position as u64, recipe::Original { size, clean });
             }
         }
-        if old.is_some_and(|old| old.found) {
+        let names_only = old.is_some_and(|old| old.found);
+        if names_only && self.visitor.is_none() {
             return Ok(());
         }
         // The TAR reader stops at the first zero block. Require the second and drain codec checksums.
@@ -1262,6 +1333,9 @@ impl<'a> Scan<'a> {
             tail.limit() > 0 && bytes >= 512 && bytes % 512 == 0,
             "Missing TAR terminator or oversized stream"
         );
+        if names_only {
+            return Ok(());
+        }
         symlinks.finish(self)
     }
 }

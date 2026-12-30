@@ -15,6 +15,7 @@ impl TarLinks {
             size: 0,
         };
         scan.index.register(&entry, scan.job)?;
+        scan.take(&name, 0);
         if let Some(kept) = &mut scan.kept {
             kept.add_link(&name);
         }
@@ -39,6 +40,10 @@ impl TarLinks {
             ensure!(
                 self.files.contains(&member),
                 "Link {name:?} does not target a regular archive member"
+            );
+            ensure!(
+                scan.wants(&member),
+                "Link {name:?} points to {member:?}, which is not selected"
             );
             if let Some(base) = scan.stage {
                 let path = base.join(&name);

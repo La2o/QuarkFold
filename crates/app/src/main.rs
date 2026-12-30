@@ -725,6 +725,8 @@ impl App {
                     notice
                 } else if indexed {
                     "Indexed archive   ·   Select items to extract".into()
+                } else if self.extracts_entries() {
+                    "Viewing archive   ·   Select items to extract".into()
                 } else {
                     "Viewing archive".into()
                 };
@@ -849,33 +851,27 @@ impl App {
     }
     /// Whether single entries can be selected, to extract or change only them.
     fn selectable(&self) -> bool {
-        self.archive.is_none() || self.archive_indexed || self.editing().is_some()
+        self.archive.is_none() || self.extracts_entries() || self.editing().is_some()
     }
     /// Whether that includes a folder that has no entry of its own.
     fn folders_selectable(&self) -> bool {
-        self.editing().is_some()
+        self.extracts_entries() || self.editing().is_some()
     }
-    /// Whether single entries of the open archive can be extracted.
+    /// Whether single entries of the open archive can be extracted. Only older
+    /// QFold files without an index cannot do that.
     fn extracts_entries(&self) -> bool {
-        self.archive_indexed && self.archive.is_some()
+        let archive = self.archive.as_deref();
+        archive.is_some_and(|path| view::supports_member(path, self.archive_indexed))
     }
     fn extracting_selection(&self) -> bool {
         self.extracts_entries() && !self.selected.is_empty()
     }
     fn extract_task(&self, archive: PathBuf, output: PathBuf) -> Task {
         if self.extracting_selection() && self.archive.as_ref() == Some(&archive) {
-            let mut names = Vec::new();
-            for &i in &self.selected {
-                if let Some(row) = self.rows.get(i) {
-                    names.push(row.name.clone());
-                    continue;
-                }
-                // The archive has no entry for this folder, only its contents.
-                let below = format!("{}/", self.tree.entry(&self.rows, i).name);
-                let inside = self.rows.iter().filter(|e| e.name.starts_with(&below));
-                names.extend(inside.map(|e| e.name.clone()));
-            }
-            Task::ExtractSelected(archive, output, names)
+            // The archive needs no entry for a folder, its contents are enough.
+            let selected = self.selected.iter();
+            let names = selected.map(|&i| self.tree.entry(&self.rows, i).name.clone());
+            Task::ExtractSelected(archive, output, names.collect())
         } else {
             Task::Extract(archive, output)
         }

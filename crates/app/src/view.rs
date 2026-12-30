@@ -292,7 +292,7 @@ fn double_click_delay(ctx: &Context) -> f64 {
     ctx.options(|o| o.input_options.max_double_click_delay)
 }
 
-fn supports_member(archive: &Path, indexed: bool) -> bool {
+pub(crate) fn supports_member(archive: &Path, indexed: bool) -> bool {
     // Detecting the ambiguous legacy .qf suffix probes the file itself.
     // Its supported indexed variants are already identified by the listing.
     indexed

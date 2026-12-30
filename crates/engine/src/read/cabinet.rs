@@ -35,7 +35,9 @@ impl Scan<'_> {
             "CAB archive exceeds limits"
         );
         self.read_totals(entries.len(), || {
-            Some(entries.iter().map(|e| u64::from(e.size)).sum())
+            let chosen = |e: &&::cabinet::Entry| self.wants(&e.name.replace('\\', "/"));
+            let chosen = entries.iter().filter(chosen);
+            Some(chosen.map(|e| u64::from(e.size)).sum())
         });
         // The decoder goes on from one member to the next. Read in the order
         // of the folders, also when the directory has another one. An error
@@ -59,6 +61,7 @@ impl Scan<'_> {
                 io::copy(&mut cab.read_file(&name)?, to)?;
                 Ok(())
             })?;
+            self.go_on(&name, visit::RESTARTS)?;
         }
         Ok(())
     }

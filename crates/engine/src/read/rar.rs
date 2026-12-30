@@ -3,6 +3,7 @@ use super::*;
 use io::{Seek, SeekFrom};
 use rar_reader::{Archive, DateTime, EntryKind, Error, HostOs, NameEncoding};
 use std::sync::{Mutex, atomic::AtomicUsize};
+use visit::RESTARTS;
 
 // Skipped files and keys can take long before any output. Keep cancellation
 // responsive during that work too.
@@ -186,10 +187,12 @@ impl Scan<'_> {
             result => result.map_err(typed)?,
         };
         let entries = rar.entries();
-        self.read_totals(entries.len(), || {
-            let mut sizes = entries.iter().map(|e| e.size);
-            sizes.try_fold(0u64, u64::checked_add)
-        });
+        if !self.picks() {
+            self.read_totals(entries.len(), || {
+                let mut sizes = entries.iter().map(|e| e.size);
+                sizes.try_fold(0u64, u64::checked_add)
+            });
+        }
         let old = rar.format() == rar_reader::Format::Rar4;
         // Files after the cut would be missing without a word.
         if !old && !self.listing && self.member.is_none() && !rar.is_complete() {
@@ -199,6 +202,7 @@ impl Scan<'_> {
         if !old
             && !self.listing
             && self.member.is_none()
+            && !self.picks()
             && job.password().is_none()
             && entries.iter().any(|e| e.encrypted)
         {
@@ -242,6 +246,10 @@ impl Scan<'_> {
             let mode = if unix { attributes } else { 0 };
             let marked = has_folder_mark(item);
             let dir = is_folder(item);
+            if !self.wants(&name) {
+                self.pass(&name, item.size, dir)?;
+                continue;
+            }
             if self.member.is_some() {
                 let regular = if unix {
                     let kind = mode & TYPE;
@@ -280,6 +288,7 @@ impl Scan<'_> {
                 continue;
             }
             let name = self.announce(&name, item.size, time)?;
+            self.take(&name, item.size);
             if let Some(member) = &mut self.member {
                 if member.name != name {
                     continue;
@@ -305,7 +314,21 @@ impl Scan<'_> {
             };
             items.insert(i, item);
         }
-        self.rar_files(&mut rar, items)?;
+        if self.picks() {
+            if let Some(chosen) = &self.chosen {
+                chosen.check()?;
+            }
+            ensure!(
+                job.password().is_some() || !items.keys().any(|&i| rar.entries()[i].encrypted),
+                PasswordRequired
+            );
+            self.read_totals(items.len(), || Some(items.values().map(|i| i.size).sum()));
+        }
+        if self.visitor.is_some() {
+            self.rar_visit(&mut rar, items)?;
+        } else {
+            self.rar_files(&mut rar, items)?;
+        }
         if extracts {
             self.index.folders = None;
         }
@@ -329,6 +352,31 @@ impl Scan<'_> {
             names.insert(fold(&entry.name), entry.name.clone());
         }
         Ok(entry.name)
+    }
+
+    /// One file after another, unlike an extraction.
+    fn rar_visit(
+        &mut self,
+        rar: &mut Archive<Input<'_>>,
+        items: HashMap<usize, Item>,
+    ) -> Result<()> {
+        let mut items: Vec<_> = items.into_iter().collect();
+        items.sort_unstable_by_key(|(i, _)| *i);
+        for (i, item) in items {
+            self.lock(rar.entries()[i].encrypted);
+            let entry = Entry {
+                name: item.name,
+                size: item.size,
+                dir: false,
+            };
+            self.visit_known(item.number, &entry, (item.time, None), |to| {
+                rar.extract(i, to).map(drop).map_err(typed)
+            })?;
+            if rar.is_solid() {
+                self.go_on(&entry.name, RESTARTS)?;
+            }
+        }
+        Ok(())
     }
 
     fn rar_files(

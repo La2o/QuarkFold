@@ -832,11 +832,8 @@ fn check(image: &Image, protect: bool, counts: &Counts) -> Result<()> {
     // A directory with an error leaves nothing to select from.
     let count = if offsets.is_some() { names.len() } else { 1 };
     for name in names.into_iter().take(count) {
-        let folder = image
-            .items
-            .iter()
-            .any(|item| item.name == *name && item.tag == 1);
-        let expected = files(&|item| item.name == *name || folder && item.within(name));
+        let chosen = |item: &Item| item.within(name);
+        let expected = files(&chosen).filter(|_| image.is_tree(chosen));
         let result = crate::extract_selected(&archive, &out, std::slice::from_ref(name), &job);
         outcome(name, result, expected)?;
     }

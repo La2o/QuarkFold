@@ -28,14 +28,12 @@ enum Contents {
     },
 }
 
+const NO_SELECTION: &str = "This older .qfold file has no index, so everything in it is extracted, not only the selected items.";
+
 fn selected_members(rows: &[Entry], names: &[String]) -> Vec<usize> {
-    // Match the indexed reader's selection semantics, including nested folders.
+    // As the engine selects: a folder includes its contents, also if the
+    // archive has no entry for it.
     let wanted: HashSet<_> = names.iter().map(|n| n.trim_end_matches('/')).collect();
-    let roots: HashSet<_> = rows
-        .iter()
-        .filter(|e| e.dir && wanted.contains(e.name.as_str()))
-        .map(|e| e.name.as_str())
-        .collect();
     rows.iter()
         .enumerate()
         .filter_map(|(i, e)| {
@@ -43,7 +41,7 @@ fn selected_members(rows: &[Entry], names: &[String]) -> Vec<usize> {
             (wanted.contains(name.as_str())
                 || name
                     .match_indices('/')
-                    .any(|(j, _)| roots.contains(&name[..j])))
+                    .any(|(j, _)| wanted.contains(&name[..j])))
             .then_some(i)
         })
         .collect()
@@ -372,6 +370,10 @@ impl App {
                 ui.colored_label(c.amber, tr(ctx, key));
             }
             let whole = restore.names.is_none();
+            if whole && !self.selected.is_empty() && self.archive.as_ref() == Some(&restore.archive)
+            {
+                ui.colored_label(c.amber, tr(ctx, NO_SELECTION));
+            }
             self.recycle_option(ui, std::slice::from_ref(&restore.archive), whole);
             let can_start = warning.is_none() && !matches!(restore.contents, Contents::Reading(_));
             action_row(ui, |ui| {
@@ -729,6 +731,79 @@ mod tests {
         app.begin_restore(&ctx, archive, output);
         assert_eq!(app.error.as_deref(), Some(ARCHIVE_CHANGED));
         assert!(app.restore.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_selection_is_extracted_from_archives_without_an_index() -> anyhow::Result<()> {
+        use crate::view::secret_tests::finish;
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("projects");
+        fs::create_dir_all(folder.join("drafts"))?;
+        fs::write(folder.join("drafts/story.txt"), "notes")?;
+        fs::write(folder.join("story.txt"), "other")?;
+        for ext in ["zip", "7z", "tar", "tar.zst"] {
+            let archive = dir.path().join(format!("backup.{ext}"));
+            let inputs = std::slice::from_ref(&folder);
+            quarkfold_engine::create(&archive, inputs, &Job::default())?;
+            let ctx = Context::default();
+            let mut app = App::with_args(&ctx, std::iter::once(archive.clone()));
+            finish(&mut app, &ctx);
+            assert!(!app.archive_indexed && app.archive.as_ref() == Some(&archive));
+            // As if there were no entries for the two folders.
+            app.rows.retain(|e| !e.dir);
+            app.refresh_rows();
+            assert!(app.selectable() && app.folders_selectable());
+            let name = |i: &usize| app.tree.entry(&app.rows, *i).name == "projects/drafts";
+            let id = (0..app.rows.len() + 2).find(name).unwrap();
+            app.selected.insert(id);
+            let output = dir.path().join(format!("restored {ext}"));
+            app.begin_restore(&ctx, archive, output.clone());
+            wait_preview(&mut app)?;
+            let _ = click(&mut app, &ctx, "Extract selected");
+            finish(&mut app, &ctx);
+            assert_eq!(app.error, None, "{ext}");
+            let story = fs::read(output.join("projects/drafts/story.txt"))?;
+            assert_eq!(story, b"notes");
+            assert!(!output.join("projects/story.txt").exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_preview_of_a_selection_says_what_is_extracted() -> anyhow::Result<()> {
+        use crate::view::secret_tests::shown;
+        let dir = tempfile::tempdir()?;
+        for (name, single) in [
+            ("a.zip", true),
+            ("a.7z", true),
+            ("a.tar.gz", true),
+            ("a.rar", true),
+            ("a.cab", true),
+            ("old.qfold", false),
+        ] {
+            let ctx = Context::default();
+            let mut app = App::with_args(&ctx, std::iter::empty());
+            app.reset();
+            let archive = dir.path().join(name);
+            fs::write(&archive, b"fixture")?;
+            app.archive_stamp = App::archive_stamp(&archive);
+            app.archive = Some(archive.clone());
+            app.rows = entries();
+            app.selected.insert(0);
+            app.begin_restore(&ctx, archive, dir.path().join("restored"));
+            app.restore.as_mut().unwrap().target = Target::New(Some(1024));
+            let mut render = || {
+                ctx.run(compact_input(1.5), |ctx| {
+                    app.restore_dialog(ctx, Palette::new(false));
+                })
+            };
+            render();
+            let output = render();
+            assert_eq!(shown(&output, "Extract selected"), single, "{name}");
+            assert_eq!(shown(&output, "26 B"), single, "{name}");
+            assert_eq!(shown(&output, NO_SELECTION), !single, "{name}");
+        }
         Ok(())
     }
 
