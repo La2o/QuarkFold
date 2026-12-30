@@ -1019,10 +1019,20 @@ mod tests {
         let mut app = App::with_args(&ctx, std::iter::once(dir.path().to_owned()));
         let (shell, calls) = stand_in(|path| fs::remove_file(path));
         app.recycle.shell = shell;
-        extract(&mut app, &ctx, &archive, "out", true);
-        finish(&mut app, &ctx);
-        answered(&mut app, &ctx);
-        // Whether or not the reader notices that the others are missing.
+        app.begin_restore(&ctx, archive.clone(), dir.path().join("out"));
+        let limit = std::time::Instant::now() + Duration::from_secs(30);
+        while app.restore.is_some() {
+            assert!(std::time::Instant::now() < limit);
+            settled(&mut app, &ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The reader notices it first. The header would keep the archive too.
+        let error = app.error.clone().unwrap_or_default();
+        assert!(
+            error.starts_with("A part of this archive is missing"),
+            "{error}"
+        );
+        assert!(is_split(&archive));
         assert!(calls.lock().unwrap().is_empty() && archive.exists());
         Ok(())
     }
