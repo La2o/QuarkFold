@@ -86,7 +86,7 @@ void testSelection(IExplorerCommand* root, const char* label, bool canExtract,
     ComPtr<IEnumExplorerCommand> commands;
     check(root->EnumSubCommands(commands.GetAddressOf()), "EnumSubCommands");
     require(commands.Get() != nullptr, "Missing command enumerator");
-    bool create = false, extract = false;
+    bool create = false, extract = false, here = false;
     for (unsigned index = 0;; ++index) {
         require(index < 64, "Command enumeration did not terminate");
         ComPtr<IExplorerCommand> child;
@@ -98,18 +98,27 @@ void testSelection(IExplorerCommand* root, const char* label, bool canExtract,
         }
         check(result, "IEnumExplorerCommand::Next");
         require(fetched == 1 && child.Get() != nullptr, "Missing child command");
+        // Windows remembers a command by this name, so it must never change.
+        GUID expected = commandId, id{};
+        expected.Data1 += index + 1;
+        check(child->GetCanonicalName(&id), "GetCanonicalName");
+        require(id == expected, "Changed command identity");
         const auto name = title(child.Get(), items.Get());
         if (name.rfind(L"Create archive", 0) == 0) {
-            require(!create, "Duplicate Create command");
+            require(!create && index == 0, "Duplicate or moved Create command");
             require(enabled(child.Get(), items.Get()), "Create command unavailable");
             create = true;
         } else if (name.rfind(L"Extract archive", 0) == 0) {
-            require(!extract, "Duplicate Extract command");
+            require(!extract && index == 1, "Duplicate or moved Extract command");
             require(enabled(child.Get(), items.Get()) == canExtract, "Wrong Extract state");
             extract = true;
+        } else if (name == L"Extract here") {
+            require(!here && index == 2, "Duplicate or moved Extract here command");
+            require(enabled(child.Get(), items.Get()) == canExtract, "Wrong Extract here state");
+            here = true;
         }
     }
-    require(create && extract, "Expected Create and Extract commands");
+    require(create && extract && here, "Expected Create, Extract and Extract here commands");
 }
 
 void run(HMODULE dll, wchar_t** args) {
@@ -128,16 +137,19 @@ void run(HMODULE dll, wchar_t** args) {
     const auto file = parseItem(args[2], false);
     const auto folder = parseItem(args[3], true);
     const auto archive = parseItem(args[4], false);
+    const auto zip = parseItem(args[5], false);
     testSelection(root.Get(), "one text file", false, file.get());
     testSelection(root.Get(), "text file and directory", false, file.get(), folder.get());
     testSelection(root.Get(), "one .qfold archive", true, archive.get());
+    testSelection(root.Get(), "two archives", true, archive.get(), zip.get());
     testSelection(root.Get(), "archive and text file", false, archive.get(), file.get());
+    testSelection(root.Get(), "archive and directory", false, zip.get(), folder.get());
 }
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 5) {
-        std::fprintf(stderr, "Usage: test.exe extension.dll file.txt directory archive.qfold\n");
+    if (argc != 6) {
+        std::fprintf(stderr, "Usage: test.exe extension.dll file.txt directory archive.qfold archive.zip\n");
         return 2;
     }
     const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);

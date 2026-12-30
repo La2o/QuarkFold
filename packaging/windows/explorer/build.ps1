@@ -31,7 +31,8 @@ try {
     New-Item -ItemType Directory -Force -Path 'sample folder' | Out-Null
     Set-Content -LiteralPath 'sample & text.txt' -Value 'fixture'
     Set-Content -LiteralPath 'sample.qfold' -Value 'fixture'
-    & .\test.exe "$out\QuarkFoldExplorer.dll" "$out\sample & text.txt" "$out\sample folder" "$out\sample.qfold"
+    Set-Content -LiteralPath 'sample (2).zip' -Value 'fixture'
+    & .\test.exe "$out\QuarkFoldExplorer.dll" "$out\sample & text.txt" "$out\sample folder" "$out\sample.qfold" "$out\sample (2).zip"
     if ($LASTEXITCODE) { throw 'Explorer command test failed' }
 
     # Keep application and COM code inside the MSIX rather than referencing

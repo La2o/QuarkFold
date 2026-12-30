@@ -2,6 +2,8 @@ use super::*;
 use anyhow::{Context as _, Result, bail, ensure};
 use std::collections::HashSet;
 
+const EXTRACT_HERE: &str = "--extract-here";
+
 fn creation_input(path: PathBuf) -> Result<PathBuf> {
     let path = std::path::absolute(path)?;
     let name = path
@@ -28,13 +30,63 @@ fn creation_input(path: PathBuf) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Validate the whole selection first, so that nothing is left out unseen and
+/// nothing is written if one of the paths is wrong.
+fn selected_archives(ctx: &Context, args: impl Iterator<Item = PathBuf>) -> Result<Vec<PathBuf>> {
+    let paths = args.map(std::path::absolute);
+    let paths = paths.collect::<std::io::Result<Vec<_>>>()?;
+    ensure!(!paths.is_empty(), "Choose an archive to extract.");
+    for path in &paths {
+        let metadata = path
+            .metadata()
+            .with_context(|| format!("Cannot access {}", path.display()))?;
+        if metadata.is_file() && Format::detect(path).is_ok() {
+            continue;
+        }
+        ensure!(paths.len() > 1, "Choose a supported archive to extract.");
+        let reason = "{0} is not a supported archive. Choose only archives.";
+        bail!(locale::render(ctx, reason, &[&filename(path)]));
+    }
+    Ok(paths)
+}
+
 pub(super) fn app_icon() -> IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/quarkfold.png"))
         .expect("Embedded app icon")
 }
 
-/// The main window.
+fn arguments() -> Vec<PathBuf> {
+    std::env::args_os().skip(1).map(PathBuf::from).collect()
+}
+
+/// Whether the program starts with the small window instead of the main one.
+fn is_small(args: &[PathBuf]) -> bool {
+    args.first()
+        .is_some_and(|verb| verb == Path::new(EXTRACT_HERE))
+}
+
+/// The app in the small window. It neither looks for updates nor cleans up,
+/// because it only does this one thing.
+fn small_app(ctx: &Context, args: Vec<PathBuf>) -> Option<App> {
+    is_small(&args).then(|| App::with_args(ctx, args.into_iter()))
+}
+
 pub(super) fn options() -> eframe::NativeOptions {
+    let mut options = main_options();
+    if is_small(&arguments()) {
+        // It has its own size and leaves the place of the main window alone.
+        options.persist_window = false;
+        options.centered = true;
+        options.viewport = ViewportBuilder::default()
+            .with_title("QuarkFold")
+            .with_icon(app_icon())
+            .with_inner_size(view::SMALL)
+            .with_min_inner_size(view::SMALL);
+    }
+    options
+}
+
+fn main_options() -> eframe::NativeOptions {
     eframe::NativeOptions {
         persist_window: !cfg!(windows),
         // Monitor layouts belong to this PC, even with roaming profiles.
@@ -53,8 +105,10 @@ pub(super) fn options() -> eframe::NativeOptions {
     }
 }
 
-/// The app in the main window.
 pub(super) fn app(cc: &eframe::CreationContext<'_>) -> App {
+    if let Some(app) = small_app(&cc.egui_ctx, arguments()) {
+        return app;
+    }
     #[cfg(windows)]
     placement::restore(cc);
     App::new(&cc.egui_ctx)
@@ -86,6 +140,11 @@ impl App {
         if first == Path::new("--extract") {
             return self.launch_extract(ctx, args);
         }
+        if first == Path::new(EXTRACT_HERE) {
+            let archives = selected_archives(ctx, args);
+            self.open_small(ctx, archives);
+            return Ok(());
+        }
         ensure!(args.next().is_none(), "Choose one item to open or extract.");
         let path = std::path::absolute(first)?;
         let metadata = path
@@ -104,25 +163,10 @@ impl App {
         Ok(())
     }
 
-    /// Explorer verbs only prepare a dialog. A user action is required to write files.
+    /// Only prepares a window. The user still has to choose there.
     fn launch_extract(&mut self, ctx: &Context, args: impl Iterator<Item = PathBuf>) -> Result<()> {
-        let paths = args.map(std::path::absolute);
-        let paths = paths.collect::<std::io::Result<Vec<_>>>()?;
-        // Validate the whole selection first, so that nothing is left out unseen.
-        for path in &paths {
-            let metadata = path
-                .metadata()
-                .with_context(|| format!("Cannot access {}", path.display()))?;
-            if metadata.is_file() && Format::detect(path).is_ok() {
-                continue;
-            }
-            ensure!(paths.len() > 1, "Choose a supported archive to extract.");
-            let reason = "{0} is not a supported archive. Choose only archives.";
-            bail!(locale::render(ctx, reason, &[&filename(path)]));
-        }
-        let parent = paths
-            .first()
-            .context("Choose an archive to extract.")?
+        let paths = selected_archives(ctx, args)?;
+        let parent = paths[0]
             .parent()
             .context("Choose an item below the drive root")?;
         self.browse(parent.to_owned());
@@ -259,6 +303,55 @@ mod tests {
         let args = [PathBuf::from("--extract"), archives[0].clone(), text];
         let app = App::with_args(&Context::default(), args.into_iter());
         assert!(app.error.unwrap().starts_with("notes.txt "));
+        Ok(())
+    }
+
+    #[test]
+    fn extract_here_starts_at_once_or_writes_nothing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let input = dir.path().join("input").join("notes.txt");
+        fs::create_dir(dir.path().join("input"))?;
+        fs::write(&input, "text")?;
+        let work = dir.path().join("work");
+        fs::create_dir(&work)?;
+        let archives = ["a.zip", "b.7z", "c.TAR.ZST"].map(|name| work.join(name));
+        for archive in &archives {
+            quarkfold_engine::create(archive, std::slice::from_ref(&input), &Job::default())?;
+        }
+        let other = work.join("other.txt");
+        fs::write(&other, "text")?;
+        let ctx = Context::default();
+        let start = |paths: &[&PathBuf]| {
+            let verb = std::iter::once(PathBuf::from(EXTRACT_HERE));
+            small_app(&ctx, verb.chain(paths.iter().map(|&p| p.clone())).collect()).unwrap()
+        };
+        let missing = work.join("missing.zip");
+        for wrong in [&missing, &other] {
+            for paths in [vec![wrong], vec![&archives[0], wrong, &archives[1]], vec![]] {
+                let app = start(&paths);
+                assert!(app.error.is_some() && app.running.is_none());
+                assert!(app.here.is_open() && !app.batch.is_open());
+                assert!(app.rows.is_empty(), "no folder is read");
+            }
+        }
+        assert_eq!(fs::read_dir(&work)?.count(), 4);
+        for (count, name) in [(1, "notes.txt"), (3, "notes (4).txt")] {
+            let mut app = start(&archives.iter().take(count).collect::<Vec<_>>());
+            assert!(app.running.is_some() && app.error.is_none());
+            assert!(app.rows.is_empty());
+            while app.running.is_some() {
+                app.poll(&ctx);
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(work.join(name).is_file(), "{name}");
+            assert!(!app.batch.is_open());
+            // Nothing looks for a new version of the program.
+            assert!(matches!(app.updates, updates::Updates::Idle));
+        }
+        assert_eq!(fs::read_dir(&work)?.count(), 8);
+        for verb in ["--extract", "--create", "a.zip"] {
+            assert!(small_app(&ctx, vec![verb.into()]).is_none());
+        }
         Ok(())
     }
 

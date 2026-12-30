@@ -48,7 +48,7 @@ use dialogs::{action_row, dialog, dialog_title, progress, result_table, selectio
 pub(super) use disk::wait_for_space;
 pub(super) use drag::Drag;
 pub(super) use edit::{Editor, dropped_files};
-pub(super) use here::Here;
+pub(super) use here::{Here, SMALL};
 pub(super) use in_place::{OldCopy, Undo};
 pub(super) use keys::Keys;
 pub(super) use names::Names;
@@ -107,8 +107,8 @@ pub(super) fn visible_label(output: &FullOutput, label: &str) -> Pos2 {
 
 fn toolbar(ui: &mut Ui, icon: Icon, label: &str, color: Color32, enabled: bool) -> bool {
     let c = Palette::new(ui.visuals().dark_mode);
-    let narrow = ui.ctx().content_rect().width() < 990.
-        || (ui.ctx().content_rect().width() < 1080. && !locale::english(ui.ctx()));
+    let english = locale::english(ui.ctx());
+    let narrow = ui.ctx().content_rect().width() < if english { 1050. } else { 1200. };
     let flow = Flow::new(ui.ctx());
     let title = tr(ui.ctx(), label);
     let prominent = matches!(icon, Icon::Add);
@@ -122,7 +122,7 @@ fn toolbar(ui: &mut Ui, icon: Icon, label: &str, color: Color32, enabled: bool) 
             81.
         }
     } else {
-        text.size().x + 47.
+        text.size().x + 45.
     };
     let (r, response) = ui.allocate_exact_size(
         vec2(width, if narrow { 54. } else { 40. }),

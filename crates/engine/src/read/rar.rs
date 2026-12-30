@@ -224,8 +224,11 @@ impl Scan<'_> {
             let link = item.is_link() || mode & TYPE == LINK;
             // A copy stands for a real file. Skipping it would lose data.
             let copy = matches!(item.kind, EntryKind::FileCopy { .. });
-            if link && !copy && !locked && self.omit_link(&item.name)? {
-                continue;
+            if link && !copy && !locked {
+                if self.omit_link(&item.name)? {
+                    continue;
+                }
+                anyhow::bail!("Unsupported RAR link {:?}", item.name);
             }
             ensure!(
                 !link && !locked,

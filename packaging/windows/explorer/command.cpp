@@ -1,5 +1,5 @@
 // Explorer supplies the whole selection in a single call. The desktop app
-// validates it and asks for options before doing any work.
+// validates it before doing any work. Only Extract here starts without asking.
 #define NOMINMAX
 #include <windows.h>
 #include <appmodel.h>
@@ -19,7 +19,9 @@ using Classic = RuntimeClassFlags<ClassicCom>;
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 
 namespace {
-enum class Action { Menu, Create, Extract };
+// The number of an action is part of its identity. Add new ones at the end.
+enum class Action { Menu, Create, Extract, ExtractHere };
+constexpr ULONG childCount = 3;
 
 HRESULT desktop(std::wstring& path) {
     path.resize(32768);
@@ -56,9 +58,9 @@ HRESULT itemPath(IShellItemArray* items, DWORD index, ShellString& path, bool fi
     return S_OK;
 }
 
-bool archive(IShellItemArray* items) {
+bool archive(IShellItemArray* items, DWORD index) {
     ShellString path(nullptr, CoTaskMemFree);
-    if (FAILED(itemPath(items, 0, path, true))) return false;
+    if (FAILED(itemPath(items, index, path, true))) return false;
     std::wstring_view name(path.get());
     for (auto ext : {L".qfold", L".qf", L".zip", L".7z", L".rar", L".tar",
                      L".tgz", L".txz", L".tbz2", L".tar.zst", L".tar.gz", L".tar.bz2",
@@ -72,6 +74,12 @@ bool archive(IShellItemArray* items) {
     return false;
 }
 
+bool archives(IShellItemArray* items, DWORD count) {
+    for (DWORD i = 0; i < count; ++i)
+        if (!archive(items, i)) return false;
+    return count > 0;
+}
+
 class Children;
 } // namespace
 
@@ -80,10 +88,14 @@ class __declspec(uuid("5669FD86-ADC2-4624-A470-74750924A21D")) QuarkFoldCommand
     Action action;
 public:
     explicit QuarkFoldCommand(Action which = Action::Menu) noexcept : action(which) {}
+    bool extracts() const noexcept {
+        return action == Action::Extract || action == Action::ExtractHere;
+    }
 
     IFACEMETHODIMP GetTitle(IShellItemArray*, PWSTR* title) override {
         return SHStrDupW(action == Action::Menu ? L"QuarkFold" :
-                         action == Action::Create ? L"Create archive..." : L"Extract archive...", title);
+                         action == Action::Create ? L"Create archive..." :
+                         action == Action::Extract ? L"Extract archive..." : L"Extract here", title);
     }
     IFACEMETHODIMP GetIcon(IShellItemArray*, PWSTR* icon) override try {
         *icon = nullptr;
@@ -105,7 +117,7 @@ public:
         DWORD count = 0;
         *state = ECS_HIDDEN;
         if (items && SUCCEEDED(items->GetCount(&count)) && count &&
-            (action != Action::Extract || (count == 1 && archive(items)))) *state = ECS_ENABLED;
+            (!extracts() || archives(items, count))) *state = ECS_ENABLED;
         return S_OK;
     }
     IFACEMETHODIMP GetFlags(EXPCMDFLAGS* flags) override {
@@ -117,11 +129,12 @@ public:
         if (action == Action::Menu) return E_NOTIMPL;
         DWORD count = 0;
         if (!items || FAILED(items->GetCount(&count)) || !count) return E_INVALIDARG;
-        if (action == Action::Extract && (count != 1 || !archive(items))) return E_INVALIDARG;
+        if (extracts() && !archives(items, count)) return E_INVALIDARG;
         std::wstring exe;
         HRESULT hr = desktop(exe);
         if (FAILED(hr)) return hr;
-        std::wstring args = L"\"" + exe + (action == Action::Create ? L"\" --create" : L"\" --extract");
+        std::wstring args = L"\"" + exe + (action == Action::Create ? L"\" --create" :
+                                          action == Action::Extract ? L"\" --extract" : L"\" --extract-here");
         for (DWORD i = 0; i < count; ++i) {
             ShellString path(nullptr, CoTaskMemFree);
             hr = itemPath(items, i, path, false);
@@ -156,8 +169,8 @@ public:
         if (fetched) *fetched = 0;
         if (!out || (!fetched && count != 1)) return E_POINTER;
         ULONG n = 0;
-        while (n < count && cursor < 2) {
-            auto child = Make<QuarkFoldCommand>(cursor ? Action::Extract : Action::Create);
+        while (n < count && cursor < childCount) {
+            auto child = Make<QuarkFoldCommand>(static_cast<Action>(cursor + 1));
             if (!child) {
                 while (n) out[--n]->Release();
                 return E_OUTOFMEMORY;
@@ -169,7 +182,7 @@ public:
         return n == count ? S_OK : S_FALSE;
     }
     IFACEMETHODIMP Skip(ULONG count) override {
-        if (count > 2 - cursor) { cursor = 2; return S_FALSE; }
+        if (count > childCount - cursor) { cursor = childCount; return S_FALSE; }
         cursor += count;
         return S_OK;
     }

@@ -26,13 +26,16 @@ Windows looks at the last suffix. A file ending in `.tar.gz` shares the Open wit
 
 ## Create or extract from Explorer
 
-Select one or more files or folders and choose **QuarkFold → Create archive**. To extract, select one supported archive and choose **QuarkFold → Extract archive**. Both commands open a dialog so you can review the operation and destination.
+Select one or more files or folders and choose **QuarkFold → Create archive**. To extract, select one or more supported archives and choose **QuarkFold → Extract archive**. Both commands open a dialog so you can review the operation and destination.
+
+**QuarkFold → Extract here** starts at once and puts the files next to each archive. If an archive holds a single file or folder, that item goes there. If it holds several, they go into a new folder named after the archive. A name that is taken gets a number, such as `photos (2)`. Nothing is overwritten or merged. A small window shows the progress and closes by itself. It stays open if something went wrong.
 
 | Symptom | What to check |
 | --- | --- |
 | QuarkFold is missing from the first Windows 11 menu | Use **Show more options** or Shift + right-click for the classic menu. The optional preview can appear under **App extensions**. |
 | No classic menu entry | Run Setup again and enable Explorer actions. A portable copy alone does not register them. |
 | Double-click still opens another application | Use **Open with** and choose **Always** for that extension. Menu actions and file defaults are independent. |
+| Extract archive and Extract here are missing | Every selected item must be a supported archive. |
 | A large selection fails to open | Select the items inside QuarkFold and use **Add** to avoid Windows command-line length limits. |
 | The menu opens an older version | Check the title bar. The optional Windows 11 preview contains its own executable. Update it separately or use the classic menu. |
 

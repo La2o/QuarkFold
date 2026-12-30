@@ -888,7 +888,10 @@ impl<'a> Scan<'a> {
                     let unix = attributes & 0x8000 != 0;
                     let mode = if unix { attributes >> 16 } else { 0 };
                     let link = attributes & 0x400 != 0 || mode & TYPE == LINK;
-                    if link && !e.is_anti_item && self.omit_link(&e.name)? {
+                    if link && !e.is_anti_item {
+                        if !self.omit_link(&e.name)? {
+                            anyhow::bail!("Unsupported 7Z link {:?}", e.name);
+                        }
                         // Read on in steps that can be cancelled.
                         let mut unused = Target {
                             file: None,

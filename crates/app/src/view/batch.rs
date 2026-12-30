@@ -1,26 +1,45 @@
 //! Extract several archives, one after another, each into a new folder of its
-//! own. One archive that fails or is skipped does not stop the others.
+//! own. One archive that fails or is skipped does not stop the others. Extract
+//! here uses the same list, also for a single archive.
 use super::outcome::{Outcome, archive_row, list, result_row};
 use super::*;
-use quarkfold_engine::naming::fitted;
+use quarkfold_engine::naming::{archive_stem, fitted};
 
 /// The archives and where they go, then what became of each one.
 #[derive(Default)]
 pub(crate) struct Batch {
     pub(crate) archives: Vec<PathBuf>,
     /// The chosen folder. Without one, each archive is extracted where it is.
-    target: Option<PathBuf>,
+    pub(super) target: Option<PathBuf>,
     started: bool,
+    /// Extract here: no questions before it starts, and no window at the end if
+    /// all went well.
+    here: bool,
     /// In the order of the archives. What is missing at the end never started.
-    results: Vec<Outcome>,
+    pub(super) results: Vec<Outcome>,
     links: LinkPolicy,
+    /// Folder and choice for links of each archive, once some of them run again.
+    choices: Vec<Choice>,
     /// The last password that worked, for the archives that follow.
-    password: Option<Zeroizing<String>>,
+    pub(super) password: Option<Zeroizing<String>>,
     /// What was entered for this archive, before it is known to be right.
     entered: Option<Zeroizing<String>>,
 }
 
+type Choice = (Option<PathBuf>, LinkPolicy);
+
 impl Batch {
+    /// Extract here, right before it starts.
+    pub(super) fn here(archives: Vec<PathBuf>, links: LinkPolicy) -> Self {
+        Self {
+            archives: whole_sets(archives),
+            started: true,
+            here: true,
+            links,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn is_open(&self) -> bool {
         !self.archives.is_empty()
     }
@@ -39,6 +58,28 @@ impl Batch {
             let same = |path: &PathBuf| path.parent() == Some(first);
             self.archives.iter().all(same).then_some(first)
         })
+    }
+
+    /// The folder that holds everything that was extracted, if there is only one.
+    /// The archives of one run can go to different places.
+    fn placed(&self) -> Option<&Path> {
+        let first = self.folders().next()?.parent()?;
+        let mut others = self.folders();
+        others
+            .all(|path| path.parent() == Some(first))
+            .then_some(first)
+    }
+
+    /// Whether an archive could work with another choice. Not after Cancel.
+    fn repeats(&self, failed: fn(&str) -> bool) -> bool {
+        self.here
+            && self.results.len() == self.archives.len()
+            && self.results.iter().any(|result| result.failed(failed))
+    }
+
+    fn choice(&self, at: usize) -> Choice {
+        let first = || (self.target.clone(), self.links);
+        self.choices.get(at).cloned().unwrap_or_else(first)
     }
 
     fn folders(&self) -> impl Iterator<Item = &PathBuf> {
@@ -69,11 +110,20 @@ impl Batch {
         if self.results.len() < self.archives.len() || self.results.iter().any(cancelled) {
             return "Extraction cancelled";
         }
+        let single = self.archives.len() == 1;
         match self.folders().count() {
+            0 if single => "The archive was not extracted",
+            1 if single => "Archive extracted",
             0 => "No archives were extracted",
             n if n < self.archives.len() => "Some archives were not extracted",
             _ => "All archives extracted",
         }
+    }
+}
+
+impl Outcome {
+    fn failed(&self, reason: fn(&str) -> bool) -> bool {
+        matches!(self, Self::Failed(error) if reason(error))
     }
 }
 
@@ -85,6 +135,18 @@ fn volume(path: &Path) -> Option<(&Path, &str, u32)> {
     let split = ext.eq_ignore_ascii_case("rar") && word.eq_ignore_ascii_case("part");
     let number = number.parse().ok().filter(|_| split)?;
     Some((path.parent()?, name, number))
+}
+
+/// The first file of a split set stands for the whole set.
+fn whole_sets(mut archives: Vec<PathBuf>) -> Vec<PathBuf> {
+    let all = archives.clone();
+    archives.retain(|path| {
+        volume(path).is_none_or(|(folder, name, number)| {
+            let first = Some((folder, name, 1));
+            number == 1 || !all.iter().any(|other| volume(other) == first)
+        })
+    });
+    archives
 }
 
 /// How much space the files need at least. Reading a compressed TAR for its
@@ -116,14 +178,23 @@ fn folder_name(archive: &Path, format: Format, number: u32) -> String {
     fitted(stem, &end)
 }
 
-/// Extract below `parent`. A name that is taken gets a number.
-fn extract_beside(archive: &Path, parent: &Path, job: &Job) -> anyhow::Result<PathBuf> {
+/// Extract below `parent`. A name that is taken gets a number. Without `here`,
+/// there is always a new folder.
+fn extract_beside(archive: &Path, parent: &Path, here: bool, job: &Job) -> anyhow::Result<PathBuf> {
     let format = Format::detect(archive)?;
+    // Another folder would not help here, so tell it from the errors below.
+    fs::File::open(archive)
+        .map_err(|e| anyhow::anyhow!("Cannot open {}: {e}", archive.display()))?;
     if let Some(free) = restore::available(parent) {
         anyhow::ensure!(
             space_needed(archive, format, job) <= free,
             "There is not enough free space."
         );
+    }
+    if here {
+        let name = filename(archive);
+        let name = archive_stem(&name, format).unwrap_or("Extracted");
+        return Ok(quarkfold_engine::extract_here(archive, parent, name, job)?.1);
     }
     let taken = |path: &Path| fs::symlink_metadata(path).is_ok();
     let mut number = 1;
@@ -161,16 +232,9 @@ impl App {
             .unwrap_or_default()
     }
 
-    pub(crate) fn open_batch(&mut self, mut archives: Vec<PathBuf>) {
+    pub(crate) fn open_batch(&mut self, archives: Vec<PathBuf>) {
         self.recycle.reset();
-        // The first file of a split set stands for the whole set.
-        let all = archives.clone();
-        archives.retain(|path| {
-            volume(path).is_none_or(|(folder, name, number)| {
-                let first = Some((folder, name, 1));
-                number == 1 || !all.iter().any(|other| volume(other) == first)
-            })
-        });
+        let mut archives = whole_sets(archives);
         if archives.len() == 1 {
             self.extract_prompt = archives.pop();
         } else {
@@ -263,19 +327,26 @@ impl App {
         self.links = LinkPolicy::Reject;
     }
 
-    fn extract_next(&mut self, ctx: &Context) {
+    pub(super) fn extract_next(&mut self, ctx: &Context) {
         let at = self.batch.results.len();
         let Some(archive) = self.batch.archives.get(at).cloned() else {
             return;
         };
         let count = self.batch.archives.len();
-        let detail = format!("{} / {count}   ·   {}", at + 1, filename(&archive));
-        let parent = self.batch.target.as_deref().or(archive.parent());
+        let here = self.batch.here;
+        let detail = match count {
+            1 => String::new(), // The progress window has the name as well.
+            _ => format!("{} / {count}   ·   {}", at + 1, filename(&archive)),
+        };
+        let (target, links) = self.batch.choice(at);
+        let parent = target.as_deref().or(archive.parent());
         let parent = parent.unwrap_or(&self.folder).to_owned();
         let path = archive.clone();
-        self.recycle.begin(&archive);
+        if !here {
+            self.recycle.begin(&archive);
+        }
         let mut work = Work::new("Extracting", archive, move |job| {
-            let folder = extract_beside(&path, &parent, job)?;
+            let folder = extract_beside(&path, &parent, here, job)?;
             let links = job.skipped_links();
             Ok(Box::new(move |app, ctx, cancelled| {
                 app.batch.password = app.batch.entered.take().or(app.batch.password.take());
@@ -283,13 +354,14 @@ impl App {
             }))
         });
         work.detail = detail;
-        work.options.links = self.batch.links;
+        work.options.links = links;
         work.options.memory_mib = self.memory_mib;
         work.waits = true;
         work.password = self.batch.password.clone();
         work.entered = Some(|app, password| app.batch.entered = Some(password));
         work.action = "Extract archive";
-        work.decline = Some("Skip");
+        // Beside a single archive, Cancel says the same.
+        work.decline = (count > 1).then_some(if here { "Skip this archive" } else { "Skip" });
         work.note = (at + 1 < count)
             .then_some("QuarkFold also tries this password on the other selected archives.");
         work.stopped = |app, ctx, reason| {
@@ -308,33 +380,84 @@ impl App {
     /// Note what became of an archive and go on, unless the user cancelled.
     fn extracted_one(&mut self, ctx: &Context, outcome: Outcome, cancelled: bool) {
         self.batch.entered = None;
-        let links = match &outcome {
-            Outcome::Extracted { links, .. } => Some(links.len()),
-            _ => None,
-        };
-        let ended = Extraction {
-            archive: self.batch.archives.get(self.batch.results.len()).cloned(),
-            whole: true,
-            cancelled,
-            failed: links.is_none(),
-            links: links.unwrap_or_default(),
-        };
-        self.recycle_after(ctx, ended);
+        if !self.batch.here {
+            let links = match &outcome {
+                Outcome::Extracted { links, .. } => Some(links.len()),
+                _ => None,
+            };
+            let ended = Extraction {
+                archive: self.batch.archives.get(self.batch.results.len()).cloned(),
+                whole: true,
+                cancelled,
+                failed: links.is_none(),
+                links: links.unwrap_or_default(),
+            };
+            self.recycle_after(ctx, ended);
+        }
         self.batch.results.push(outcome);
         if !cancelled && self.batch.results.len() < self.batch.archives.len() {
             self.extract_next(ctx);
-        } else {
-            self.batch.password = None;
-            self.message = self.batch.title().into();
+            return;
         }
+        self.message = self.batch.title().into();
+        if !self.batch.here {
+            // Extract here may still need it for another try.
+            self.batch.password = None;
+        } else if self.batch.results.len() == self.batch.archives.len()
+            && self.batch.results.iter().all(
+                |result| matches!(result, Outcome::Extracted { links, .. } if links.is_empty()),
+            )
+        {
+            let made = self.batch.folders().cloned().collect::<Vec<_>>();
+            self.batch.close();
+            self.extracted_here(&made);
+        }
+    }
+
+    /// Do it once more for the archives that failed for this reason, and only
+    /// for them with another choice.
+    pub(super) fn repeat(
+        &mut self,
+        ctx: &Context,
+        failed: fn(&str) -> bool,
+        change: impl Fn(&mut Choice),
+    ) {
+        let batch = &mut self.batch;
+        let choices = (0..batch.archives.len()).map(|at| batch.choice(at));
+        let choices = choices.collect::<Vec<_>>();
+        let archives = std::mem::take(&mut batch.archives).into_iter().zip(choices);
+        let (mut again, done): (Vec<_>, Vec<_>) = archives
+            .zip(std::mem::take(&mut batch.results))
+            .partition(|(_, result)| result.failed(failed));
+        for ((_, choice), _) in &mut again {
+            change(choice);
+        }
+        let (done, results): (Vec<_>, Vec<_>) = done.into_iter().unzip();
+        batch.results = results;
+        let again = again.into_iter().map(|(archive, _)| archive);
+        (batch.archives, batch.choices) = done.into_iter().chain(again).unzip();
+        self.extract_next(ctx);
+    }
+
+    /// Show the folder of the first one and select those that are in it.
+    pub(super) fn show_extracted(&mut self, made: &[PathBuf]) {
+        self.reveal(&made[0]);
+        let rows = self.rows.iter().enumerate();
+        let new = rows.filter(|(_, row)| made.contains(&self.folder.join(&row.name)));
+        self.selected = new.map(|(i, _)| i).collect();
     }
 
     fn batch_report(&mut self, ctx: &Context, c: Palette) {
         let batch = &self.batch;
         let done = batch.folders().count();
+        let browses = !self.here.is_open();
         let mut show = false;
         let mut close = false;
         let mut skipped = None;
+        let links = batch.repeats(here::link);
+        let folders = batch.repeats(here::folder);
+        let mut without_links = false;
+        let mut elsewhere = false;
         let response = dialog(ctx, "extracted-several", c).show(ctx, |ui| {
             ui.set_width(540.);
             dialog_title(ui, Icon::Extract, batch.title(), c);
@@ -344,7 +467,7 @@ impl App {
                     let count = count.map(String::as_str);
                     ui.label(locale::render(ctx, "{0} of {1} archives extracted", &count));
                 });
-                if let Some(folder) = batch.place() {
+                if let Some(folder) = batch.placed() {
                     rtl::row(ui, |ui| {
                         let text = folder.display().to_string();
                         ui.add(Label::new(RichText::new(&text).color(c.blue)).truncate())
@@ -353,23 +476,30 @@ impl App {
                 }
                 ui.add_space(4.);
             }
+            // Everything else in the window.
+            let rest = if links || folders { 295. } else { 250. };
             list(ui, c, |ui| {
                 ScrollArea::vertical()
-                    .max_height((ctx.content_rect().height() - 250.).max(90.))
+                    .max_height((ctx.content_rect().height() - rest).max(90.))
                     .show(ui, |ui| {
                         for (row, (path, result)) in batch.report().into_iter().enumerate() {
                             if row > 0 {
                                 ui.separator();
                             }
-                            let note = self.recycle.note(ctx, path);
+                            let note = if batch.here {
+                                None
+                            } else {
+                                self.recycle.note(ctx, path)
+                            };
                             if let Some(links) = result_row(ui, path, result, note.as_deref(), c) {
                                 skipped = Some(links.to_vec());
                             }
                         }
                     });
             });
+            (without_links, elsewhere) = here::choices(ui, links, folders);
             action_row(ui, |ui| {
-                if done > 0 {
+                if done > 0 && browses {
                     show = primary(ui, "Show files");
                     close = ui.button(tr(ctx, "Close")).clicked();
                 } else {
@@ -381,29 +511,39 @@ impl App {
             // The usual window for them comes up in front of the report.
             self.skipped = links;
         } else if show {
-            let folders = batch.folders().cloned().collect::<Vec<_>>();
+            let made = batch.folders().cloned().collect::<Vec<_>>();
             self.batch.close();
-            self.reveal(&folders[0]);
-            let rows = self.rows.iter().enumerate();
-            let new = rows.filter(|(_, row)| folders.contains(&self.folder.join(&row.name)));
-            self.selected = new.map(|(i, _)| i).collect();
+            self.show_extracted(&made);
+        } else if without_links {
+            self.repeat(ctx, here::link, |(_, links)| *links = LinkPolicy::Skip);
+        } else if elsewhere {
+            self.choose_elsewhere(ctx);
         } else if close || response.should_close() {
-            // The status line offers them once more.
-            let parent = batch.folders().next().and_then(|f| f.parent());
-            self.destination = parent.map(Path::to_owned);
+            let made = batch.folders().cloned().collect::<Vec<_>>();
             self.batch.close();
+            if !made.is_empty() {
+                self.extracted_here(&made);
+            }
+            // The status line offers them once more.
+            let parent = made.first().and_then(|first| first.parent());
+            self.destination = parent.map(Path::to_owned);
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::secret_tests::{click, enter, finish, frame, settled, shown};
     use super::*;
     use quarkfold_engine::create;
 
     /// An archive that holds one file with this text.
-    fn pack(dir: &Path, name: &str, text: &str, password: &str) -> anyhow::Result<PathBuf> {
+    pub(in crate::view) fn pack(
+        dir: &Path,
+        name: &str,
+        text: &str,
+        password: &str,
+    ) -> anyhow::Result<PathBuf> {
         let input = tempfile::tempdir()?;
         let file = input.path().join("file.txt");
         fs::write(&file, text)?;
@@ -427,7 +567,7 @@ mod tests {
         fs::read_to_string(dir.join(folder).join("file.txt")).unwrap_or_default()
     }
 
-    fn names(dir: &Path) -> Vec<String> {
+    pub(in crate::view) fn names(dir: &Path) -> Vec<String> {
         let mut names = fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
@@ -663,10 +803,10 @@ mod tests {
     }
 
     /// The most that the engine lets an archive claim.
-    const HUGE: u64 = 256 << 30;
+    pub(in crate::view) const HUGE: u64 = 256 << 30;
 
     /// A ZIP of 10 bytes whose directory claims much more.
-    fn huge(dir: &Path) -> anyhow::Result<PathBuf> {
+    pub(in crate::view) fn huge(dir: &Path) -> anyhow::Result<PathBuf> {
         let mut bytes = b"PK\x03\x04\x14\0\0\0\0\0\0\0\x21\0".to_vec();
         bytes.extend(b"\x77\x47\xdf\x8e\x0a\0\0\0\x0a\0\0\0\x07\0\0\0big.binxxxxxxxxxx");
         let directory = bytes.len() as u32;
@@ -826,7 +966,7 @@ mod tests {
     }
 
     /// A TAR with a symbolic link, which not every account may create on disk.
-    fn linked(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    pub(in crate::view) fn linked(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
         let mut header = [0u8; 512];
         for (at, field) in [
             (0, "shortcut"),

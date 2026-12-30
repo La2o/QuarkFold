@@ -362,6 +362,12 @@ fn links_are_refused_or_skipped_in_every_format() -> Result<()> {
     ] {
         let sample = Sample::new(format, &[file("first"), link, file("last")])?;
         sample.refuses_all("dir/alias");
+        // The app offers to skip what is called a link and nothing else.
+        let refused = extract(&sample.path, &sample.out(), &Job::default()).unwrap_err();
+        let refused = format!("{refused:#}");
+        let text = format!("Unsupported {} link ", format.0.to_uppercase());
+        let (_, name) = refused.split_once(&text).expect(&refused);
+        assert!(!name.starts_with("or "), "{refused}");
         let job = skip();
         assert_eq!(extract(&sample.path, &sample.out(), &job)?.count, 2);
         assert_eq!(job.skipped_links(), [Path::new("dir/alias")]);
