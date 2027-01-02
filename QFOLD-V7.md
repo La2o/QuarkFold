@@ -275,7 +275,7 @@ python -B crates/engine/examples/v7_research/compare.py release/quarkfold target
 
 [Measured rows](benchmarks/v6-followup/binaries.csv) · [Runner](benchmarks/v6-followup/binaries.py)
 
-The source-package comparison above uses real third-party projects. This additional check uses QuarkFold's own CLI and desktop binaries from the [0.4.0](https://github.com/La2o/QuarkFold/tree/a25b05b9f309709d88813345a05574853a345363) and [0.5.0](https://github.com/La2o/QuarkFold/tree/dcb5ca401192e377fccd5c633fa29ae70f8cd43f) build artifacts. The tests ran on Windows. The platform column identifies the target binary. The benchmark handled executables as data. The full and delta columns measure bytes for the newer binary. A delta only restores with the older binary. All 96 timed restores and 24 warmups matched every byte.
+The source-package comparison above uses real third-party projects. This additional check uses QuarkFold's own CLI and desktop binaries from the [0.4.0](https://github.com/La2o/QuarkFold/tree/27673d84d94e2ef2d99577465ef677e0f15535cd) and [0.5.0](https://github.com/La2o/QuarkFold/tree/b4fc5bf410960b3bb445fec75789de81beee60a5) build artifacts. The tests ran on Windows. The platform column identifies the target binary. The benchmark handled executables as data. The full and delta columns measure bytes for the newer binary. A delta only restores with the older binary. All 96 timed restores and 24 warmups matched every byte.
 
 | Build | File | V6 full | V7 full | Exact delta | Dictionary delta | Base + new delta |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -428,7 +428,7 @@ All ten real patches took less time to recover with the schedule. The median per
 
 Both large cases avoided an extra raw base file. The 36 MiB case took 15.3% less time. **The 96 MiB case took 19.5% longer**, even though peak memory fell from 53.1 to 43.8 MiB. Scattered writes and an extra sequential read of staged output can offset the saved base I/O. This is a reason to keep testing before enabling incremental restore in the app. Repeated reads of the base are gone on the scheduled path, but substantial work remains to decode and hash the base, apply patch records and hash the target. All 234 timed restores and 39 warmups reproduced the original file bytes.
 
-Build the example as above at both [e8d463a](https://github.com/La2o/QuarkFold/commit/e8d463a) and [c7d680d](https://github.com/La2o/QuarkFold/commit/c7d680d). Place each build in a separate location. Run the new script with the same Cargo cache and binary inputs as the earlier trials.
+Build the example as above at both [e8d463a](https://github.com/La2o/QuarkFold/commit/e6f14f3) and [c7d680d](https://github.com/La2o/QuarkFold/commit/249c9e7). Place each build in a separate location. Run the new script with the same Cargo cache and binary inputs as the earlier trials.
 
 ```sh
 python -B benchmarks/v7-recovery/run.py --stream cache/v7_research.exe scheduled/v7_research.exe path/to/crate-cache artifacts/release-a25b05b artifacts/release-dcb5ca4 > local-stream.csv
@@ -436,7 +436,7 @@ python -B benchmarks/v7-recovery/run.py --stream cache/v7_research.exe scheduled
 
 ### Overlapping base verification
 
-The [next lab reader](https://github.com/La2o/QuarkFold/commit/ba98bc7) verifies the base on a separate thread while reconstructing the target. It circulates two 256 KiB buffers and waits for the complete SHA-256 result before publishing. The tests include empty and unused bases, a missing archive, a bad digest after all output was staged and overlapping ranges.
+The [next lab reader](https://github.com/La2o/QuarkFold/commit/4bed1ab) verifies the base on a separate thread while reconstructing the target. It circulates two 256 KiB buffers and waits for the complete SHA-256 result before publishing. The tests include empty and unused bases, a missing archive, a bad digest after all output was staged and overlapping ranges.
 
 - **Compared with the [bounded cache](benchmarks/v7-recovery/pool-vs-cache.csv)**, all ten real patches recovered faster. The median of the ten per-pair time changes was −17.7%. The corresponding peak memory change was −16.1%. Nine used less memory.
 - **Compared with the [single-threaded checksum](benchmarks/v7-recovery/pooled.csv)** on the same schedule, time fell another 6.8% at the median and peak memory grew 4.1%. These are separate comparisons with different baselines. Each used 234 timed restores and 39 warmups, all verified byte for byte.
@@ -500,7 +500,7 @@ python -B benchmarks/v7-recovery/run.py --stream --cache-reader cache/v7_researc
 
 ### Repeat with the integrated build
 
-The [repeat](benchmarks/v7-recovery/scatter-repeat.csv) used the [integrated release-mode build](https://github.com/La2o/QuarkFold/commit/d0b59be16d3f1c0d400c8f968931d3433084450f) and the same four-way command. All 416 timed restores and 52 warmups passed. All source hashes and archive lengths matched the first series.
+The [repeat](benchmarks/v7-recovery/scatter-repeat.csv) used the [integrated release-mode build](https://github.com/La2o/QuarkFold/commit/5b81aa7d43f1b7262e036d19efd848a5bfa0294f) and the same four-way command. All 416 timed restores and 52 warmups passed. All source hashes and archive lengths matched the first series.
 
 | Input | Cache ms | Two buffers ms | New ms | Full v6 ms | Two buffers MiB | New MiB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -517,7 +517,7 @@ The previous reader kept up to 2 MiB of base history to handle backward referenc
 
 The patch decoder reuses a Zstandard context and output buffer, passing the exact base slice for each call. Restoration uses up to two v6 decoder workers and applies ready records between 256 KiB checksum submissions. The same archive bytes go through every reader. A mismatched digest or checksum still prevents publication. Tests cover exactly 512 KiB queued and one additional byte, reused dictionaries with corrupted input, and failed staged writes.
 
-We repeated the earlier four-way trial with [d0b59be](https://github.com/La2o/QuarkFold/commit/d0b59be) as the previous reader. The cache comparison still uses [e8d463a](https://github.com/La2o/QuarkFold/commit/e8d463a). Each file used the same baseline-created archives, eight balanced rounds per method and a discarded warmup. The table shows Windows x64 medians. ✅ marks the fastest of the four restore times and the lowest peak working set among the three patch readers. The last two columns show logical output bytes reread for verification. All methods used a standalone v6 archive for quick-xml.
+We repeated the earlier four-way trial with [d0b59be](https://github.com/La2o/QuarkFold/commit/5b81aa7) as the previous reader. The cache comparison still uses [e8d463a](https://github.com/La2o/QuarkFold/commit/e6f14f3). Each file used the same baseline-created archives, eight balanced rounds per method and a discarded warmup. The table shows Windows x64 medians. ✅ marks the fastest of the four restore times and the lowest peak working set among the three patch readers. The last two columns show logical output bytes reread for verification. All methods used a standalone v6 archive for quick-xml.
 
 | Input | Cache ms | Previous ms | New ms | Full v6 ms | Cache MiB | Previous MiB | New MiB | Previous reread | New reread |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -552,7 +552,7 @@ python -B benchmarks/v7-recovery/run.py --stream --cache-reader cache/v7_researc
 
 ### Combined build repeat
 
-The [combined development build](https://github.com/La2o/QuarkFold/commit/c90e5ea83e001f0f70c57c9744cf377195396aa9) repeated the trial with the final v6 codecs and delta filter. The [234 timed restores](benchmarks/v7-recovery/deferred-repeat.csv) used every ordering of the prior reader, new reader and full v6 once after warmup. All restored bytes matched. Source hashes and retained sizes matched the four-way trial above.
+The [combined development build](https://github.com/La2o/QuarkFold/commit/a76ca3399bff1ebf5a4e18d1a02f95c35055cc6d) repeated the trial with the final v6 codecs and delta filter. The [234 timed restores](benchmarks/v7-recovery/deferred-repeat.csv) used every ordering of the prior reader, new reader and full v6 once after warmup. All restored bytes matched. Source hashes and retained sizes matched the four-way trial above.
 
 All ten real patches recovered faster again. Median per-pair time fell **17.8%** and median peak working set fell **11.1%** against the prior reader. Eight used less memory. Full v6 still restored nine faster. The 96 MiB permutation took 120.42 ms and 42.74 MiB, down from 128.78 ms and 46.33 MiB. To repeat this series, omit the cache reader argument and its path from the command above.
 

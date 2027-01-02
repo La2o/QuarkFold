@@ -1,6 +1,6 @@
 # Why QFold v5 can recover the original bytes
 
-**Algorithm and format created by [La2o](AUTHORS.md)** · [Wire format](QFOLD.md) · [Implementation examined](https://github.com/La2o/QuarkFold/tree/ae65fdca249a798dabc4f1525730dcb33ab62ccf/crates/engine/src) · [Measurements](BENCHMARKS.md)
+**Algorithm and format created by [La2o](AUTHORS.md)** · [Wire format](QFOLD.md) · [Implementation examined](https://github.com/La2o/QuarkFold/tree/270f46bae68a3f2662864c4efd2575842069f7fa/crates/engine/src) · [Measurements](BENCHMARKS.md)
 
 QFold makes two decisions at different scales. Across files it chooses which bytes to store once and which to describe by reference. Within each block it chooses how to encode the resulting bytes. We can reason about these decisions separately.
 

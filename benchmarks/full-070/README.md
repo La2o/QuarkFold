@@ -1,6 +1,6 @@
 # QFold v6 full extraction and single streams
 
-[All medians and raw data](RESULTS.md) · [Development build](https://github.com/La2o/QuarkFold/commit/c90e5ea83e001f0f70c57c9744cf377195396aa9) · [V7 patch recovery](../../QFOLD-V7.md#combined-build-repeat)
+[All medians and raw data](RESULTS.md) · [Development build](https://github.com/La2o/QuarkFold/commit/a76ca3399bff1ebf5a4e18d1a02f95c35055cc6d) · [V7 patch recovery](../../QFOLD-V7.md#combined-build-repeat)
 
 **On this Windows PC, QFold Small extracted Silesia in 1.031 seconds, down from 1.196 seconds. Solid 7z took 1.093 seconds.** The QFold archive was 5.3% smaller than 7z. On the other four full collections, 7-Zip extracted faster and QFold produced smaller archives. All five QFold archives matched the prior writer byte for byte.
 
@@ -63,7 +63,7 @@ A [second Windows job](https://github.com/La2o/QuarkFold/actions/runs/4961563737
 
 ## Method
 
-Windows x64, Ryzen 7 9800X3D, 64 GiB, 7-Zip 26.06 x64 standalone CLI. The [prior code](https://github.com/La2o/QuarkFold/commit/cdf88531989b063e944dc57d79d1dfc7c7690ee9) and candidate were built with the release profile. The local [fixed archive runner](../../scripts/v6_restore_compare.py) made a reference v6 archive with eight threads and a 256 MiB worker target. Both readers restored those same bytes. The control used solid 7z level 9 with eight threads for creation. The one-thread extraction series changed only the thread request for reading. Actual parallelism depends on the format and the number of independent streams.
+Windows x64, Ryzen 7 9800X3D, 64 GiB, 7-Zip 26.06 x64 standalone CLI. The [prior code](https://github.com/La2o/QuarkFold/commit/f4969843c4d22b052aa2505e9a70ccf11daf0cd6) and candidate were built with the release profile. The local [fixed archive runner](../../scripts/v6_restore_compare.py) made a reference v6 archive with eight threads and a 256 MiB worker target. Both readers restored those same bytes. The control used solid 7z level 9 with eight threads for creation. The one-thread extraction series changed only the thread request for reading. Actual parallelism depends on the format and the number of independent streams.
 
 Each method had a warmup for every case. Order rotated equally through all positions. Timing included CLI startup and writing to a new directory. Every restore required identical file paths and contents, checked outside the timed region. Peak is the median of Windows peak working sets measured per process. Worker targets are separate from total process memory. The 7z command stayed fixed across QFold memory settings. Small differences can be measurement noise.
 

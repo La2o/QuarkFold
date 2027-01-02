@@ -6,8 +6,8 @@ on:
         description: Reader baseline
         type: choice
         options:
-          - df480daa13b7036bf38427e39550da342eadef44
-          - daa96347a17c96e180e77029db4bc2b18ab488cf
+          - ee120be062f48cb8c552e9cc34d3de8ef6d5c771
+          - 6ebc48dbbb2af73f2e778f22a051ef99647dae5d
 permissions:
   contents: read
 jobs:

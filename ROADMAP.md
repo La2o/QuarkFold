@@ -471,7 +471,7 @@ Windows passed 197 workspace tests, including 53 desktop tests. Exercised the da
 
 ### Full extraction, single streams and memory
 
-[Reader code](https://github.com/La2o/QuarkFold/commit/c90e5ea83e001f0f70c57c9744cf377195396aa9) · [Benchmarks](benchmarks/full-070/README.md) · [Workflow](https://github.com/La2o/QuarkFold/actions/runs/49610900665)
+[Reader code](https://github.com/La2o/QuarkFold/commit/a76ca3399bff1ebf5a4e18d1a02f95c35055cc6d) · [Benchmarks](benchmarks/full-070/README.md) · [Workflow](https://github.com/La2o/QuarkFold/actions/runs/49610900665)
 
 | Work | Result |
 | --- | --- |
@@ -481,13 +481,13 @@ Windows passed 197 workspace tests, including 53 desktop tests. Exercised the da
 | [V7](QFOLD-V7.md#combined-build-repeat) | Reusing the patch decoder and buffering up to 512 KiB of out-of-order results avoided output rereads on all ten real patches. The combined build reduced median time by 17.8% and peak memory by 11.1%. Standalone v6 remained faster on nine. |
 | Compatibility | Windows passed 192 workspace tests, both optional external 7-Zip tests, 31 lab tests and 11 Python harness tests. CLI compatibility and archive exchange with Ubuntu passed. |
 
-The [Windows placement change](https://github.com/La2o/QuarkFold/commit/d9482a9c4d44600c192218b32c79219af08f5271) remembers the last normal rectangle and maximized state. Windows passed 50 app tests and local close-and-reopen checks after moving, maximizing and minimizing. A test with out-of-range coordinates returned the window to a visible display. The [Windows installer checks](https://github.com/La2o/QuarkFold/actions/runs/49615637379/job/152796691851) and [Apple Silicon tests](https://github.com/La2o/QuarkFold/actions/runs/49618864305) passed. Physical monitor disconnection is still untested.
+The [Windows placement change](https://github.com/La2o/QuarkFold/commit/2a94242016439618027b1a559a79066308e6debe) remembers the last normal rectangle and maximized state. Windows passed 50 app tests and local close-and-reopen checks after moving, maximizing and minimizing. A test with out-of-range coordinates returned the window to a visible display. The [Windows installer checks](https://github.com/La2o/QuarkFold/actions/runs/49615637379/job/152796691851) and [Apple Silicon tests](https://github.com/La2o/QuarkFold/actions/runs/49618864305) passed. Physical monitor disconnection is still untested.
 
 This pass includes 3,116 verified timed trials across 1,782 local v6 measurements, 650 v7 recovery measurements and 684 Windows runner controls including the [second run](benchmarks/full-070/RESULTS.md#hosted-windows-repeat). Warmups are excluded.
 
 ### Selected extraction and patch recovery
 
-The earlier [development reader](https://github.com/La2o/QuarkFold/commit/d0b59be16d3f1c0d400c8f968931d3433084450f) keeps v6 Balanced as the default. The local extraction tests compare the preceding development build with the new one. The hosted Windows control uses 0.6.0 as its baseline.
+The earlier [development reader](https://github.com/La2o/QuarkFold/commit/5b81aa7d43f1b7262e036d19efd848a5bfa0294f) keeps v6 Balanced as the default. The local extraction tests compare the preceding development build with the new one. The hosted Windows control uses 0.6.0 as its baseline.
 
 | Work | Result |
 | --- | --- |

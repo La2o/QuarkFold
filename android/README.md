@@ -35,7 +35,7 @@ The 0.9.0 preview added the following controls. The signed preview upgraded dire
 
 ## 0.10.0 development check
 
-The [0.10.0 development build](https://github.com/La2o/QuarkFold/commit/3e78ec7ee59be66078b4272c04995e0b9c794126) passed the storage, cancellation and retry tests. The locally signed APK contained native libraries for ARM64 and x86-64. A fresh Android 15 x86-64 emulator opened the app and created a QFold v6 archive through the document picker. The matching Windows CLI extracted it. The app then opened and extracted a separate v6 Small archive created on Windows. Both restored files matched the original 102,500 bytes exactly.
+The [0.10.0 development build](https://github.com/La2o/QuarkFold/commit/ce6120de475614112d92d9e8e73983b691dcfda2) passed the storage, cancellation and retry tests. The locally signed APK contained native libraries for ARM64 and x86-64. A fresh Android 15 x86-64 emulator opened the app and created a QFold v6 archive through the document picker. The matching Windows CLI extracted it. The app then opened and extracted a separate v6 Small archive created on Windows. Both restored files matched the original 102,500 bytes exactly.
 
 This check used a development key and local storage. A signed upgrade, physical ARM64 device and cloud providers need separate checks.
 

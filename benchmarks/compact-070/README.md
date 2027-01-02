@@ -1,6 +1,6 @@
 # Small extraction and memory use
 
-[All measured comparisons](RESULTS.md) · [Scheduler experiment](SCHEDULING.md) · [Candidate source](https://github.com/La2o/QuarkFold/commit/c7d680d453be486e0f34df25ea227f5b156df343) · [Windows runner](https://github.com/La2o/QuarkFold/actions/runs/49575068888)
+[All measured comparisons](RESULTS.md) · [Scheduler experiment](SCHEDULING.md) · [Candidate source](https://github.com/La2o/QuarkFold/commit/249c9e7886221b0a601f158a2d6fcc31a3c527fb) · [Windows runner](https://github.com/La2o/QuarkFold/actions/runs/49575068888)
 
 The candidate estimates how much work each PPMd frame needs. On compact archives it uses three simultaneous models if those workers can finish the estimated work within the time of the longest task. Otherwise it retains the previous limit. Each model costs 16 MiB. The change leaves the archive layout, output order and integrity checks intact.
 
@@ -32,7 +32,7 @@ The inputs were chosen before timing. Among 56 locally cached packages in the pr
 
 ## Cross-platform recovery
 
-[Exchange check](exchange.py) · [Source at ba98bc7](https://github.com/La2o/QuarkFold/commit/ba98bc7)
+[Exchange check](exchange.py) · [Source at ba98bc7](https://github.com/La2o/QuarkFold/commit/4bed1ab)
 
 Windows x64 and Ubuntu 24.04 under WSL 2 each created Small and Balanced archives of the twelve-file bundle, a compressed base and a v7 patch. All four files matched their counterparts byte for byte. Each system restored the other system's full bundle, extracted only the largest member from both presets and recovered the target from the patch. The checks compared all restored files with their originals and required the streaming reader. These were correctness checks and do not count toward the timing totals.
 
@@ -60,7 +60,7 @@ The [fixed archive comparison](../../scripts/v6_restore_compare.py) requests eig
 
 ## Reproduce
 
-Prepare the [public corpus folders](../../BENCHMARKS.md#reproduce), the published 0.6.0 reader and a release build of [e8d463a](https://github.com/La2o/QuarkFold/commit/e8d463a50e21a16d77fb272d437809b39b31e484). Use Python 3.12 and PowerShell 7.4 or later. Set `CARGO_HOME` to the Cargo directory containing `registry/cache` and run `cargo fetch --locked` to populate the cache. The local machine ran Windows x64 on a Ryzen 7 9800X3D with 64 GiB of RAM and 7-Zip 26.06. Adjust paths and use a new output directory.
+Prepare the [public corpus folders](../../BENCHMARKS.md#reproduce), the published 0.6.0 reader and a release build of [e8d463a](https://github.com/La2o/QuarkFold/commit/e6f14f3950f41acde03592ed93ab3014fdf650f7). Use Python 3.12 and PowerShell 7.4 or later. Set `CARGO_HOME` to the Cargo directory containing `registry/cache` and run `cargo fetch --locked` to populate the cache. The local machine ran Windows x64 on a Ryzen 7 9800X3D with 64 GiB of RAM and 7-Zip 26.06. Adjust paths and use a new output directory.
 
 ```powershell
 cargo build --workspace --release --locked

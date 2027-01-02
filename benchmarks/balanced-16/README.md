@@ -2,7 +2,7 @@
 
 **On this backup, QFold Balanced beat type-sorted 7-Zip Normal on archive size and extracted 7.7× to 11.2× as fast.** The size difference was about 0.11%. Treat that as a close result. Some files in this backup also appeared inside ZIPs, giving the v6 writer more opportunities to reuse data.
 
-These figures describe [development commit `5bf2c83`](https://github.com/La2o/QuarkFold/commit/5bf2c830668fc949066ff8b2148e96efcc3f59fb). The current release has [separate results](../presets/0140/README.md).
+These figures describe [development commit `5bf2c83`](https://github.com/La2o/QuarkFold/commit/afef30c94f4b05b323677974753950dbdaec93f3). The current release has [separate results](../presets/0140/README.md).
 
 | Workers | Previous size vs 7-Zip | New size vs 7-Zip | Bytes smaller than 7-Zip | Extraction speed vs 7-Zip | Creation time vs previous QFold |
 |---:|---:|---:|---:|---:|---:|

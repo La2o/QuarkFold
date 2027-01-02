@@ -1,6 +1,6 @@
 # QFold v6 follow-up measurements
 
-[Reader and desktop changes](https://github.com/La2o/QuarkFold/commit/4425b8b8615fdc02800b017321bda1da2920801e) · [Extended trials](EXTENDED.md) · [Roadmap](../../ROADMAP.md) · [V7 lab](../../QFOLD-V7.md)
+[Reader and desktop changes](https://github.com/La2o/QuarkFold/commit/c7172904d6822add6484ba29903ec1a5ee96d4b9) · [Extended trials](EXTENDED.md) · [Roadmap](../../ROADMAP.md) · [V7 lab](../../QFOLD-V7.md)
 
 The reference is the published Windows x64 0.5.0 CLI. Dev is the 0.6.0 development build. Both use v6. Results are local medians on a Ryzen 7 9800X3D unless explicitly labeled hosted. Local archive measurements include process startup and file I/O except for the in-process protection trial. Every measured extraction and warmup was compared against the original file paths and contents outside the timer.
 

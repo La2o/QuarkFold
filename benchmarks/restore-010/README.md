@@ -2,7 +2,7 @@
 
 [Raw trials](windows.csv) · [Reproduce](compare.py) · [Previous comparison with v5](../reliability-010/README.md#hosted-compatibility-and-performance)
 
-This comparison isolates the reader change. Both builds wrote **identical archives** for all six workloads. The original [0.10.0 development reader](https://github.com/La2o/QuarkFold/commit/5c3744e5001d089b64570c8eadb82919618bb) and the [revised reader](https://github.com/La2o/QuarkFold/commit/fb0ebf6744ffe7bfd0633fb92a1f22a033505ac2) used the same archive for each pair. The table shows medians **before → after**. All 388 restores across the two systems and both Silesia repeats passed path and byte comparisons.
+This comparison isolates the reader change. Both builds wrote **identical archives** for all six workloads. The original [0.10.0 development reader](https://github.com/La2o/QuarkFold/commit/5c3744e5001d089b64570c8eadb82919618bb) and the [revised reader](https://github.com/La2o/QuarkFold/commit/a5ad3f3fe8ae04446df6734a62c5986dc80f10d8) used the same archive for each pair. The table shows medians **before → after**. All 388 restores across the two systems and both Silesia repeats passed path and byte comparisons.
 
 ## Windows 11
 

@@ -25,7 +25,7 @@ python -B benchmarks/v7-parallel/solid.py --source artifacts/silesia --work arti
 
 ## Hosted compatibility and performance
 
-The [regression workflow](https://github.com/La2o/QuarkFold/actions/runs/49730583504) compared QuarkFold 0.3.0 v5 with [0.10.0 development](https://github.com/La2o/QuarkFold/commit/3e78ec7ee59be66078b4272c04995e0b9c794126) v6. Both used Balanced and requested three threads. Compare each pair on the same host. These runs use a different preset and thread count from the one-thread Small test above.
+The [regression workflow](https://github.com/La2o/QuarkFold/actions/runs/49730583504) compared QuarkFold 0.3.0 v5 with [0.10.0 development](https://github.com/La2o/QuarkFold/commit/ce6120de475614112d92d9e8e73983b691dcfda2) v6. Both used Balanced and requested three threads. Compare each pair on the same host. These runs use a different preset and thread count from the one-thread Small test above.
 
 Each cell shows **v5 → v6**. Silesia is the public corpus. The other five workloads are synthetic. The [runner](../../scripts/v5_regression.py) rotates five configurations over five passes, with no separate warmup. The tables show median archive size and throughput based on median time including startup and disk I/O. Raw CSVs also include v6 Thorough, a 64 MiB memory target and TAR + Zstandard. No peak memory figures were collected on these hosts.
 

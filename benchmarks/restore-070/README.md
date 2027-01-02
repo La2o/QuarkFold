@@ -1,6 +1,6 @@
 # QuarkFold 0.7.0 development benchmarks
 
-[Full tables with ✅ winners](RESULTS.md) · [Source for this run](https://github.com/La2o/QuarkFold/commit/e8d463a50e21a16d77fb272d437809b39b31e484) · [Hosted run](https://github.com/La2o/QuarkFold/actions/runs/49566234717) · [V7 recovery study](../../QFOLD-V7.md#recovering-two-versions-with-a-bounded-cache)
+[Full tables with ✅ winners](RESULTS.md) · [Source for this run](https://github.com/La2o/QuarkFold/commit/e6f14f3950f41acde03592ed93ab3014fdf650f7) · [Hosted run](https://github.com/La2o/QuarkFold/actions/runs/49566234717) · [V7 recovery study](../../QFOLD-V7.md#recovering-two-versions-with-a-bounded-cache)
 
 The v6 decoder limits the number of active PPMd models on compact Small archives and starts the larger PPMd payloads first. Frames still go to the output in their original order. **The main gain was lower peak memory on automatic settings.** The writer and the archive format are unchanged. All eleven paired creation cases matched the previous release's size.
 

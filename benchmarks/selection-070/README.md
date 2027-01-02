@@ -1,6 +1,6 @@
 # Extracting selected files from Small archives
 
-[All timings, memory measurements and raw data](RESULTS.md) · [Reader change](https://github.com/La2o/QuarkFold/commit/d0b59be16d3f1c0d400c8f968931d3433084450f) · [Runner](../../scripts/v6_restore_compare.py)
+[All timings, memory measurements and raw data](RESULTS.md) · [Reader change](https://github.com/La2o/QuarkFold/commit/5b81aa7d43f1b7262e036d19efd848a5bfa0294f) · [Runner](../../scripts/v6_restore_compare.py)
 
 **The new v6 reader reduced the time to extract one file from the Silesia archive on all twelve files.** The median of the twelve per-file reductions was 42.3% at automatic memory settings and 37.7% with a 64 MiB worker budget. Parallel decoding uses more memory. The highest per-file median process peak rose from 30.04 to 88.48 MiB on automatic and to 47.29 MiB with the smaller budget.
 
@@ -47,7 +47,7 @@ Windows x64 and Ubuntu 24.04 under WSL 2 created identical Small and Balanced ar
 
 ## How to repeat
 
-The local series includes 1,392 verified timed restores on Windows x64 with a Ryzen 7 9800X3D, 64 GiB RAM and 7-Zip 26.06. The [prior reader](https://github.com/La2o/QuarkFold/commit/b41b92d) is the preceding development build. Each method had one warmup per target. The command order rotated through all positions. Counts use unrounded median times per member. The reported percentage is the median of the twelve per-member percentage reductions. Small differences can be noise. Timings include process startup and disk I/O under warm-cache conditions. Each result required the exact output paths and bytes. Creation time in the raw data is a single reference measurement repeated for context.
+The local series includes 1,392 verified timed restores on Windows x64 with a Ryzen 7 9800X3D, 64 GiB RAM and 7-Zip 26.06. The [prior reader](https://github.com/La2o/QuarkFold/commit/b5fd507) is the preceding development build. Each method had one warmup per target. The command order rotated through all positions. Counts use unrounded median times per member. The reported percentage is the median of the twelve per-member percentage reductions. Small differences can be noise. Timings include process startup and disk I/O under warm-cache conditions. Each result required the exact output paths and bytes. Creation time in the raw data is a single reference measurement repeated for context.
 
 Build both versions with `cargo build --locked --release -p quarkfold`. Prepare the [Silesia corpus and locked packages](../compact-070/README.md#reproduce). Use Python 3.12 and PowerShell 7.4 or newer. Set the paths below to your builds, input folders and a new results directory.
 

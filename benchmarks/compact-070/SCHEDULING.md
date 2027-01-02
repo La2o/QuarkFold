@@ -1,6 +1,6 @@
 # Compact v6 Small extraction scheduling
 
-These Windows x64 tests compare two development readers on the same existing archives. [The baseline](https://github.com/La2o/QuarkFold/commit/e8d463a50e21a16d77fb272d437809b39b31e484) already limits simultaneous PPMd models on compact archives. The candidate saved about **16 MiB on Canterbury at automatic settings** in both trials. We saw no clear speed advantage. Calgary kept the original schedule.
+These Windows x64 tests compare two development readers on the same existing archives. [The baseline](https://github.com/La2o/QuarkFold/commit/e6f14f3950f41acde03592ed93ab3014fdf650f7) already limits simultaneous PPMd models on compact archives. The candidate saved about **16 MiB on Canterbury at automatic settings** in both trials. We saw no clear speed advantage. Calgary kept the original schedule.
 
 ## Scheduling rule
 

@@ -25,7 +25,7 @@ Reset reduced median steady-state total time by 2.6% to 5.9% across these inputs
 
 Each input is encoded once in memory with the reference PPMd7 encoder, order 8, a 16 MiB model and no end marker. Each of three paths reads exactly the same raw payload.
 
-- **Prior** uses `ppmd-rust` 1.6.0 with the [prior reader's](https://github.com/La2o/QuarkFold/blob/cdf88531989b063e944dc57d79d1dfc7c7690ee9/crates/engine/src/qf/dense.rs) exact read, zero range code and no trailing input.
+- **Prior** uses `ppmd-rust` 1.6.0 with the [prior reader's](https://github.com/La2o/QuarkFold/blob/f4969843c4d22b052aa2505e9a70ccf11daf0cd6/crates/engine/src/qf/dense.rs) exact read, zero range code and no trailing input.
 - **Current** follows [Small](../../crates/engine/src/qf/dense.rs) with `ppmd-turbo` 0.2.3. Each stream gets a fresh decoder. Finish mode requires the range coder to terminate correctly. The status, consumed bytes and produced bytes must match.
 - **Reset** restarts the same model on each stream using a previously allocated arena. It enforces the same checks as Current. This measures steady-state reuse and excludes the initial allocation and final release. Keeping that arena resident costs memory across jobs. The shipping decoder still uses fresh models.
 

@@ -12,12 +12,12 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: daa96347a17c96e180e77029db4bc2b18ab488cf
+          ref: 6ebc48dbbb2af73f2e778f22a051ef99647dae5d
           path: baseline
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: 6761f0f7d78ff39eea21882372978ab3aefadf52
+          ref: 72926ebf7c03eb51a46ac5f5108cf82937ac6d4e
           path: legacy
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable

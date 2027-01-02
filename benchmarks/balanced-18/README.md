@@ -88,7 +88,7 @@ Both hosts reproduced the 1,687-byte saving on Silesia at both CPU limits. Creat
 
 ## Reproduce
 
-- Local builds used [0359875](https://github.com/La2o/QuarkFold/commit/03598758081f7d701ab2d1a2a1a08160bc7fbea1) and [76a5ea6](https://github.com/La2o/QuarkFold/commit/76a5ea6e5d2453e93573e23bc8c19ad008c850fc) with the same stable v6 format. The [hosted build](https://github.com/La2o/QuarkFold/commit/dda17f342638db4b3ab9cecc6cb8536922eade5e) includes a desktop test correction and a benchmark pin check.
+- Local builds used [0359875](https://github.com/La2o/QuarkFold/commit/47f043de6a6778c3ebfc35234076dd6d3832bfdf) and [76a5ea6](https://github.com/La2o/QuarkFold/commit/4f2075a57d5aca2d8f7822c326b90239afb158ac) with the same stable v6 format. The [hosted build](https://github.com/La2o/QuarkFold/commit/dc6dd50abff94dba5dc774864782c34730668854) includes a desktop test correction and a benchmark pin check.
 - We reused the [selection rules, tool versions and commands](../unique-v6/METHODS.md) on a Ryzen 7 9800X3D under WSL 2 with RAM-backed storage. The [prior study](../unique-v6/README.md) used different build labels. We measured both builds again because timestamps and host load can change between studies. Private samples come from one collection. Network, SSD and antivirus costs can differ.
 - The [input audit](../unique-v6/audit.py) checked for duplicate contents across all ten datasets. All 738 local restores passed path, type and byte checks, including 202 warmups. The 536 timed trials include process startup. Extraction wrote a new file tree every time. Validation ran outside the timer.
 - To validate the tables and generate an offline viewer from this directory, use Python 3.11 or later.

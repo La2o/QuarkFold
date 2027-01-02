@@ -50,7 +50,7 @@ The [v6 lab stream](../../QFOLD-V6.md) saved about 3.0% against the independent-
 
 ## Reproduce
 
-The Windows candidate is [3b886d9](https://github.com/La2o/QuarkFold/tree/3b886d9) built with Cargo's locked release profile. Its executable still carries the 0.3.0 package version. Use the hashes to distinguish it from the [published release](https://github.com/La2o/QuarkFold/releases/tag/v0.3.0). The hosted revision [8f370c7](https://github.com/La2o/QuarkFold/commit/8f370c7) changed the workflow input to Silesia after the Calgary host rejected a download. The engine code was identical.
+The Windows candidate is [3b886d9](https://github.com/La2o/QuarkFold/tree/84bce41) built with Cargo's locked release profile. Its executable still carries the 0.3.0 package version. Use the hashes to distinguish it from the [published release](https://github.com/La2o/QuarkFold/releases/tag/v0.3.0). The hosted revision [8f370c7](https://github.com/La2o/QuarkFold/commit/5bf0137) changed the workflow input to Silesia after the Calgary host rejected a download. The engine code was identical.
 
 | Windows executable | SHA-256 |
 |---|---|

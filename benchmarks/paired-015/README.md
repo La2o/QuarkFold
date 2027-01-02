@@ -5,7 +5,7 @@
 | Manual choice | Automatic branch | Baseline |
 |---|---|---|
 | `release` (default) | `bench/paired-restore` | Published [0.14.0](https://github.com/La2o/QuarkFold/releases/tag/v0.14.0) CLI from the verified package |
-| `pinned` | `bench/balanced-16` | Previous development commit [`f19dd20`](https://github.com/La2o/QuarkFold/commit/f19dd20f9e347895f4c214f94da446da3faafa7b), built on the runner |
+| `pinned` | `bench/balanced-16` | Previous development commit [`f19dd20`](https://github.com/La2o/QuarkFold/commit/c7772f5e31bfd84b1c7eadd710d679e4731c5d5c), built on the runner |
 
 The jobs use read-only repository permissions and publish only measurements and a report as Actions artifacts. Pinned runs build both CLIs with the same toolchain and locked dependencies in separate target directories. Both builds may report version 0.14.0. Use the commit identifiers and executable hashes in the report to identify the builds.
 
@@ -37,7 +37,7 @@ python -B benchmarks/paired-015/paired.py --package QuarkFold-Linux-x64.tar.gz -
 To compare with the preceding development build, start with a fresh worktree and separate Cargo output directories. The runner checks the baseline revision, clean checkout, distinct executable paths and baseline version.
 
 ```sh
-git worktree add --detach ../qf-f19dd20 f19dd20f9e347895f4c214f94da446da3faafa7b
+git worktree add --detach ../qf-f19dd20 c7772f5e31bfd84b1c7eadd710d679e4731c5d5c
 cargo build --manifest-path ../qf-f19dd20/Cargo.toml --target-dir ../qf-f19dd20/target --release --locked -p quarkfold
 cargo build --target-dir target --release --locked -p quarkfold
 python -B benchmarks/paired-015/paired.py --pinned-root ../qf-f19dd20 --candidate target/release/quarkfold --corpus corpus --out results-pinned

@@ -63,7 +63,7 @@ The first milestone is to close **one percentage point** of the 8.51% backup gap
 
 ## Reproduce the size study
 
-Linux x64 under WSL 2, Ryzen 7 9800X3D. The [7-Zip 26.06 release](https://github.com/ip7z/7zip/releases/tag/26.06) and [QFold development engine](https://github.com/La2o/QuarkFold/commit/03598758081f7d701ab2d1a2a1a08160bc7fbea1) ran on tmpfs. The Windows-mounted Silesia files appeared as mode 0777 and were copied preserving metadata. Input names and bytes are checked against the pinned public corpus. Do not change the original files. The permission control changes a private temporary copy only.
+Linux x64 under WSL 2, Ryzen 7 9800X3D. The [7-Zip 26.06 release](https://github.com/ip7z/7zip/releases/tag/26.06) and [QFold development engine](https://github.com/La2o/QuarkFold/commit/47f043de6a6778c3ebfc35234076dd6d3832bfdf) ran on tmpfs. The Windows-mounted Silesia files appeared as mode 0777 and were copied preserving metadata. Input names and bytes are checked against the pinned public corpus. Do not change the original files. The permission control changes a private temporary copy only.
 
 The size study performed one creation and byte-verified extraction per configuration. Some one-CPU trials ran concurrently on separate logical CPUs. There are no timing claims from this run. The main study restored 61 archives, the permission control six, and the frame probe another 12. All 408 candidate payloads on 136 frames decoded byte for byte with libzstd 1.5.5. The recorded hashes are for this staging. File attributes and timestamps can change them.
 

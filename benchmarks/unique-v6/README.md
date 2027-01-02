@@ -51,7 +51,7 @@ The [CSV result](RESULTS.md#csv-tables--1-cpu) is a narrow size win against 7-Zi
 
 ## What changed in Balanced
 
-[Development build 282a419](https://github.com/La2o/QuarkFold/commit/282a419e4e95949059e6404ad688b6983ff5c91f) adjusts match searches for text and executables, keeps more useful results from searches already performed and reduces copying and unnecessary work on short files. It keeps the v6 format and old readers. Against [f19dd20](https://github.com/La2o/QuarkFold/commit/f19dd20f9e347895f4c214f94da446da3faafa7b), Silesia shrank by **43,371 bytes** and the 127-file mixed sample by **6,504 bytes** at both tested limits on that sample. The other eight datasets kept the same sizes.
+[Development build 282a419](https://github.com/La2o/QuarkFold/commit/107cac1b3f0c2674b256d307010141b39ca465eb) adjusts match searches for text and executables, keeps more useful results from searches already performed and reduces copying and unnecessary work on short files. It keeps the v6 format and old readers. Against [f19dd20](https://github.com/La2o/QuarkFold/commit/c7772f5e31bfd84b1c7eadd710d679e4731c5d5c), Silesia shrank by **43,371 bytes** and the 127-file mixed sample by **6,504 bytes** at both tested limits on that sample. The other eight datasets kept the same sizes.
 
 The [Windows](hosted/windows-latest/results.md) and [Ubuntu](hosted/ubuntu-24.04/results.md) GitHub runners independently reproduced the Silesia saving at one and four CPUs. Both reader generations restored both writers’ archives byte for byte. The [hosted run](https://github.com/La2o/QuarkFold/actions/runs/51408262145) reports verification and extraction separately.
 
